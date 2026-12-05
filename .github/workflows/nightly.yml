@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install --profile minimal
-      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+      - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
         with:
           tool: cargo-deny@0.20.2,cargo-audit@0.22.2
           fallback: none
