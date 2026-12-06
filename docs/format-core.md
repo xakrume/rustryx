@@ -216,6 +216,20 @@ write policy -> policy hook -> body -> idle timeout -> size limit (declared leng
   `asset.overwrite`, `asset.delete`, `asset.rejected`) is recorded. A failing audit sink is
   logged and never undoes a committed upload. The audit record carries the actor kind and the
   project of the repository.
+* **Reads and refusals** (REG-03, `read_audit`): `serve` writes one row per request once the
+  response is known. An authorized `GET` of an artifact is `content_read` / `asset.read`
+  with outcome `success`, or `failure` with the error code in `detail.reason`. Any authorized
+  read that fails gets a row too, an index or a `HEAD` included. A request that does not get
+  past the engine's checks is a `failure` row, anonymous or not: refused by authorization
+  (`reason: denied`, also the 404 that hides a repository), an offline repository, a path
+  the format rejects (the target is then the raw path, capped at 512 characters), or a write
+  to a proxy. A read is `content_read`, a write or a delete is `security_decision` /
+  `access.denied`. A read whose client disconnects before the response is written on drop
+  as `reason: cancelled` (status 499). Successful index reads, successful `HEAD` requests and
+  the node's own reads (`DownloadSource::Internal`) get no row: builds ask for indexes by the
+  thousand. The row never contains the query string or headers. It is written on the engine
+  task tracker with a 10 s limit (`read_audit::WRITE_TIMEOUT`), so the response does not wait
+  for the sink, a hung sink cannot pile up tasks, and `drain` waits at most that long.
 * **A commit that is not published** (digest mismatch, a refused transaction) deletes its
   object. If that delete fails, the object is an orphan no `blobs` row names:
   `blob_orphan_leak_total` counts it and the log has the key. Core revision 2 rejected a

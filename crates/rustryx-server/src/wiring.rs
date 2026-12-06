@@ -24,6 +24,7 @@
 //! separate command and the readiness probe says when the schema is there.
 
 mod artifacts;
+mod audit_guard;
 mod audit_log;
 mod blobs;
 pub mod bootstrap;
@@ -210,7 +211,7 @@ fn admin_seed(config: &AppConfig) -> Option<AdminSeed> {
 pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Result<Components> {
     let pool = database::connect_lazy(config)?;
     let store = PgStore::new(pool.clone(), database::sealer(config)?);
-    let repos = Repos::from_store(&store);
+    let repos = Repos::from_store(&store).with_guarded_audit()?;
     let locks = lock_backend(config)?;
     let bus = SharedBus::new(Arc::new(
         store.invalidation_bus(database::direct_url(config)?),

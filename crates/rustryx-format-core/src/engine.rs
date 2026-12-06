@@ -15,7 +15,9 @@
 //! 5. routing rules, then `handle`;
 //! 6. any error is logged once, here, and rendered by the format;
 //! 7. the response leaves with its [`RequestLabels`] (`class`, `cache`) as an extension, for the
-//!    latency histogram of the HTTP layer.
+//!    latency histogram of the HTTP layer;
+//! 8. the read or the refusal gets its audit row ([`crate::read_audit`]), written off the
+//!    response path so that a slow audit sink never holds the download.
 
 use std::sync::Arc;
 
@@ -42,6 +44,7 @@ use crate::proxy::upstream::{
     ReqwestClientConfig, ReqwestUpstreamClient, UpstreamClient, UpstreamError,
 };
 use crate::proxy::validators::ValidatorCache;
+use crate::read_audit::{self, Attempt, Caller, Ending};
 use crate::registry::FormatRegistry;
 use crate::request::{ArtifactRequest, ContentKind, RequestHead};
 
@@ -238,16 +241,34 @@ impl FormatEngine {
             Self::log(&error, &repository, head.client.request_id.as_deref());
             let mut response = error.to_generic_response(head.client.request_id.as_deref());
             RequestLabels::default().attach(&mut response);
+            self.audit(
+                &Attempt::raw(&repository, &head),
+                &Caller::of(&head),
+                &repository,
+                Ending::failed(&error, response.status()),
+            );
             return response;
         };
         // Set by `dispatch` as soon as the request is classified, so that a failure after that
-        // point still reports the right class.
+        // point still reports the right class. The pending row is written when the response is
+        // known, or as `cancelled` if this future is dropped first.
         let mut class = RequestClass::Other;
-        match self
-            .dispatch(&handler, &repository, &head, body, &mut class)
+        let mut pending = PendingRow::new(self, &repository, &head);
+        let (response, ending) = match self
+            .dispatch(
+                &handler,
+                &repository,
+                &head,
+                body,
+                &mut class,
+                &mut pending.attempt,
+            )
             .await
         {
-            Ok(response) => response,
+            Ok(response) => {
+                let ending = Ending::served(response.status());
+                (response, ending)
+            }
             Err(error) => {
                 let request_id = head.client.request_id.as_deref();
                 Self::log(&error, &repository, request_id);
@@ -260,9 +281,39 @@ impl FormatEngine {
                     },
                 );
                 RequestLabels::new(class, CacheLabel::None).attach(&mut response);
-                response
+                let ending = Ending::failed(&error, response.status());
+                (response, ending)
             }
+        };
+        pending.finish(ending);
+        response
+    }
+
+    /// Writes the audit row of the request, if it gets one, on the engine's task tracker:
+    /// the response does not wait for the sink, [`FormatEngine::drain`] waits for the row, and
+    /// [`read_audit::WRITE_TIMEOUT`] bounds both.
+    fn audit(&self, attempt: &Attempt, caller: &Caller, repository: &Repository, ending: Ending) {
+        let now = self.shared.ports.clock.now();
+        let Some(event) = read_audit::row(attempt, caller, repository, ending, now) else {
+            return;
+        };
+        if tokio::runtime::Handle::try_current().is_err() {
+            // Only a drop outside the runtime gets here; spawning would panic in a destructor.
+            tracing::error!(
+                action = event.action,
+                "audit row of a read lost: no runtime"
+            );
+            return;
         }
+        let sink = Arc::clone(&self.shared.ports.audit);
+        self.shared.tasks.spawn(async move {
+            let action = event.action.clone();
+            match tokio::time::timeout(read_audit::WRITE_TIMEOUT, sink.record(event)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::error!(%error, action, "audit record for a read failed"),
+                Err(_) => tracing::error!(action, "audit record for a read timed out"),
+            }
+        });
     }
 
     async fn dispatch(
@@ -272,7 +323,10 @@ impl FormatEngine {
         head: &RequestHead,
         body: Body,
         class: &mut RequestClass,
+        attempt: &mut Option<Attempt>,
     ) -> Result<Response<Body>, FormatError> {
+        // Replaced by the classified attempt below; until then a failure is named by its raw path.
+        *attempt = Some(Attempt::raw(repository, head));
         if !repository.online {
             return Err(FormatError::Unavailable {
                 reason: "the repository is offline",
@@ -282,6 +336,7 @@ impl FormatEngine {
         let request = handler.classify(repository, head)?;
         let (action, kind) = (request.action, request.kind);
         *class = class_of(action, kind);
+        let audit = attempt.insert(Attempt::of(repository, &request));
         let writes = matches!(request.action, Action::Write | Action::Delete);
         if writes && repository.repo_type != RepoType::Hosted {
             // Refused before authorization and before the body is read: nothing about
@@ -290,6 +345,7 @@ impl FormatEngine {
         }
         self.authorize(handler.as_ref(), repository, &request)
             .await?;
+        audit.authorized = true;
         if repository.repo_type != RepoType::Hosted {
             let gate = self
                 .shared
@@ -377,6 +433,47 @@ impl FormatEngine {
                 request_id,
                 code = error.code(),
                 "format request rejected"
+            );
+        }
+    }
+}
+
+/// The audit row of one request in flight. [`PendingRow::finish`] writes it with the real
+/// ending; a request future dropped before that (the client went away) writes it on drop as
+/// `cancelled`, so an abandoned read still leaves its row.
+struct PendingRow<'e> {
+    engine: &'e FormatEngine,
+    repository: Arc<Repository>,
+    caller: Caller,
+    attempt: Option<Attempt>,
+}
+
+impl<'e> PendingRow<'e> {
+    fn new(engine: &'e FormatEngine, repository: &Arc<Repository>, head: &RequestHead) -> Self {
+        Self {
+            engine,
+            repository: Arc::clone(repository),
+            caller: Caller::of(head),
+            attempt: None,
+        }
+    }
+
+    fn finish(mut self, ending: Ending) {
+        if let Some(attempt) = self.attempt.take() {
+            self.engine
+                .audit(&attempt, &self.caller, &self.repository, ending);
+        }
+    }
+}
+
+impl Drop for PendingRow<'_> {
+    fn drop(&mut self) {
+        if let Some(attempt) = self.attempt.take() {
+            self.engine.audit(
+                &attempt,
+                &self.caller,
+                &self.repository,
+                Ending::cancelled(),
             );
         }
     }

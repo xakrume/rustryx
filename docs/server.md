@@ -292,6 +292,19 @@ Add modules to `wiring::assemble` (the `modules` list).
   characters. The filter is `observability.log_level` (`level` or `target=level`
   directives); spans of this workspace stay enabled whatever the level, so that a
   warning still carries its request id.
+- Audit: every component writes through `wiring::audit_guard::GuardedAuditSink` (REG-03).
+  Before a row is stored, the log redactor scrubs it: a `detail` text field named like a
+  secret becomes `[REDACTED]`, and secret shapes are removed from the actor, action, target
+  and detail strings. Flags and counts such as `client_secret_set` keep their values. The
+  same clean event is copied to stdout as one log line with target `rustryx::audit` and the
+  event JSON in the `audit` field (OPS-11 phase 1: a log agent collects it). The copy goes
+  through a bounded queue (4096 events) and one writer with a 5 s timeout per write. A
+  receiver that stalls or fails loses copies, which are logged as a warning, but never holds
+  the database write or the request. The copy is queued before the database write, so a copy
+  can exist for a row that failed, and the other way round. The database write itself is
+  limited to 10 s: a hung database fails the write instead of parking its caller. The
+  database row is still the record of truth. Under a field named like a secret, every text
+  and number inside a list or object is redacted too. Object keys are scrubbed like values.
 - Metrics: `http_requests_total{route,method,status}`,
   `http_request_duration_seconds{route,method,class,cache}` (time to the response head,
   buckets 5 ms to 60 s; `class` is `metadata`, `download`, `upload`, `api` or `other`, `cache`

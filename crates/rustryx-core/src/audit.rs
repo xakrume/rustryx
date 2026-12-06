@@ -38,6 +38,8 @@ pub enum AuditKind {
     IntegrationChange,
     /// Promotion request, approval or execution.
     PromotionChange,
+    /// Artifact read, including an anonymous one, and a refused or failed read.
+    ContentRead,
 }
 
 impl AuditKind {
@@ -56,6 +58,7 @@ impl AuditKind {
         Self::SettingsChange,
         Self::IntegrationChange,
         Self::PromotionChange,
+        Self::ContentRead,
     ];
 
     /// The snake case text stored in the database and written to JSON.
@@ -75,6 +78,7 @@ impl AuditKind {
             Self::SettingsChange => "settings_change",
             Self::IntegrationChange => "integration_change",
             Self::PromotionChange => "promotion_change",
+            Self::ContentRead => "content_read",
         }
     }
 
@@ -246,12 +250,13 @@ mod tests {
             AuditKind::SettingsChange => 10,
             AuditKind::IntegrationChange => 11,
             AuditKind::PromotionChange => 12,
+            AuditKind::ContentRead => 13,
         }
     }
 
     #[test]
     fn kinds_are_complete_and_their_text_matches_serde() {
-        assert_eq!(AuditKind::ALL.len(), 13);
+        assert_eq!(AuditKind::ALL.len(), 14);
         for (index, kind) in AuditKind::ALL.iter().enumerate() {
             assert_eq!(position(*kind), index, "{kind:?}");
             assert_wire(kind, &format!("\"{}\"", kind.as_str()));
