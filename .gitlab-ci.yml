@@ -110,8 +110,14 @@ architecture:
   # gw-shell is a 4 GiB slice, so this job stays on the docker runner.
   # The host has vm.overcommit_memory=1. One cargo thread keeps rustc from
   # stacking several compilers in this job.
+  # CARGO_HOME is the image's own, outside the checkout: `rust-analyzer scip .`
+  # under easement takes the global $CI_PROJECT_DIR/.cargo-home as part of the
+  # project and indexes every registry crate in it, which doubles its memory
+  # (measured 10 GB RSS against 5 GB) until the runner's cgroup kills it. The
+  # job has no cache, so it loses nothing.
   variables:
     GIT_DEPTH: "0"
+    CARGO_HOME: /usr/local/cargo
     CARGO_BUILD_JOBS: "1"
     RAYON_NUM_THREADS: "1"
     RA_MAX_THREADS: "1"
