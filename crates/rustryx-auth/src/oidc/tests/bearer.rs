@@ -307,7 +307,8 @@ async fn must_not_accept_hs256_signed_with_the_public_key_as_secret() {
     use jsonwebtoken::{Algorithm, EncodingKey};
     let env = warm().await;
     let public = &keys().rsa;
-    let hmac_key = EncodingKey::from_secret(public.public_pem.as_bytes());
+    let hmac_key =
+        EncodingKey::from_secret(public.public_pem.as_bytes()).expect("a non-empty HMAC secret");
     let claims = access_claims(&env.issuer());
     // 1. Honest header: the token says HS256. It never reaches signature verification.
     let hs256 = mint(
