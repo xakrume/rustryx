@@ -249,4 +249,6 @@ async fn oci_repository(
 }
 
 #[cfg(test)]
+mod anonymous_tests;
+#[cfg(test)]
 mod tests;
