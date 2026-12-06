@@ -7,7 +7,10 @@ use rustryx_core::error::{MutationError, PolicyViolation, StoreError};
 use rustryx_core::ids::{BlobId, BlobStoreId, RepositoryId};
 use rustryx_core::model::{BlobRecord, BlobStoreDef, ProjectRef, Repository};
 use rustryx_core::names::RepoName;
-use rustryx_core::ports::{BlobRepo, BlobStoreRepo, InvalidationEvent, RepositoryRepo};
+use rustryx_core::ports::{
+    BlobRepo, BlobStoreRepo, InvalidationEvent, RepositoryRepo, UnreferencedBlob,
+    UnreferencedCursor,
+};
 use rustryx_core::project::ProjectVisibility;
 use time::OffsetDateTime;
 
@@ -327,6 +330,32 @@ impl BlobRepo for MemStore {
         candidates.sort_by_key(|b| (state.blob_age_start(b), b.id));
         candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(candidates)
+    }
+
+    async fn list_unreferenced_page(
+        &self,
+        store: BlobStoreId,
+        older_than: OffsetDateTime,
+        after: Option<UnreferencedCursor>,
+        limit: u32,
+    ) -> Result<Vec<UnreferencedBlob>, StoreError> {
+        let state = self.tables()?;
+        let referenced: HashSet<BlobId> = state.assets.values().map(|a| a.blob_id).collect();
+        let after = after.map(|cursor| (cursor.age_start, cursor.id));
+        let mut page: Vec<UnreferencedBlob> = state
+            .blobs
+            .values()
+            .filter(|b| b.blob_store_id == store && !referenced.contains(&b.id))
+            .map(|b| UnreferencedBlob {
+                record: b.clone(),
+                age_start: state.blob_age_start(b),
+            })
+            .filter(|blob| blob.age_start < older_than)
+            .filter(|blob| after.is_none_or(|last| (blob.age_start, blob.record.id) > last))
+            .collect();
+        page.sort_by_key(|blob| (blob.age_start, blob.record.id));
+        page.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok(page)
     }
 
     async fn delete(&self, id: BlobId) -> Result<(), StoreError> {

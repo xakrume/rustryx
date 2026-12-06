@@ -328,11 +328,13 @@ are in `src/wiring/`. `assemble` returns `Components`; `serve::run_server` runs 
 | Routes | `NativeAuthModule` under `/api/v1`, `ArtifactModule` for `/repository/{name}/...` and `/v2/...` | `/v2/` challenges until a credential or a registry bearer is presented. `/v2/token` issues that bearer. `/v2/<repository>/...` is the format engine. |
 | First start | `bootstrap` task | Waits for a servable schema, then creates the bootstrap administrator (only when no administrator exists) and the default blob store, once, and parks. |
 | Maintenance | `db_maintenance` task, one node at a time under a lock | Creates audit partitions ahead, purges expired revocations and stale login counters. It does NOT drop old audit partitions: that deletes evidence and needs an archive step first. |
+| Blob GC | `GcRunner` behind `POST /api/v1/gc/runs` (`wiring::gc`), one run at a time under the `task:blob_gc` lock | Counts first: the mark pass pages through the unreferenced blobs of every concrete store with a keyset cursor and stores counts, bytes per store and a sample of 1000. A dry run (the default of an empty body) stops there and deletes nothing. A real run then sweeps the same listing: `delete_if_unreferenced` deletes the row under a row lock, and only then the object is deleted, so a blob linked after the mark keeps its row and its object. A stop request and the lock are checked before every batch. One manual run per minute (429), a second run while the lock is held is 409, `delete_untagged` is refused until the OCI cleanup exists. A run whose node dies keeps the status `running` in the history (its lock expires, so the next run can start); nothing reaps such rows yet. |
 | Samplers | pool and runtime samplers, metrics upkeep | `process_*` and `tokio_*`. |
 
 Not wired: the other native API resources (repositories, users, roles, tokens, audit,
 settings), an SSO session refresher (below), a Redis lock backend,
-the task framework (`rustryx-tasks` is empty), GC and the schedulers. Each is a module or a
+the task framework (`rustryx-tasks` is empty), the scheduled GC run (`gc.enabled` and
+`gc.interval_secs` are not read yet; a run starts only through the API) and the schedulers. Each is a module or a
 `BackgroundTask` added to `assemble`, and `Config sections` still applies: a crate that needs
 a key the schema lacks adds it to `rustryx-config` first (schema, key table,
 `RUSTRYX_BLESS_DOCS=1 cargo test -p rustryx-config docs_`, `config.example.yaml`).

@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use rustryx_core::StoreError;
 use rustryx_core::ids::{BlobId, BlobStoreId, RepositoryId};
 use rustryx_core::model::BlobRecord;
-use rustryx_core::ports::BlobRepo;
-use sqlx::PgPool;
+use rustryx_core::ports::{BlobRepo, UnreferencedBlob, UnreferencedCursor};
+use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 
 use super::common::{to_i64, to_u64};
@@ -97,6 +97,16 @@ impl BlobRepo for PgBlobRepo {
         limit: u32,
     ) -> Result<Vec<BlobRecord>, StoreError> {
         list_unreferenced(&self.pool, Some(store), older_than, limit).await
+    }
+
+    async fn list_unreferenced_page(
+        &self,
+        store: BlobStoreId,
+        older_than: OffsetDateTime,
+        after: Option<UnreferencedCursor>,
+        limit: u32,
+    ) -> Result<Vec<UnreferencedBlob>, StoreError> {
+        list_unreferenced_page(&self.pool, store, older_than, after, limit).await
     }
 
     /// `Conflict` when the id or the `(store, key)` pair exists, or the store does not exist.
@@ -216,5 +226,51 @@ async fn list_unreferenced(
     .map_err(|e| map_err("list unreferenced blobs", e))?
     .into_iter()
     .map(BlobRow::into_record)
+    .collect()
+}
+
+/// A blob row with the start of its GC age.
+#[derive(Debug, FromRow)]
+struct UnreferencedRow {
+    #[sqlx(flatten)]
+    blob: BlobRow,
+    age_start: OffsetDateTime,
+}
+
+/// Keyset page of the unreferenced blobs of one store. The order and the age expression are
+/// the ones `delete_if_unreferenced` re-checks, so a blob listed here passes its age test.
+async fn list_unreferenced_page(
+    pool: &PgPool,
+    store: BlobStoreId,
+    older_than: OffsetDateTime,
+    after: Option<UnreferencedCursor>,
+    limit: u32,
+) -> Result<Vec<UnreferencedBlob>, StoreError> {
+    sqlx::query_as::<_, UnreferencedRow>(
+        "SELECT b.id, b.blob_store_id, b.key, b.size_bytes, b.sha1, b.sha256, b.md5, b.created_at, \
+                COALESCE(b.orphaned_at, b.created_at) AS age_start \
+         FROM blobs b \
+         WHERE b.blob_store_id = $1 \
+           AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.blob_id = b.id) \
+           AND COALESCE(b.orphaned_at, b.created_at) < $2 \
+           AND ($4::timestamptz IS NULL OR (COALESCE(b.orphaned_at, b.created_at), b.id) > ($4, $5)) \
+         ORDER BY COALESCE(b.orphaned_at, b.created_at), b.id \
+         LIMIT $3",
+    )
+    .bind(store.as_uuid())
+    .bind(older_than)
+    .bind(i64::from(limit.min(MAX_UNREFERENCED_PAGE)))
+    .bind(after.map(|cursor| cursor.age_start))
+    .bind(after.map(|cursor| cursor.id.as_uuid()))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| map_err("page unreferenced blobs", e))?
+    .into_iter()
+    .map(|row| {
+        Ok(UnreferencedBlob {
+            record: row.blob.into_record()?,
+            age_start: row.age_start,
+        })
+    })
     .collect()
 }

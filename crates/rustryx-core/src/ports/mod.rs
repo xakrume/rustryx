@@ -56,7 +56,7 @@ pub use projects::{
 pub use repos::{
     AssetRepo, BlobRepo, BlobStoreRepo, ComponentFilter, ComponentRepo, IdpMappingRepo,
     LoginAttemptRepo, LoginKey, LoginState, Page, PageRequest, PrivilegeRepo, RepositoryRepo,
-    RoleRepo, SelectorRepo, TokenRepo, UserRepo,
+    RoleRepo, SelectorRepo, TokenRepo, UnreferencedBlob, UnreferencedCursor, UserRepo,
 };
 pub use scans::{
     CveAllowlistRepo, ExportJob, ExportRepo, FindingFilter, HubFilter, HubRow, ScanRepo,
