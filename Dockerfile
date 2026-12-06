@@ -16,7 +16,7 @@
 
 # Web UI: the server embeds ui/dist (include_dir). Built here so the Rust stage
 # never compiles without index.html (same Node 22 pin as .gitlab-ci.yml NODE_IMAGE).
-FROM node:22-bookworm@sha256:e273cf2a19c7334c03f52e2ca933ecdfc3fbfaad49db7b8bc8c3edd9ac34e9c7 AS ui
+FROM node:25-bookworm@sha256:78839ac448c23517f8eab2e8f7943d9b4f73979eb7f8bed2c73dbf72ff869e7b AS ui
 WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \
