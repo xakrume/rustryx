@@ -23,12 +23,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rustryx_core::error::{AuthError, StoreError};
 use rustryx_core::identity::{ContentSelector, Privilege, ROLE_NX_ADMIN, ROLE_NX_ANONYMOUS};
 use rustryx_core::ids::{ContentSelectorId, RoleId, UserId};
-use rustryx_core::ports::{InvalidationEvent, RoleRepo, SelectorRepo};
+use rustryx_core::ports::{InvalidationEvent, ProjectAccessRepo, RoleRepo, SelectorRepo};
 
 use crate::anonymous::AnonymousSwitch;
 use crate::cache::{MAX_DECISION_TTL, TtlCache};
 use crate::config::RbacConfig;
 use crate::metrics;
+use crate::projects::ProjectAccess;
 use crate::selector::SelectorEngine;
 
 /// Roles the authorizer treats specially, resolved by name in the store.
@@ -89,6 +90,9 @@ pub(crate) struct State<E: SelectorEngine> {
     builtin_roles: TtlCache<(u64, Builtin), Option<RoleId>>,
     selector_rows: TtlCache<(u64, ContentSelectorId), SelectorEntry<E::Program>>,
     programs: TtlCache<ProgramKey, Arc<CompiledEntry<E::Program>>>,
+    /// Memberships of principals in projects. `None` when the composition root gave no
+    /// [`ProjectAccessRepo`]: then no project role applies anywhere, the safe side.
+    pub(crate) projects: Option<ProjectAccess>,
 }
 
 fn backend(context: &'static str, source: Arc<StoreError>) -> AuthError {
@@ -102,11 +106,13 @@ impl<E: SelectorEngine> State<E> {
     pub(crate) fn new(
         roles: Arc<dyn RoleRepo>,
         selectors: Arc<dyn SelectorRepo>,
+        projects: Option<Arc<dyn ProjectAccessRepo>>,
         engine: E,
         config: &RbacConfig,
     ) -> Self {
         let ttl = config.effective_ttl();
         Self {
+            projects: projects.map(|repo| ProjectAccess::new(repo, ttl)),
             roles,
             selectors,
             engine,
@@ -229,15 +235,23 @@ impl<E: SelectorEngine> State<E> {
                 let user = UserId::from_uuid(*id);
                 self.privileges
                     .invalidate_where(move |key| key.user == Some(user));
+                // A direct project membership of that user changed.
+                if let Some(projects) = &self.projects {
+                    projects.drop_user(user);
+                }
             }
-            // Membership, group mapping and visibility of projects (`Projects`), and a settings
-            // revision or security policy (`Config`). Nothing this crate caches depends on them
-            // yet: the repository carries its project in `ResourceRef`, no decision here reads a
-            // setting (the anonymous switch has its own handle), and the caches of project roles
-            // (`direct`, `groups`, wave 2 stream B) do not exist. `Projects` drops them here when
-            // they arrive. The version does not move: no key below holds project data, and
-            // bumping it would only throw away privileges that are still right.
-            InvalidationEvent::Projects | InvalidationEvent::Config(_) => {}
+            // A group row, a repository attachment or the visibility of a project changed.
+            // Only the membership caches depend on it, and they have their own version: the
+            // repository carries its project and visibility in `ResourceRef`, and bumping the
+            // version of privileges would only throw away privileges that are still right.
+            InvalidationEvent::Projects => {
+                if let Some(projects) = &self.projects {
+                    projects.drop_all();
+                }
+            }
+            // A settings revision or security policy. No decision here reads a setting (the
+            // anonymous switch has its own handle).
+            InvalidationEvent::Config(_) => {}
             // `Reset`, and a variant added to core after this build. Not knowing what the
             // latter changed, drop everything: the rule an N-1 node applies to a payload it
             // cannot decode.
@@ -248,6 +262,9 @@ impl<E: SelectorEngine> State<E> {
     fn reset(&self) {
         self.drop_stored_data();
         self.programs.invalidate_all();
+        if let Some(projects) = &self.projects {
+            projects.drop_all();
+        }
     }
 
     /// Bumps the version first, so loads that start from now on use fresh keys,

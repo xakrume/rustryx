@@ -30,13 +30,18 @@ resource)` the rules apply in this order and the first that decides wins:
    (`RoleRepo::effective_privileges`, nesting expanded by the repository) are
    scanned. One privilege that lists the action and whose grant matches allows.
    There are no deny rules.
-5. Otherwise **deny**.
+5. **Project roles** (design 3.e rule 6), when the repository belongs to a project `p`
+   (`resource.project`): allowed when one of the principal's roles in `p` lists the action in
+   its template, or when `p` is public and the action is `browse` or `read`. A role in another
+   project never counts, and a repository without a project gets nothing here. See
+   [projects](#projects).
+6. Otherwise **deny**.
 
 A robot or scan token (`AuthMethod::RobotToken`, `ScanToken`) holds no role: the role
 references it carries are ignored, exactly like those of an anonymous principal, so it gets
-nothing from rules 3 and 4. The scope based rule for robots (design 3.e rule 4) and the
-project roles (rule 6) belong to wave 2 stream B; see [projects](#projects). Until they
-land a robot is refused everything, which is the safe side.
+nothing from rules 3 to 5: it never reaches the project roles either. The scope based rule for
+robots (design 3.e rule 4) belongs to wave 2 stream B; until it lands a robot is refused
+everything, which is the safe side.
 
 Grants:
 
@@ -298,26 +303,48 @@ nothing to delegate.
 | restricted token, robot, scan token | `PublicOnly` (the smallest filter there is) |
 | anonymous | `PublicOnly` while the anonymous switch is on, `Err(AuthError::AccessDenied("anonymous access is disabled"))` while it is off |
 
-`check_project(principal, project, permission)` passes only for `nx-admin` with an unrestricted
-token today; everyone else is refused. The membership rules (project roles through
-`ProjectRole::template()`, the public project rule, the robot `scan` permission) are wave 2
-stream B (design 3.e) and need the `ProjectAccessRepo` port wired into `Rbac`, which the
-composition root does not have yet. The extension points are in place:
+**Roles in a project** come from `ProjectAccessRepo`, given to `Rbac::from_stores` in
+`RbacStores::projects` (the server builds it in `wiring/authorizer.rs`, where the port is a
+required argument). `Rbac::new` has no such port, and then no project role applies anywhere.
+For one request the roles of a principal in a project are:
 
-- `ResourceRef` already carries the project, and `filter_visible_members` builds its per
-  member decision from the repository, so rule 6 of design 3.e slots into the one decision
-  function;
-- `InvalidationEvent::Projects` is applied (and counted) but drops nothing, because nothing
-  cached here depends on projects; the `direct` and `groups` caches of design 3.e drop on it
-  when they arrive;
-- the version counter in the cache keys does not move for `Projects` or `Config`, so adding
-  the two new caches changes no existing key.
+- its **direct** rows, by `principal.user_id` (cache `project_direct`, one entry per user);
+- the **group** rows of the provider its groups came from (`Oidc` or `Ldap` by
+  `Principal::source`; a local account has none), matched exactly on the whole string against
+  `principal.external_groups`: no trimming, no case folding, no prefix (README 8.5). The cache
+  `project_groups` holds one index per provider, loaded with a limit of 100 000 rows; more
+  fails closed. There is no cache keyed by a group list.
+
+**Content** (decision rule 5): a role grants the content actions of
+`ProjectRole::template()` in the repositories of its own project. A public project adds
+`browse` and `read` for everyone, still behind the anonymous gates and the token scopes. A
+group repository applies the rule per member, with each member's own project.
+
+**`check_project(principal, project, permission)`**:
+
+| Principal | Answer |
+|---|---|
+| `nx-admin`, unrestricted token | every permission in every project |
+| user, unrestricted token | the permission is in the template of one of its roles in **that** project (so `ManageSettings`, `ManageMembers` and `ManageRobots` belong to the project's own `project_admin`) |
+| restricted token, robot, scan token, anonymous | nothing |
+
+A failed membership load is `Err(AuthError::Backend)` for content and for `check_project`,
+never an allow.
+
+Not answered yet, refused instead (the safe side): `ViewProject` on a public project for a
+non member (the signature carries a `ProjectId`, not the visibility, see gap 3), the robot
+`scan` permission (needs the `project:` scope grammar of design 3.e rule 4), and
+`can_see_repository` through a project role (gap 1: it takes a name and a format, so a member
+refused an action answers 404 instead of 403, and the OCI catalogue does not list project
+repositories to members without a global privilege).
 
 ## Caching and invalidation
 
 | Cache | Key | Value | TTL | Capacity |
 |---|---|---|---|---|
 | privileges | exact sorted role ids, user id (or none), version | `Arc<[Privilege]>` | 60 s | 10 000 |
+| `project_direct` | user id, project version | the user's roles per project | 60 s | 10 000 |
+| `project_groups` | provider, project version | the provider's group index | 60 s | 2 |
 | built-in role ids | built-in name, version | role id or none | 60 s | 16 |
 | selectors | selector id, version | compiled program or "does not compile" or "gone" | 60 s | 1 000 |
 | programs | selector id, `updated_at` | compiled program (source kept to double check) | 300 s | 1 000 |
@@ -335,7 +362,9 @@ composition root does not have yet. The extension points are in place:
 - **Version in every key**: a counter bumped by each invalidation. A load reads it before
   querying the store, so a load that was already running when the message arrived
   stores its result under the old version, where nothing will look. Without this a slow
-  load could re-insert stale data right after `invalidate_all`.
+  load could re-insert stale data right after `invalidate_all`. The two project caches have a
+  version of their own, bumped by `Projects` and `Reset`: a membership change says nothing
+  about privileges, so it does not throw those away.
 
 `Rbac::spawn_invalidation_listener(bus, cancel)` subscribes **before** it returns (no
 message published afterwards is lost) and spawns a task tied to the token. It
@@ -344,9 +373,9 @@ returns an `InvalidationListener`; keep it and `join().await` it during shutdown
 | Event | Effect |
 |---|---|
 | `Rbac` | bump version, drop privileges, built-in role ids and selectors (programs stay: they are pure) |
-| `User(id)` | drop the privilege entries of that user |
-| `Reset` | everything, including programs |
-| `Projects` | nothing today: no cache here depends on project data. The `direct` and `groups` caches of wave 2 stream B drop on it |
+| `User(id)` | drop the privilege entries and the direct project memberships of that user |
+| `Reset` | everything, including programs and both project caches |
+| `Projects` | bump the project version, drop `project_direct` and `project_groups` |
 | `Config(revision)` | nothing: no decision of this crate reads a setting (the anonymous switch has its own handle) |
 | a variant core adds later | everything, like `Reset` (not knowing what it changed); counted as `unknown` |
 | stream ends | `Reset`, log a warning, task ends; from then on the TTL is the only limit |
@@ -381,12 +410,17 @@ table, so move the rows there when the observability owner lists the names.
 
 ```rust
 use std::sync::Arc;
-use rustryx_rbac::{Rbac, RbacConfig};
+use rustryx_rbac::{Rbac, RbacConfig, RbacStores};
 
-// db implements RoleRepo and SelectorRepo (one value, two trait objects).
+// db implements RoleRepo and SelectorRepo; ProjectAccessRepo is PgProjectAccessRepo.
 // The anonymous switch comes from `auth.anonymous_enabled`; the default is closed.
 let config = RbacConfig { anonymous_enabled: settings.auth.anonymous_enabled, ..RbacConfig::default() };
-let rbac = Rbac::new(Arc::new(db.clone()), Arc::new(db.clone()), &config);
+let stores = RbacStores {
+    roles: Arc::new(db.clone()),
+    selectors: Arc::new(db.clone()),
+    projects: Some(Arc::new(PgProjectAccessRepo::new(pool.clone()))),
+};
+let rbac = Rbac::from_stores(stores, &config);
 // Optional: let the settings layer flip the switch at run time.
 let anonymous_switch = rbac.anonymous_switch();
 // Keep the handle, join it on shutdown.
@@ -394,8 +428,9 @@ let listener = rbac.spawn_invalidation_listener(bus.as_ref(), shutdown.child_tok
 let checker: Arc<dyn RbacChecker> = Arc::new(rbac.clone());
 ```
 
-`Rbac` is cheap to clone (clones share the caches). `Rbac::with_engine` takes a custom
-`SelectorEngine`. Extra methods beyond `RbacChecker`:
+`Rbac` is cheap to clone (clones share the caches). `Rbac::with_engine` and
+`Rbac::from_stores_with_engine` take a custom `SelectorEngine`; `Rbac::new` and
+`Rbac::with_engine` have no project memberships. Extra methods beyond `RbacChecker`:
 
 | Method | Use |
 |---|---|
@@ -526,10 +561,10 @@ Core revision 2 (docs/core-gaps.md 12 to 15) and are adopted above. Found while 
    caller that holds the `Repository` answers 404 for an anonymous caller on a closed repository.
 2. **`InvalidationEvent::User` still carries a bare `Uuid`**, converted with
    `UserId::from_uuid` (the old gap 4, decided cosmetic in design 1.2).
-3. **No `ProjectAccessRepo` or `ProjectRepo` reaches `Rbac`**, because wave 2 stream B has not
-   wired them. `check_project` therefore answers only for `nx-admin`, and it cannot tell a
-   public project from a private one (its signature carries a `ProjectId`, so the visibility
-   comes from a repository lookup the stream B work adds).
+3. **`check_project` takes a `ProjectId`**, so it cannot tell a public project from a private
+   one: `ViewProject` on a public project for a non member is refused until a `ProjectRepo`
+   lookup or a `ProjectRef` argument reaches it. Memberships do reach it
+   (`ProjectAccessRepo`).
 4. **`Coordinate` fields are `Option`**, so "this component has no classifier" and "nobody
    derived the classifier" look the same. rbac reads `None` as unknown (fail closed) and asks
    the format to pass `Some("")` for a known absence; the maven format crate must do so.
@@ -547,6 +582,7 @@ Core revision 2 (docs/core-gaps.md 12 to 15) and are adopted above. Found while 
 | `tests/rbac_access.rs` | anonymous, token scopes, visibility, store errors |
 | `tests/rbac_anonymous.rs` | the two anonymous gates, the switch handle, no store access behind a closed gate |
 | `tests/rbac_management.rs` | `is_admin`, `check_app`, `check_project`, robots and scan tokens |
+| `tests/rbac_projects.rs` | project roles in content and `check_project`: own project only, templates, public projects, group rows, scopes, robots, load failures, caches and TTL |
 | `tests/rbac_delegation.rs` | `holds_whole_repository` and `visible_projects` |
 | `tests/rbac_metrics.rs` | `rbac_decisions_total`, `rbac_cache_events_total`, `rbac_invalidations_total`, label hygiene |
 | `tests/selector_coordinate.rs` | `coordinate.extension` and `coordinate.classifier`, unknown semantics, maven style privileges |

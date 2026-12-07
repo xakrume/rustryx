@@ -71,6 +71,7 @@ mod config;
 mod invalidation;
 pub mod metrics;
 mod path;
+mod projects;
 mod rbac;
 pub mod scope;
 pub mod selector;
@@ -81,7 +82,7 @@ pub use cache::MAX_DECISION_TTL;
 pub use config::RbacConfig;
 pub use invalidation::InvalidationListener;
 pub use path::selector_path;
-pub use rbac::Rbac;
+pub use rbac::{Rbac, RbacStores};
 pub use scope::{Scope, ScopeError, TokenScopes, parse_scope};
 pub use selector::{
     Program, RestrictedEngine, SelectorCompileError, SelectorEngine, SelectorEvalError,

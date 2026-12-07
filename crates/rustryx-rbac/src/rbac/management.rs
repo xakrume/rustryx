@@ -7,25 +7,16 @@
 //! decision metrics.
 
 use rustryx_core::error::AuthError;
-use rustryx_core::identity::{Action, AppArea, IdpProvider, Principal, PrivilegeGrant, UserSource};
+use rustryx_core::identity::{Action, AppArea, Principal, PrivilegeGrant};
 use rustryx_core::ids::ProjectId;
 use rustryx_core::model::Repository;
 use rustryx_core::ports::auth::{Decision, ProjectVisibilityFilter};
 use rustryx_core::project::ProjectPermission;
 
 use super::{Rbac, is_robot, view_covers};
+use crate::projects::{Member, provider_of};
 use crate::scope::TokenScopes;
 use crate::selector::SelectorEngine;
-
-/// The provider whose group rows apply to a principal of this source. A local account has no
-/// external groups, so it matches no group row at all.
-const fn provider_of(source: UserSource) -> Option<IdpProvider> {
-    match source {
-        UserSource::Oidc => Some(IdpProvider::Oidc),
-        UserSource::Ldap => Some(IdpProvider::Ldap),
-        UserSource::Local => None,
-    }
-}
 
 impl<E: SelectorEngine> Rbac<E> {
     /// Administrator: authenticated, holds the role the store knows as `nx-admin` (by id), and
@@ -80,24 +71,47 @@ impl<E: SelectorEngine> Rbac<E> {
         })
     }
 
-    /// Project level permission.
+    /// Project level permission (design 3.e, "Project level checks").
     ///
-    /// Today only `nx-admin` with an unrestricted token passes ("`nx-admin` holds all of them
-    /// everywhere", design 3.e). Everything else is refused: the project roles, the public
-    /// project rule and the robot `scan` rule need the membership caches of wave 2 stream B
-    /// (`ProjectAccessRepo`), and a refusal is the safe answer until they exist. `project`
-    /// and `permission` are the inputs those rules will read.
+    /// - `nx-admin` with an unrestricted token holds every permission in every project.
+    /// - Any other user with an unrestricted token holds the union of the templates of its
+    ///   roles in **that** project, direct and through its groups. A role in another project
+    ///   never counts, so the settings of a project are changed only by its own administrator.
+    /// - An anonymous caller, a robot, a scan token and a restricted token hold nothing: the
+    ///   scope grammar describes content, and reading it as a statement about administration
+    ///   would widen it. The robot `scan` rule and `ViewProject` on a public project are not
+    ///   answered here (the first needs the `project:` scope grammar, the second the visibility
+    ///   of a project that the signature does not carry); both are refused.
+    /// - A failed membership load is `Err`, never an allow.
     pub(super) async fn project_decision(
         &self,
         principal: &Principal,
-        _project: ProjectId,
-        _permission: ProjectPermission,
+        project: ProjectId,
+        permission: ProjectPermission,
     ) -> Result<Decision, AuthError> {
-        Ok(if self.admin(principal).await? {
-            Decision::Allow
-        } else {
-            Decision::Deny
-        })
+        if self.admin(principal).await? {
+            return Ok(Decision::Allow);
+        }
+        if principal.is_anonymous()
+            || is_robot(principal)
+            || !TokenScopes::from_principal(principal).is_unrestricted()
+        {
+            return Ok(Decision::Deny);
+        }
+        let Some(access) = &self.state.projects else {
+            return Ok(Decision::Deny);
+        };
+        let roles = access.roles_in(&Member::of(principal), project).await?;
+        Ok(
+            if roles
+                .iter()
+                .any(|role| role.template().allows_project(permission))
+            {
+                Decision::Allow
+            } else {
+                Decision::Deny
+            },
+        )
     }
 
     /// True when the principal holds `action` on the whole repository, with no selector

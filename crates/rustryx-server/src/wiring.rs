@@ -26,6 +26,7 @@
 mod artifacts;
 mod audit_guard;
 mod audit_log;
+mod authorizer;
 mod blobs;
 pub mod bootstrap;
 mod browse;
@@ -61,13 +62,14 @@ use rustryx_api::{
 };
 use rustryx_config::{AppConfig, LockBackendKind, LogFormat, ObservabilityConfig, OtlpProtocol};
 use rustryx_core::ports::{Authenticator, InvalidationBus, LockBackend, RbacChecker};
+use rustryx_db::repos::PgProjectAccessRepo;
 use rustryx_db::{PgLockBackend, PgStore};
 use rustryx_observability::LogFormat as ObsLogFormat;
 use rustryx_observability::{
     MetricsHandle, ObservabilityOptions, OtlpOptions, OtlpProtocol as ExportProtocol,
     run_runtime_sampler,
 };
-use rustryx_rbac::{Rbac, RbacConfig};
+use rustryx_rbac::Rbac;
 use url::Url;
 
 use self::artifacts::ArtifactModule;
@@ -220,13 +222,13 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
 
     let cookie_key = identity::cookie_key(config);
     let identity = identity::build(config, &repos, &cookie_key).await?;
-    let rbac = Arc::new(Rbac::new(
-        Arc::clone(&repos.roles),
-        Arc::clone(&repos.selectors),
-        &RbacConfig {
-            anonymous_enabled: config.auth.anonymous_enabled,
-            ..RbacConfig::default()
+    let rbac = Arc::new(authorizer::authorizer(
+        authorizer::AuthorizerStores {
+            roles: Arc::clone(&repos.roles),
+            selectors: Arc::clone(&repos.selectors),
+            projects: Arc::new(PgProjectAccessRepo::new(store.pool().clone())),
         },
+        config.auth.anonymous_enabled,
     ));
 
     let blob_registry = blobs::registry(Arc::clone(&repos.blob_stores));

@@ -443,8 +443,9 @@ async fn an_administrator_holds_every_project_permission_everywhere() {
 
 #[tokio::test]
 async fn must_not_grant_a_project_permission_without_the_membership_rules() {
-    // Until the membership caches of wave 2 stream B exist, only nx-admin passes. Everyone
-    // else is refused, whatever content or application privileges they hold.
+    // This authorizer has no project memberships (`Rbac::new`), so only nx-admin passes.
+    // Everyone else is refused, whatever content or application privileges they hold: no
+    // global privilege is a project permission. Memberships are in `rbac_projects.rs`.
     let env = Env::new();
     let everything = env.privilege("everything", view("*", None), &ACTIONS).await;
     let app = env
