@@ -161,16 +161,16 @@ deny = [
 # newer version stays visible, so a third copy still warns. Remove an entry when
 # the upstream moves, cargo-deny then warns that the skip is unmatched.
 #
-# Root cause 1: openidconnect 4.0.1 / oauth2 5.0.0 are built on reqwest 0.12,
-# thiserror 1 and base64 0.21/0.22, while the workspace pins reqwest 0.13 and
+# Root cause 1: openidconnect 4.1 / oauth2 5.0.0 are built on reqwest 0.12,
+# thiserror 1 and base64 0.22, while the workspace pins reqwest 0.13 and
 # thiserror 2. README 8.3 mandates `openidconnect`, so the old generation stays
 # until openidconnect releases on reqwest 0.13.
 #
-# Root cause 2: jsonwebtoken 11 with the `rust_crypto` backend (chosen to avoid
-# openssl, OPS-04) and openidconnect pull the 2023/2024 RustCrypto generation
-# (digest 0.10, sha2 0.10, hmac 0.12, rsa 0.9, p256 0.13, rand 0.8), while
-# sqlx 0.9 and the workspace crates use the 2025 generation (digest 0.11,
-# sha2 0.11, rand 0.10). The two generations cannot be unified from here
+# Root cause 2: openidconnect 4.1, oauth2 5 and sqlx-core still pull parts of the
+# 2023/2024 RustCrypto generation (digest 0.10, sha2 0.10, hmac 0.12, rsa 0.9 and
+# its der/pkcs/spki stack, rand 0.8), while jsonwebtoken 12 (`rust_crypto`
+# backend, chosen to avoid openssl, OPS-04) and the workspace crates use the 2025
+# generation (digest 0.11, sha2 0.11, rsa 0.10, rand 0.10). The two generations cannot be unified from here
 # because the traits (`Digest`, `RngCore`) are different crates.
 #
 # Root cause 3: the syn 2 to syn 3 transition. serde_derive, thiserror 2 and
@@ -183,32 +183,36 @@ deny = [
 # 6 pins hashbrown 0.14.
 skip = [
     # Root cause 1.
-    { crate = "reqwest@0.12", reason = "only via oauth2 5.0.0 / openidconnect 4.0.1; workspace uses reqwest 0.13" },
-    { crate = "thiserror@1", reason = "only via oauth2 5.0.0 / openidconnect 4.0.1; workspace uses thiserror 2" },
+    { crate = "reqwest@0.12", reason = "only via oauth2 5.0.0 / openidconnect 4.1; workspace uses reqwest 0.13" },
+    { crate = "thiserror@1", reason = "only via oauth2 5.0.0 / openidconnect 4.1; workspace uses thiserror 2" },
     { crate = "thiserror-impl@1", reason = "proc macro of thiserror 1, see thiserror@1" },
-    { crate = "base64@0.21", reason = "only via openidconnect 4.0.1" },
-    { crate = "base64@0.22", reason = "via sqlx 0.9, jsonwebtoken 11, oauth2 5, reqwest 0.12, pem and the testcontainers stack; workspace uses base64 0.23" },
+    { crate = "base64@0.22", reason = "via sqlx 0.9, openidconnect 4, oauth2 5, reqwest 0.12 and the testcontainers stack; workspace uses base64 0.23" },
     # Root cause 2.
-    { crate = "digest@0.10", reason = "RustCrypto 2023 generation via sha2 0.10, hmac 0.12, rsa 0.9, p256 0.13 (jsonwebtoken, openidconnect, sqlx-core)" },
+    { crate = "digest@0.10", reason = "RustCrypto 2023 generation via sha2 0.10, hmac 0.12, rsa 0.9 (openidconnect, oauth2, sqlx-core)" },
     { crate = "crypto-common@0.1", reason = "dependency of digest 0.10" },
     { crate = "block-buffer@0.10", reason = "dependency of digest 0.10" },
     { crate = "const-oid@0.9", reason = "dependency of der 0.7, digest 0.10 and rsa 0.9" },
-    { crate = "cpufeatures@0.2", reason = "dependency of sha2 0.10 and curve25519-dalek 4" },
-    { crate = "sha2@0.10", reason = "via jsonwebtoken 11, openidconnect 4, oauth2 5 and sqlx-core; workspace uses sha2 0.11" },
-    { crate = "hmac@0.12", reason = "via jsonwebtoken 11, openidconnect 4 and rfc6979/hkdf 0.12" },
-    { crate = "hkdf@0.12", reason = "via elliptic-curve 0.13 (p256, p384)" },
-    { crate = "rand@0.8", reason = "via jsonwebtoken 11, openidconnect 4, oauth2 5 and num-bigint-dig (rsa); workspace uses rand 0.10" },
-    { crate = "rand_core@0.6", reason = "via rand 0.8 and the RustCrypto 2023 generation (rsa, elliptic-curve, signature)" },
-    { crate = "getrandom@0.2", reason = "via rand_core 0.6, ring 0.17, jsonwebtoken 11 and oauth2 5" },
+    { crate = "cpufeatures@0.2", reason = "dependency of sha2 0.10" },
+    { crate = "sha2@0.10", reason = "via openidconnect 4, oauth2 5 and sqlx-core; workspace uses sha2 0.11" },
+    { crate = "hmac@0.12", reason = "only via openidconnect 4; jsonwebtoken 12 uses hmac 0.13" },
+    { crate = "rand@0.8", reason = "via openidconnect 4, oauth2 5 and num-bigint-dig (rsa 0.9); workspace uses rand 0.10" },
+    { crate = "rand_core@0.6", reason = "via rand 0.8 and the RustCrypto 2023 generation (rsa 0.9, signature 2)" },
+    { crate = "getrandom@0.2", reason = "via rand_core 0.6, ring 0.17 and oauth2 5" },
+    { crate = "rsa@0.9", reason = "only via openidconnect 4.1; jsonwebtoken 12 uses rsa 0.10" },
+    { crate = "signature@2", reason = "dependency of rsa 0.9" },
+    { crate = "pkcs1@0.7", reason = "dependency of rsa 0.9" },
+    { crate = "pkcs8@0.10", reason = "dependency of rsa 0.9 and pkcs1 0.7" },
+    { crate = "spki@0.7", reason = "dependency of pkcs8 0.10" },
+    { crate = "der@0.7", reason = "dependency of pkcs1 0.7, pkcs8 0.10 and spki 0.7" },
+    { crate = "pem-rfc7468@0.7", reason = "dependency of der 0.7" },
     # Unrelated to the two roots above.
     { crate = "hashbrown@0.16", reason = "via hashlink 0.11 inside sqlx-core 0.9; the rest of the tree is on 0.17" },
     # Root cause 4 and small leftovers.
     { crate = "rand@0.9", reason = "via metrics-util 0.20 and opentelemetry_sdk 0.33; workspace uses rand 0.10" },
     { crate = "rand_core@0.9", reason = "via rand 0.9 and rand_chacha 0.9, rand_xoshiro 0.7" },
-    { crate = "rand_chacha@0.3", reason = "via rand 0.8 (jsonwebtoken, openidconnect)" },
+    { crate = "rand_chacha@0.3", reason = "via rand 0.8 (openidconnect, oauth2, rsa 0.9)" },
     { crate = "getrandom@0.3", reason = "via rand_core 0.9" },
     { crate = "hashbrown@0.14", reason = "via dashmap 6; the rest of the tree is on 0.17" },
-    { crate = "itertools@0.10", reason = "only via openidconnect 4" },
     { crate = "itertools@0.14", reason = "via prost-derive 0.14 (build time) and testcontainers (dev dependency)" },
     { crate = "spin@0.9", reason = "via lazy_static 1.5; others are on 0.10" },
     { crate = "tower-http@0.6", reason = "pinned by reqwest 0.12 and 0.13; the axum stack uses 0.7" },

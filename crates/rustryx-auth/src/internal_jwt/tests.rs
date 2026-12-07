@@ -310,7 +310,7 @@ async fn must_not_accept_hs256_keyed_with_the_public_key() {
         let token = encode(
             &header,
             &claims_for(&env),
-            &EncodingKey::from_secret(&secret),
+            &EncodingKey::from_secret(&secret).expect("a non-empty HMAC secret"),
         )
         .unwrap();
         let error = authenticate(&env, &token).await.unwrap_err();
