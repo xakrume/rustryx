@@ -36,6 +36,8 @@ use sqlx::types::Uuid;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use super::gc::start::{GcStarter, start_gc};
+
 /// Ports the operations pages share.
 pub struct OpsDeps {
     /// Metadata pool. Task rows have no repository type yet, so those reads use SQL.
@@ -44,11 +46,14 @@ pub struct OpsDeps {
     pub repositories: Arc<dyn RepositoryRepo>,
     /// Wall clock for a preview that finishes immediately.
     pub clock: Arc<dyn Clock>,
+    /// Starts garbage collection runs (`POST /api/v1/gc/runs`).
+    pub gc: Arc<GcStarter>,
 }
 
 /// Operations routes.
 pub struct OpsModule {
     state: OpsApi,
+    gc: Arc<GcStarter>,
 }
 
 impl OpsModule {
@@ -65,6 +70,7 @@ impl OpsModule {
                 clock: deps.clock,
                 pool,
             },
+            gc: deps.gc,
         }
     }
 }
@@ -115,7 +121,9 @@ impl RouteModule for OpsModule {
             .route(
                 "/api/v1/gc/runs",
                 Requires::Admin,
-                get(list_gc).with_state(state.clone()),
+                get(list_gc)
+                    .with_state(state.clone())
+                    .merge(post(start_gc).with_state(Arc::clone(&self.gc))),
             )
             .route(
                 "/api/v1/gc/runs/{run_id}",
@@ -735,7 +743,7 @@ async fn lifecycle_candidates(
     Ok(Json(json!({ "items": items, "next": page.next })))
 }
 
-fn gc_view(run: &GcRun, now: OffsetDateTime) -> Value {
+pub(super) fn gc_view(run: &GcRun, now: OffsetDateTime) -> Value {
     let per_store = if run.per_store.is_array() {
         run.per_store.clone()
     } else {

@@ -70,6 +70,16 @@ fn must_not_report_an_empty_page_when_listing_by_store_is_not_implemented() {
     );
 }
 
+#[test]
+fn must_not_report_an_empty_page_when_paging_unreferenced_blobs_is_not_implemented() {
+    let listed =
+        block_on(StubBlobs.list_unreferenced_page(BlobStoreId::generate(), at(), None, 100));
+    assert!(
+        matches!(listed, Err(StoreError::Invalid(_))),
+        "an empty page would make a GC run report nothing to collect"
+    );
+}
+
 struct StubTokens;
 
 #[async_trait]

@@ -36,6 +36,7 @@ mod compat;
 mod database;
 mod dedup;
 mod formats;
+mod gc;
 mod identity;
 pub mod maintenance;
 mod ops;
@@ -264,7 +265,7 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         Maintenance {
             pool: pool.clone(),
             revoked: Arc::clone(&repos.revoked_tokens),
-            locks,
+            locks: Arc::clone(&locks),
             lock_ttl: config.lock.ttl(),
             metrics: metrics.clone(),
         }
@@ -291,12 +292,21 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         tokens,
         catalog,
     );
+    let gc = gc::starter(
+        config,
+        &repos,
+        pool.clone(),
+        locks,
+        Arc::clone(&blob_registry),
+        metrics,
+    );
     modules.extend(management_modules(
         config,
         &repos,
         &rbac,
         base_url,
         pool.clone(),
+        gc,
     )?);
 
     let sessions = session_manager(config, &identity, &repos, &cookie_key, Arc::new(bus))?;
@@ -349,6 +359,7 @@ fn management_modules(
     rbac: &Arc<Rbac>,
     base_url: Option<url::Url>,
     pool: sqlx::PgPool,
+    gc: Arc<gc::start::GcStarter>,
 ) -> anyhow::Result<Vec<Arc<dyn RouteModule>>> {
     Ok(vec![
         repository_module(config, repos, rbac, base_url.clone())?,
@@ -385,6 +396,7 @@ fn management_modules(
             pool,
             repositories: Arc::clone(&repos.repositories),
             clock: Arc::clone(&repos.clock),
+            gc,
         })),
     ])
 }

@@ -1310,6 +1310,32 @@ async fn gc_measures_age_from_the_moment_the_last_reference_went_away() {
         .await
         .unwrap();
     assert!(elsewhere.is_empty());
+    // The keyset page lists the same blob and reports the orphaning moment as its age start.
+    let page = blobs
+        .list_unreferenced_page(
+            rustryx_testkit::fixtures::BLOB_STORE_ID,
+            later_cutoff,
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].record.id, old.blob.id);
+    assert!(
+        page[0].age_start > old.blob.created_at,
+        "the age counts from the replacement, not from 2020"
+    );
+    let after = blobs
+        .list_unreferenced_page(
+            rustryx_testkit::fixtures::BLOB_STORE_ID,
+            later_cutoff,
+            Some(page[0].cursor()),
+            10,
+        )
+        .await
+        .unwrap();
+    assert!(after.is_empty(), "nothing after the last blob");
     // A link made after the mark wins: the blob is referenced again and kept.
     env.store
         .assets()

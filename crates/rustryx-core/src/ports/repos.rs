@@ -104,6 +104,37 @@ pub trait BlobStoreRepo: Send + Sync {
     async fn delete(&self, id: BlobStoreId) -> Result<(), StoreError>;
 }
 
+/// A blob that no asset references, with the moment its age counts from: when it lost its
+/// last reference, or its creation when it never had one (`COALESCE(orphaned_at, created_at)`).
+#[derive(Debug, Clone)]
+pub struct UnreferencedBlob {
+    /// The blob row.
+    pub record: BlobRecord,
+    /// Start of its age, the value the GC cutoff is compared with.
+    pub age_start: OffsetDateTime,
+}
+
+impl UnreferencedBlob {
+    /// The keyset position right after this blob.
+    #[must_use]
+    pub fn cursor(&self) -> UnreferencedCursor {
+        UnreferencedCursor {
+            age_start: self.age_start,
+            id: self.record.id,
+        }
+    }
+}
+
+/// Keyset position of [`BlobRepo::list_unreferenced_page`]: the listing continues after this
+/// `(age_start, id)` pair, so a dry run that deletes nothing still reaches every candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreferencedCursor {
+    /// Age start of the last blob returned.
+    pub age_start: OffsetDateTime,
+    /// Id of the last blob returned.
+    pub id: BlobId,
+}
+
 /// Blob metadata and garbage collection support.
 #[async_trait]
 pub trait BlobRepo: Send + Sync {
@@ -134,6 +165,22 @@ pub trait BlobRepo: Send + Sync {
         older_than: OffsetDateTime,
         limit: u32,
     ) -> Result<Vec<BlobRecord>, StoreError>;
+    /// One page of the unreferenced blobs of a store older than `older_than`, ordered by
+    /// `(age_start, id)` and starting after `after`. The GC mark phase pages through it with
+    /// [`UnreferencedBlob::cursor`]; unlike `list_unreferenced_in` it does not depend on the
+    /// previous page being deleted. Provided: the default fails with `StoreError::Invalid`,
+    /// never with an empty page, because an empty page would report "nothing to collect".
+    async fn list_unreferenced_page(
+        &self,
+        _store: BlobStoreId,
+        _older_than: OffsetDateTime,
+        _after: Option<UnreferencedCursor>,
+        _limit: u32,
+    ) -> Result<Vec<UnreferencedBlob>, StoreError> {
+        Err(StoreError::Invalid(
+            "list_unreferenced_page is not supported by this store".to_owned(),
+        ))
+    }
     /// Deletes the row only. For tests and tooling: it is NOT safe for garbage collection,
     /// because deleting the object first can leave an asset that points at nothing once
     /// `AssetRepo::link` may reference an orphan again. The GC uses

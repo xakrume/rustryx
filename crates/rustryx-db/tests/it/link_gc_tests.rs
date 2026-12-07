@@ -714,3 +714,70 @@ async fn delete_by_path_checked_reports_the_freed_blob_and_writes_events_only_fo
         .unwrap();
     assert_eq!(freed.id, shared.id);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_unreferenced_page_reaches_every_candidate_of_a_store_without_deleting() {
+    let db = TestDb::new().await;
+    let store = db.store().await;
+    let (first, repo) = seed_repository(&store).await;
+    let second = blob_store(&unique("other"));
+    store.blob_stores.create(&second).await.unwrap();
+
+    // Two blobs share an age so the id breaks the tie; the rest are a minute apart.
+    let base = now() - Duration::hours(2);
+    let mut candidates = Vec::new();
+    for (index, offset) in [0, 0, 1, 2, 3].into_iter().enumerate() {
+        let mut record = blob(first.id, 10 + index as u64);
+        record.created_at = base + Duration::minutes(offset);
+        store.blobs.insert(&record).await.unwrap();
+        candidates.push(record);
+    }
+    let elsewhere = old_blob(second.id, 1);
+    let referenced = old_blob(first.id, 2);
+    let young = blob(first.id, 3);
+    for record in [&elsewhere, &referenced, &young] {
+        store.blobs.insert(record).await.unwrap();
+    }
+    store
+        .assets
+        .link(
+            &link_to(repo.id, "kept", referenced.id),
+            &WriteOptions::new(),
+        )
+        .await
+        .unwrap();
+
+    let cutoff = now() - Duration::minutes(5);
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let page = store
+            .blobs
+            .list_unreferenced_page(first.id, cutoff, after, 2)
+            .await
+            .unwrap();
+        assert!(page.len() <= 2, "the limit holds");
+        let Some(last) = page.last() else { break };
+        after = Some(last.cursor());
+        seen.extend(page);
+    }
+    let mut expected = candidates.clone();
+    expected.sort_by_key(|record| (record.created_at, record.id));
+    assert_eq!(
+        seen.iter().map(|blob| blob.record.id).collect::<Vec<_>>(),
+        expected.iter().map(|record| record.id).collect::<Vec<_>>(),
+        "every candidate once, oldest first, ties by id"
+    );
+    for blob in &seen {
+        assert_eq!(
+            blob.age_start, blob.record.created_at,
+            "never referenced: age from creation"
+        );
+    }
+    for record in &candidates {
+        assert!(
+            store.blobs.get(record.id).await.unwrap().is_some(),
+            "listing deletes nothing"
+        );
+    }
+}
