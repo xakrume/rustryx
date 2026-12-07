@@ -434,24 +434,27 @@ async fn must_not_echo_an_invalid_host_into_a_description() {
             "/api/v1/client-setup?repository=files",
         ] {
             let (status, body) = send(&router, "GET", uri, host, Vec::new()).await;
-            let text = String::from_utf8_lossy(&body);
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{host} {uri}: {text}");
-            assert!(
-                !text.contains("evil.example"),
-                "{uri} echoes {host}: {text}"
-            );
+            assert_invalid_host(status, &body, &format!("{host} {uri}"));
         }
     }
-    let body = br#"{"name":"made-anyway","format":"raw","repo_type":"hosted","blob_store_id":"00000000-0000-0000-0000-000000000000"}"#;
-    let (status, _) = send(
-        &router,
-        "POST",
-        "/api/v1/repositories",
-        "user@evil.example",
-        body.to_vec(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The address is checked before anything is written.
+    let stores = json(&router, "/api/v1/blob-stores", "repo.example.org").await;
+    let store = stores["items"][0]["id"].as_str().expect("store id");
+    let body = format!(
+        r#"{{"name":"made-anyway","format":"raw","repo_type":"hosted","blob_store_id":"{store}"}}"#
+    );
+    let create = |host: &'static str| {
+        send(
+            &router,
+            "POST",
+            "/api/v1/repositories",
+            host,
+            body.clone().into_bytes(),
+        )
+    };
+    let (status, refused) = create("user@evil.example").await;
+    assert_invalid_host(status, &refused, "create");
     let (status, _) = send(
         &router,
         "GET",
@@ -464,5 +467,24 @@ async fn must_not_echo_an_invalid_host_into_a_description() {
         status,
         StatusCode::NOT_FOUND,
         "an invalid Host creates nothing"
+    );
+    let (status, created) = create("repo.example.org").await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "the same body with a valid Host: {}",
+        String::from_utf8_lossy(&created)
+    );
+}
+
+#[track_caller]
+fn assert_invalid_host(status: StatusCode, body: &[u8], what: &str) {
+    let text = String::from_utf8_lossy(body);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {text}");
+    let error: Value = serde_json::from_slice(body).expect("json error");
+    assert_eq!(error["error"]["code"], "invalid_host", "{what}: {text}");
+    assert!(
+        !text.contains("evil.example"),
+        "{what} echoes the host: {text}"
     );
 }

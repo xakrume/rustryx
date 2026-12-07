@@ -7,9 +7,11 @@
 //!
 //! With `server.base_url` that URL is the answer. Without it the request's `Host` is used with
 //! the fallback scheme, parsed as a URL authority: the host comes out lower case and a default
-//! port is dropped, the same way everywhere. A `Host` that is not a bare authority (a path, a
-//! query, credentials, a character an authority cannot hold) is a client error, and it is never
-//! echoed into a URL or a snippet.
+//! port is dropped, the same way everywhere. A `Host` that is not a bare authority is a client
+//! error, and it is never echoed into a URL or a snippet. Bare means: only letters, digits, `.`,
+//! `-`, `_`, `:` and the brackets of an IPv6 literal, and once parsed no path, query, fragment or
+//! credentials. The allowlist comes first because the URL parser keeps characters such as `$`,
+//! `;`, `(` or a quote in a host, and the client setup puts the host into shell commands.
 
 use http::HeaderMap;
 use http::header::HOST;
@@ -40,6 +42,9 @@ pub(crate) fn base(
         None => NO_HOST,
         Some(value) => value.to_str().map_err(|_| invalid_host())?,
     };
+    if host.is_empty() || !host.bytes().all(authority_byte) {
+        return Err(invalid_host());
+    }
     let url = Url::parse(&format!("{fallback_scheme}://{host}")).map_err(|_| invalid_host())?;
     let bare = url.host_str().is_some()
         && url.path() == "/"
@@ -61,6 +66,12 @@ pub(crate) fn origin(
 ) -> Result<String, ApiError> {
     let url = base(base_url, fallback_scheme, headers)?;
     Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
+/// A byte a bare `host[:port]` may hold, IPv6 literals included. Nothing a shell, a URL or a
+/// JSON string treats specially.
+const fn authority_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b':' | b'[' | b']')
 }
 
 fn invalid_host() -> ApiError {
@@ -95,6 +106,14 @@ mod tests {
     }
 
     #[test]
+    fn ipv6_literals_and_ports_pass() {
+        let answer = origin(None, "http", &with_host("[::1]:8081"));
+        assert_eq!(answer.expect("origin"), "http://[::1]:8081");
+        let answer = origin(None, "http", &with_host("registry_1:5000"));
+        assert_eq!(answer.expect("origin"), "http://registry_1:5000");
+    }
+
+    #[test]
     fn a_missing_host_is_localhost() {
         let answer = origin(None, "http", &HeaderMap::new());
         assert_eq!(answer.expect("origin"), "http://localhost");
@@ -110,6 +129,15 @@ mod tests {
             "user:pw@evil.example",
             "bad host",
             "",
+            "a.b$(id)",
+            "x.com;id;",
+            "x.com`id`",
+            "x.com'",
+            "x.com\"",
+            "x.com&y",
+            "evil.com\\",
+            "%65vil.com",
+            "a\tb.com",
         ] {
             let error = base(None, "http", &with_host(host)).expect_err(host);
             assert_eq!(error.status(), http::StatusCode::BAD_REQUEST, "{host}");
