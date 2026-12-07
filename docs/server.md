@@ -116,7 +116,7 @@ Layers, outermost first.
 | Scope | Layer | Notes |
 |---|---|---|
 | all | request id | `X-Request-Id` is kept when 1 to 64 characters of `[A-Za-z0-9._-]`, otherwise replaced by a `UUIDv7`. Returned on every response and in every error body. |
-| all | request span, metrics, log line | Span `http.request` with `request_id`, `method`, `route` (the matched template, never the path), `client_ip`, `user`, `repo`, `trace_id`, `span_id`, `status`. One `request completed` line per request (probes at debug). W3C `traceparent` is adopted as the parent. |
+| all | request span, metrics, log line | Span `http.request` with `request_id`, `method`, `route` (the matched template, never the path), `client_ip`, `user`, `repo`, `trace_id`, `span_id`, `status`. One `request completed` line per request (probes at debug). `repo` is set on `/repository/<name>/...` and `/v2/<name>/...`; an unauthenticated caller is `user` `anonymous`, so an anonymous pull is visible in this line. W3C `traceparent` is adopted as the parent. |
 | all | security headers | `X-Content-Type-Options`, `Referrer-Policy`, `Strict-Transport-Security`, `X-Frame-Options` and a `sandbox` CSP, each only when the handler did not set its own. |
 | all | panic recovery | A panicking handler becomes a 500 envelope; the panic message goes to the log, never to the client; the node keeps serving. |
 | api, artifacts | load shed | One semaphore of `limits.max_in_flight_requests` shared by both groups. Beyond it: 503 `overloaded` with `Retry-After`, counted in `http_shed_total{reason="overload"}`. |

@@ -11,7 +11,7 @@ use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
 use http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
-use rustryx_api::{ApiError, current_request_id};
+use rustryx_api::{ApiError, current_request_id, record_repo};
 use rustryx_core::Secret;
 use rustryx_core::identity::{AuthContext, Credentials, Principal};
 use rustryx_core::names::RepoName;
@@ -144,6 +144,9 @@ pub(super) async fn repository(
         )
         .into_response();
     };
+    // The access log names the repository here as on `/repository/...`: an anonymous pull is
+    // one of the reads it must show.
+    record_repo(raw_name);
     if let Some(image) = image_name(image_path)
         && let Some(token) = bearer(&parts.headers)
         && let Ok(claims) = state.tokens.verify(token)
