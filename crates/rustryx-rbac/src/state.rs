@@ -237,7 +237,7 @@ impl<E: SelectorEngine> State<E> {
                     .invalidate_where(move |key| key.user == Some(user));
                 // A direct project membership of that user changed.
                 if let Some(projects) = &self.projects {
-                    projects.drop_user(user);
+                    projects.drop_direct();
                 }
             }
             // A group row, a repository attachment or the visibility of a project changed.

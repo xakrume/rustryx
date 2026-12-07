@@ -37,6 +37,9 @@ struct FakeAccess {
     fail: Arc<AtomicBool>,
     direct_reads: Arc<AtomicUsize>,
     group_reads: Arc<AtomicUsize>,
+    /// When set, a direct load reads its rows and then waits for this before returning: a
+    /// load that is in flight while the store changes.
+    gate: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
 
 impl FakeAccess {
@@ -86,15 +89,20 @@ impl ProjectAccessRepo for FakeAccess {
         &self,
         user: UserId,
     ) -> Result<Vec<(ProjectId, ProjectRole)>, StoreError> {
-        self.direct_reads.fetch_add(1, Ordering::SeqCst);
         self.unavailable()?;
-        Ok(self
+        let rows = self
             .direct
             .lock()
             .unwrap()
             .get(&user)
             .cloned()
-            .unwrap_or_default())
+            .unwrap_or_default();
+        let gate = self.gate.lock().unwrap().clone();
+        self.direct_reads.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        Ok(rows)
     }
 
     async fn group_mappings(
@@ -583,4 +591,49 @@ async fn an_authorizer_without_project_access_grants_no_project_role() {
             .unwrap(),
         Decision::Deny
     );
+}
+
+#[tokio::test]
+async fn must_not_cache_a_membership_loaded_before_its_revocation() {
+    let world = World::new();
+    let developer = world.member(&world.alpha, ProjectRole::Developer);
+    let resource = in_project("alpha-raw", Some(&world.alpha));
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *world.access.gate.lock().unwrap() = Some(Arc::clone(&gate));
+
+    // A load reads the membership, then stalls while it is revoked and the event arrives.
+    let in_flight = {
+        let (rbac, who, resource) = (world.rbac.clone(), developer.clone(), resource.clone());
+        tokio::spawn(async move { rbac.check(&who, Action::Write, &resource).await })
+    };
+    while world.access.direct_reads.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    world.access.revoke_user(developer.user_id.unwrap());
+    world.rbac.invalidate(&InvalidationEvent::User(
+        developer.user_id.unwrap().as_uuid(),
+    ));
+    *world.access.gate.lock().unwrap() = None;
+    gate.notify_one();
+    in_flight.await.unwrap().unwrap();
+
+    // The stale load must not have been kept: the next request loads again and is refused.
+    assert!(!world.allowed(&developer, Action::Write, &resource).await);
+}
+
+#[tokio::test]
+async fn the_group_index_is_loaded_once_per_provider() {
+    let world = World::new();
+    world.access.grant_group(
+        IdpProvider::Oidc,
+        "devs",
+        world.alpha.id,
+        ProjectRole::Developer,
+    );
+    let resource = in_project("alpha-raw", Some(&world.alpha));
+    let first = external(UserSource::Oidc, &[], &["devs"]);
+    let second = external(UserSource::Oidc, &[], &["devs", "others"]);
+    assert!(world.allowed(&first, Action::Write, &resource).await);
+    assert!(world.allowed(&second, Action::Write, &resource).await);
+    assert_eq!(world.access.group_reads.load(Ordering::SeqCst), 1);
 }

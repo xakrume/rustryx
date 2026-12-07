@@ -9,11 +9,13 @@
 //!   group list, because a list of up to 1000 strings is a bad key and a hash of it could
 //!   collide.
 //!
-//! Freshness follows the rules of `state.rs`: every key carries a version that a `Projects` or
-//! `Reset` message bumps before the caches are cleared, so a load that was running when the
-//! message arrived stores its result where nothing looks. This version is separate from the
-//! one of roles and privileges: a membership change says nothing about privileges, and
-//! dropping those would only cost reloads. A store error is returned and nothing is cached.
+//! Freshness follows the rules of `state.rs`: every key carries a version that is bumped
+//! before the cache is cleared, so a load that was running when the message arrived stores its
+//! result where nothing looks (a revoked membership is never re-inserted by a slow load). The
+//! direct cache moves on `User(id)`, `Projects` and `Reset`; the group cache on `Projects` and
+//! `Reset`. Both versions are separate from the one of roles and privileges: a membership
+//! change says nothing about privileges, and dropping those would only cost reloads. A store
+//! error is returned and nothing is cached.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,8 +32,10 @@ use crate::cache::TtlCache;
 
 /// Most users whose direct memberships are cached at once (design 3.e).
 const MAX_DIRECT_ENTRIES: u64 = 10_000;
-/// One group index per provider: OIDC and LDAP.
-const MAX_GROUP_INDEXES: u64 = 2;
+/// One group index per provider (OIDC and LDAP), with room for indexes of an older version
+/// that a slow load stored after an invalidation: they wait for their TTL, and must not crowd
+/// the fresh index out of the cache.
+const MAX_GROUP_INDEXES: u64 = 8;
 /// Most group rows of one provider. More fails closed instead of loading without bound.
 const MAX_GROUP_ROWS: u32 = 100_000;
 
@@ -87,7 +91,8 @@ fn backend(context: &'static str, source: Arc<StoreError>) -> AuthError {
 /// Cached memberships over a [`ProjectAccessRepo`].
 pub(crate) struct ProjectAccess {
     repo: Arc<dyn ProjectAccessRepo>,
-    version: AtomicU64,
+    direct_version: AtomicU64,
+    group_version: AtomicU64,
     direct: TtlCache<(UserId, u64), DirectIndex>,
     groups: TtlCache<(IdpProvider, u64), GroupIndex>,
 }
@@ -96,15 +101,11 @@ impl ProjectAccess {
     pub(crate) fn new(repo: Arc<dyn ProjectAccessRepo>, ttl: Duration) -> Self {
         Self {
             repo,
-            version: AtomicU64::new(0),
-            // Predicates are needed: a `User(id)` message drops the entries of one user.
-            direct: TtlCache::new("project_direct", MAX_DIRECT_ENTRIES, ttl, true),
+            direct_version: AtomicU64::new(0),
+            group_version: AtomicU64::new(0),
+            direct: TtlCache::new("project_direct", MAX_DIRECT_ENTRIES, ttl, false),
             groups: TtlCache::new("project_groups", MAX_GROUP_INDEXES, ttl, false),
         }
-    }
-
-    fn version(&self) -> u64 {
-        self.version.load(Ordering::Acquire)
     }
 
     /// The roles of `member` in `project`: its direct rows and the rows of its groups. Empty
@@ -138,42 +139,52 @@ impl ProjectAccess {
 
     async fn direct_of(&self, user: UserId) -> Result<DirectIndex, AuthError> {
         self.direct
-            .get_or_load((user, self.version()), || async {
-                let rows = self.repo.memberships_of_user(user).await?;
-                let mut index: HashMap<ProjectId, Vec<ProjectRole>> = HashMap::new();
-                for (project, role) in rows {
-                    index.entry(project).or_default().push(role);
-                }
-                Ok::<_, StoreError>(Arc::new(index))
-            })
+            .get_or_load(
+                (user, self.direct_version.load(Ordering::Acquire)),
+                || async {
+                    let rows = self.repo.memberships_of_user(user).await?;
+                    let mut index: HashMap<ProjectId, Vec<ProjectRole>> = HashMap::new();
+                    for (project, role) in rows {
+                        index.entry(project).or_default().push(role);
+                    }
+                    Ok::<_, StoreError>(Arc::new(index))
+                },
+            )
             .await
             .map_err(|e| backend("rbac project memberships", e))
     }
 
     async fn group_index(&self, provider: IdpProvider) -> Result<GroupIndex, AuthError> {
         self.groups
-            .get_or_load((provider, self.version()), || async {
-                let rows = self.repo.group_mappings(provider, MAX_GROUP_ROWS).await?;
-                let mut index: HashMap<String, Vec<(ProjectId, ProjectRole)>> = HashMap::new();
-                for (group, project, role) in rows {
-                    index.entry(group).or_default().push((project, role));
-                }
-                Ok::<_, StoreError>(Arc::new(index))
-            })
+            .get_or_load(
+                (provider, self.group_version.load(Ordering::Acquire)),
+                || async {
+                    let rows = self.repo.group_mappings(provider, MAX_GROUP_ROWS).await?;
+                    let mut index: HashMap<String, Vec<(ProjectId, ProjectRole)>> = HashMap::new();
+                    for (group, project, role) in rows {
+                        index.entry(group).or_default().push((project, role));
+                    }
+                    Ok::<_, StoreError>(Arc::new(index))
+                },
+            )
             .await
             .map_err(|e| backend("rbac project group mappings", e))
     }
 
-    /// `User(id)`: the direct rows of that user changed.
-    pub(crate) fn drop_user(&self, user: UserId) {
-        self.direct.invalidate_where(move |(key, _)| *key == user);
+    /// `User(id)`: a direct row changed. The message does not say which rows a load in flight
+    /// read, so the direct version moves first and every direct entry goes: a load that started
+    /// before stores its answer under the old version, where nothing looks. Membership changes
+    /// are rare, and the next request of each user reloads one row set.
+    pub(crate) fn drop_direct(&self) {
+        self.direct_version.fetch_add(1, Ordering::AcqRel);
+        self.direct.invalidate_all();
     }
 
-    /// `Projects` and `Reset`: group rows, memberships or visibility changed. The version moves
-    /// first, so loads that start from now on use fresh keys.
+    /// `Projects` and `Reset`: group rows, memberships or visibility changed. Both versions
+    /// move first, so loads that start from now on use fresh keys.
     pub(crate) fn drop_all(&self) {
-        self.version.fetch_add(1, Ordering::AcqRel);
-        self.direct.invalidate_all();
+        self.drop_direct();
+        self.group_version.fetch_add(1, Ordering::AcqRel);
         self.groups.invalidate_all();
     }
 }

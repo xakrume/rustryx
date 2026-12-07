@@ -343,8 +343,8 @@ repositories to members without a global privilege).
 | Cache | Key | Value | TTL | Capacity |
 |---|---|---|---|---|
 | privileges | exact sorted role ids, user id (or none), version | `Arc<[Privilege]>` | 60 s | 10 000 |
-| `project_direct` | user id, project version | the user's roles per project | 60 s | 10 000 |
-| `project_groups` | provider, project version | the provider's group index | 60 s | 2 |
+| `project_direct` | user id, direct version | the user's roles per project | 60 s | 10 000 |
+| `project_groups` | provider, group version | the provider's group index | 60 s | 8 |
 | built-in role ids | built-in name, version | role id or none | 60 s | 16 |
 | selectors | selector id, version | compiled program or "does not compile" or "gone" | 60 s | 1 000 |
 | programs | selector id, `updated_at` | compiled program (source kept to double check) | 300 s | 1 000 |
@@ -362,9 +362,11 @@ repositories to members without a global privilege).
 - **Version in every key**: a counter bumped by each invalidation. A load reads it before
   querying the store, so a load that was already running when the message arrived
   stores its result under the old version, where nothing will look. Without this a slow
-  load could re-insert stale data right after `invalidate_all`. The two project caches have a
-  version of their own, bumped by `Projects` and `Reset`: a membership change says nothing
-  about privileges, so it does not throw those away.
+  load could re-insert stale data right after `invalidate_all`. The two project caches have
+  versions of their own: the direct one moves on `User(id)`, `Projects` and `Reset`, the group
+  one on `Projects` and `Reset`. A membership change says nothing about privileges, so it does
+  not throw those away, and a load in flight during a revocation never re-inserts the revoked
+  role.
 
 `Rbac::spawn_invalidation_listener(bus, cancel)` subscribes **before** it returns (no
 message published afterwards is lost) and spawns a task tied to the token. It
@@ -373,9 +375,9 @@ returns an `InvalidationListener`; keep it and `join().await` it during shutdown
 | Event | Effect |
 |---|---|
 | `Rbac` | bump version, drop privileges, built-in role ids and selectors (programs stay: they are pure) |
-| `User(id)` | drop the privilege entries and the direct project memberships of that user |
+| `User(id)` | drop the privilege entries of that user; bump the direct project version and drop `project_direct` (the message does not say which rows a load in flight read) |
 | `Reset` | everything, including programs and both project caches |
-| `Projects` | bump the project version, drop `project_direct` and `project_groups` |
+| `Projects` | bump both project versions, drop `project_direct` and `project_groups` |
 | `Config(revision)` | nothing: no decision of this crate reads a setting (the anonymous switch has its own handle) |
 | a variant core adds later | everything, like `Reset` (not knowing what it changed); counted as `unknown` |
 | stream ends | `Reset`, log a warning, task ends; from then on the TTL is the only limit |
@@ -393,7 +395,7 @@ selector or group name ever becomes a label value (SRE-09; pinned by
 | Series | Type | Labels | Meaning |
 |---|---|---|---|
 | `rbac_decisions_total` | counter | `kind`, `result` | one per question answered. `kind`: `content` (`check`, and every member of `filter_visible_members`), `app` (`check_app`), `project` (`check_project`), `admin` (`is_admin`). `result`: `allow`, `deny`, `error` (the store failed and the caller had to refuse, a 503 class event: tell it from a refusal) |
-| `rbac_cache_events_total` | counter | `cache`, `event` | `cache`: `privileges`, `builtin_roles`, `selectors`, `programs`. `event`: `hit` (served without this call touching the store, including a call that waited for another call's load), `miss` (this call loaded from the store), `error` (the load failed, nothing was cached). Store reads are `miss + error` |
+| `rbac_cache_events_total` | counter | `cache`, `event` | `cache`: `privileges`, `builtin_roles`, `selectors`, `programs`, `project_direct`, `project_groups`. `event`: `hit` (served without this call touching the store, including a call that waited for another call's load), `miss` (this call loaded from the store), `error` (the load failed, nothing was cached). Store reads are `miss + error` |
 | `rbac_invalidations_total` | counter | `event` | invalidation messages applied on this node. `event`: `rbac`, `user`, `reset`, `projects`, `config`, `unknown`, `stream_end` (the bus closed, caches fell back to their TTL) |
 
 Useful expressions: refusal share `sum(rate(rbac_decisions_total{result="deny"}[5m])) /
