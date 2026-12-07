@@ -49,6 +49,7 @@ pub mod mime;
 pub mod path;
 pub mod policy;
 pub mod proxy;
+pub mod read_audit;
 pub mod registry;
 pub mod request;
 pub mod routing;
