@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::header::HOST;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use http::{HeaderMap, StatusCode};
@@ -70,7 +69,7 @@ impl CompatModule {
                 rbac: deps.rbac,
                 clock: deps.clock,
                 base_url: deps.base_url,
-                fallback_scheme: if deps.require_https { "https" } else { "http" },
+                fallback_scheme: super::public_url::fallback_scheme(deps.require_https),
                 upstream: deps.upstream,
             },
         }
@@ -217,7 +216,7 @@ async fn list_repositories(
     RequestPrincipal(principal): RequestPrincipal,
     headers: HeaderMap,
 ) -> Result<Json<Vec<Value>>, ApiError> {
-    let origin = origin_of(&api, &headers);
+    let origin = origin_of(&api, &headers)?;
     let mut items = Vec::new();
     for repository in api.repositories.list().await? {
         if may_browse(&api, &principal, &repository).await? {
@@ -234,8 +233,9 @@ async fn get_repository(
     ApiPath(path): ApiPath<NamePath>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, CompatFail> {
+    let origin = origin_of(&api, &headers).map_err(|error| CompatFail::Stored(Box::new(error)))?;
     let repository = visible(&api, &principal, &path.name).await?;
-    Ok(Json(summary(&repository, &origin_of(&api, &headers))))
+    Ok(Json(summary(&repository, &origin)))
 }
 
 async fn delete_repository(
@@ -568,15 +568,8 @@ async fn may_browse(
     }
 }
 
-fn origin_of(api: &CompatApi, headers: &HeaderMap) -> String {
-    if let Some(base) = &api.base_url {
-        return base.as_str().trim_end_matches('/').to_owned();
-    }
-    let host = headers
-        .get(HOST)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("localhost");
-    format!("{}://{host}", api.fallback_scheme)
+fn origin_of(api: &CompatApi, headers: &HeaderMap) -> Result<String, ApiError> {
+    super::public_url::origin(api.base_url.as_ref(), api.fallback_scheme, headers)
 }
 
 enum CompatFail {

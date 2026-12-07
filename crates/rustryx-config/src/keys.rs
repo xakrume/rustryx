@@ -117,7 +117,7 @@ pub const KEYS: &[KeySpec] = &[
     key!(
         "server.base_url",
         Kind::Str,
-        "Public base URL without path. Required when OIDC is enabled (the redirect URI is derived from it)."
+        "Public base URL without path (a path is accepted with a warning: registry clients reach /v2 at the root of the host). Unset: client URLs use the request Host. Required when OIDC is enabled (the redirect URI is derived from it)."
     ),
     key!(
         "server.shutdown_timeout_secs",

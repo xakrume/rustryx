@@ -80,7 +80,7 @@ impl ArtifactModule {
                 engine,
                 repositories,
                 base_url,
-                fallback_scheme: if require_https { "https" } else { "http" },
+                fallback_scheme: super::public_url::fallback_scheme(require_https),
                 tokens,
                 catalog,
                 authenticator,
@@ -147,15 +147,7 @@ fn metric_labels(labels: FormatLabels) -> RequestLabels {
 /// The URL clients use to reach this node. A `Host` that is not a valid authority is a client
 /// error; it is never echoed.
 fn base_url(state: &ArtifactState, headers: &HeaderMap) -> Result<Url, ApiError> {
-    if let Some(url) = &state.base_url {
-        return Ok(url.clone());
-    }
-    let host = headers
-        .get(http::header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("localhost");
-    Url::parse(&format!("{}://{host}", state.fallback_scheme))
-        .map_err(|_| ApiError::bad_request("invalid_host", "The Host header is not valid"))
+    super::public_url::base(state.base_url.as_ref(), state.fallback_scheme, headers)
 }
 
 fn sensitive_authorization(mut headers: HeaderMap) -> HeaderMap {
