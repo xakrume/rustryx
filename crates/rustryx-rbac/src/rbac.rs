@@ -13,12 +13,14 @@ use async_trait::async_trait;
 use rustryx_core::error::AuthError;
 use rustryx_core::identity::{Action, AppArea, AuthMethod, Principal, Privilege, PrivilegeGrant};
 use rustryx_core::ids::{ContentSelectorId, ProjectId};
-use rustryx_core::model::{RepoFormat, Repository};
+use rustryx_core::model::{ProjectRef, RepoFormat, Repository};
 use rustryx_core::ports::auth::{
     Coordinate, Decision, ProjectVisibilityFilter, RbacChecker, ResourceRef,
 };
-use rustryx_core::ports::{InvalidationBus, InvalidationEvent, RoleRepo, SelectorRepo};
-use rustryx_core::project::ProjectPermission;
+use rustryx_core::ports::{
+    InvalidationBus, InvalidationEvent, ProjectAccessRepo, RoleRepo, SelectorRepo,
+};
+use rustryx_core::project::{ProjectPermission, ProjectVisibility};
 use tokio_util::sync::CancellationToken;
 
 use crate::anonymous::AnonymousSwitch;
@@ -26,6 +28,7 @@ use crate::config::RbacConfig;
 use crate::invalidation::{InvalidationListener, spawn_listener};
 use crate::metrics::{self, DecisionKind};
 use crate::path::selector_path;
+use crate::projects::Member;
 use crate::scope::TokenScopes;
 use crate::selector::{RestrictedEngine, SelectorCompileError, SelectorEngine, SelectorInput};
 use crate::state::{Builtin, State};
@@ -43,6 +46,8 @@ struct Target<'a> {
     coordinate: Option<&'a Coordinate>,
     /// The repository's own anonymous flag. An anonymous caller needs it AND the global switch.
     allow_anonymous: bool,
+    /// The project the repository belongs to, if any (design 3.e rule 6).
+    project: Option<&'a ProjectRef>,
 }
 
 impl<'a> From<&'a ResourceRef> for Target<'a> {
@@ -53,13 +58,18 @@ impl<'a> From<&'a ResourceRef> for Target<'a> {
             path: &resource.path,
             coordinate: resource.coordinate.as_ref(),
             allow_anonymous: resource.allow_anonymous,
+            project: resource.project.as_ref(),
         }
     }
 }
 
 /// The principal as authorization sees it for one request.
-struct Subject {
+struct Subject<'p> {
     anonymous: bool,
+    /// A robot or scan token: it never reaches the project roles (design 3.e rule 4).
+    robot: bool,
+    /// What the project membership lookup reads from the principal.
+    member: Member<'p>,
     /// Holds the role named `nx-admin` in the store. Admins skip the privilege
     /// lookup: they may do everything.
     admin: bool,
@@ -113,7 +123,11 @@ fn is_robot(principal: &Principal) -> bool {
 ///    `nx-anonymous`, whatever roles it carries, and an `Admin` grant is ignored for it.
 ///    A robot or scan token holds no role, so it gets nothing here (its scope based
 ///    rule arrives with the robot tokens of wave 2 stream B).
-/// 5. Anything uncertain is a deny: selector that does not compile or cannot be
+/// 5. In a repository of a project, the principal's roles in **that** project decide
+///    (`ProjectRole::template()`), and a public project adds `browse` and `read`. A role in
+///    another project never counts. Needs the project access port ([`Rbac::from_stores`]);
+///    without it nothing is allowed here. A robot never gets here.
+/// 6. Anything uncertain is a deny: selector that does not compile or cannot be
 ///    evaluated, selector that no longer exists, a path that is not canonical.
 ///    A store failure is returned as `Err(AuthError::Backend)`, never as allow;
 ///    callers must treat `Err` as a refusal.
@@ -139,8 +153,21 @@ impl<E: SelectorEngine> std::fmt::Debug for Rbac<E> {
     }
 }
 
+/// The stores an authorizer reads.
+pub struct RbacStores {
+    /// Roles and their effective privileges.
+    pub roles: Arc<dyn RoleRepo>,
+    /// Content selectors.
+    pub selectors: Arc<dyn SelectorRepo>,
+    /// Memberships of users and groups in projects. `None` grants no project role anywhere
+    /// (the safe side), which is what [`Rbac::new`] builds.
+    pub projects: Option<Arc<dyn ProjectAccessRepo>>,
+}
+
 impl Rbac<RestrictedEngine> {
-    /// An authorizer with the shipped [`RestrictedEngine`] at its default limits.
+    /// An authorizer with the shipped [`RestrictedEngine`] at its default limits and without
+    /// project memberships: no project role applies. The composition root uses
+    /// [`Rbac::from_stores`].
     #[must_use]
     pub fn new(
         roles: Arc<dyn RoleRepo>,
@@ -148,6 +175,12 @@ impl Rbac<RestrictedEngine> {
         config: &RbacConfig,
     ) -> Self {
         Self::with_engine(roles, selectors, RestrictedEngine::default(), config)
+    }
+
+    /// An authorizer over all of its stores, with the shipped [`RestrictedEngine`].
+    #[must_use]
+    pub fn from_stores(stores: RbacStores, config: &RbacConfig) -> Self {
+        Self::from_stores_with_engine(stores, RestrictedEngine::default(), config)
     }
 }
 
@@ -161,8 +194,24 @@ impl<E: SelectorEngine> Rbac<E> {
         engine: E,
         config: &RbacConfig,
     ) -> Self {
+        let stores = RbacStores {
+            roles,
+            selectors,
+            projects: None,
+        };
+        Self::from_stores_with_engine(stores, engine, config)
+    }
+
+    /// An authorizer over all of its stores with a specific selector engine.
+    #[must_use]
+    pub fn from_stores_with_engine(stores: RbacStores, engine: E, config: &RbacConfig) -> Self {
+        let RbacStores {
+            roles,
+            selectors,
+            projects,
+        } = stores;
         Self {
-            state: Arc::new(State::new(roles, selectors, engine, config)),
+            state: Arc::new(State::new(roles, selectors, projects, engine, config)),
         }
     }
 
@@ -236,6 +285,7 @@ impl<E: SelectorEngine> Rbac<E> {
                 path,
                 coordinate,
                 allow_anonymous: repository.allow_anonymous,
+                project: repository.project.as_ref(),
             };
             let decision = metrics::decision(
                 DecisionKind::Content,
@@ -256,7 +306,7 @@ impl<E: SelectorEngine> Rbac<E> {
         Ok(admin.is_some_and(|id| principal.roles.iter().any(|r| r.id == id)))
     }
 
-    async fn subject(&self, principal: &Principal) -> Result<Subject, AuthError> {
+    async fn subject<'p>(&self, principal: &'p Principal) -> Result<Subject<'p>, AuthError> {
         let scopes = TokenScopes::from_principal(principal);
         if principal.is_anonymous() {
             // The roles an anonymous principal carries are ignored: `nx-anonymous`
@@ -267,6 +317,8 @@ impl<E: SelectorEngine> Rbac<E> {
             };
             return Ok(Subject {
                 anonymous: true,
+                robot: false,
+                member: Member::nobody(),
                 admin: false,
                 privileges,
                 scopes,
@@ -277,6 +329,8 @@ impl<E: SelectorEngine> Rbac<E> {
             // principal carries are not evidence, so a robot has none.
             return Ok(Subject {
                 anonymous: false,
+                robot: true,
+                member: Member::nobody(),
                 admin: false,
                 privileges: Arc::from(Vec::new()),
                 scopes,
@@ -293,6 +347,8 @@ impl<E: SelectorEngine> Rbac<E> {
         };
         Ok(Subject {
             anonymous: false,
+            robot: false,
+            member: Member::of(principal),
             admin,
             privileges,
             scopes,
@@ -319,7 +375,7 @@ impl<E: SelectorEngine> Rbac<E> {
 
     async fn decide(
         &self,
-        subject: &Subject,
+        subject: &Subject<'_>,
         action: Action,
         target: Target<'_>,
     ) -> Result<Decision, AuthError> {
@@ -361,7 +417,40 @@ impl<E: SelectorEngine> Rbac<E> {
                 return Ok(Decision::Allow);
             }
         }
+        if let Some(project) = target.project
+            && self.project_role_allows(subject, project, action).await?
+        {
+            return Ok(Decision::Allow);
+        }
         Ok(Decision::Deny)
+    }
+
+    /// Design 3.e rule 6, after the privileges of the principal's roles: in a repository of
+    /// project `p`, the action is allowed when one of the principal's roles in `p` grants it,
+    /// or when `p` is public and the action is `browse` or `read`. A role in another project
+    /// never counts, a robot never gets here, and the anonymous gates and token scopes were
+    /// applied before. Without project access (no port) nothing is allowed here.
+    async fn project_role_allows(
+        &self,
+        subject: &Subject<'_>,
+        project: &ProjectRef,
+        action: Action,
+    ) -> Result<bool, AuthError> {
+        let Some(access) = &self.state.projects else {
+            return Ok(false);
+        };
+        if subject.robot {
+            return Ok(false);
+        }
+        if project.visibility == ProjectVisibility::Public
+            && matches!(action, Action::Browse | Action::Read)
+        {
+            return Ok(true);
+        }
+        let roles = access.roles_in(&subject.member, project.id).await?;
+        Ok(roles
+            .iter()
+            .any(|role| role.template().allows_content(action)))
     }
 
     /// Evaluates a selector for a target. A missing or broken selector, a
@@ -401,7 +490,7 @@ impl<E: SelectorEngine> Rbac<E> {
 
     async fn is_visible(
         &self,
-        subject: &Subject,
+        subject: &Subject<'_>,
         repository: &str,
         format: RepoFormat,
     ) -> Result<bool, AuthError> {
@@ -524,8 +613,9 @@ impl<E: SelectorEngine> RbacChecker for Rbac<E> {
         )
     }
 
-    /// Cancel safe. Today only `nx-admin` with an unrestricted token passes; the membership
-    /// based rules arrive with wave 2 stream B. See `docs/rbac.md`, "Projects".
+    /// Cancel safe. `nx-admin` with an unrestricted token holds every permission; any other
+    /// user with an unrestricted token holds what the templates of its roles in that project
+    /// grant. See `docs/rbac.md`, "Projects".
     async fn check_project(
         &self,
         principal: &Principal,

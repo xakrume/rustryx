@@ -16,7 +16,7 @@ use rustryx_format_core::proxy::upstream::UpstreamClient;
 use rustryx_format_core::{
     FormatEngine, FormatHandler, FormatRegistry, Limits, Ports, RuleRoutingGate,
 };
-use rustryx_rbac::{AnonymousSwitch, InvalidationListener, Rbac, RbacConfig};
+use rustryx_rbac::{AnonymousSwitch, InvalidationListener, Rbac, RbacConfig, RbacStores};
 use rustryx_testkit::{MemAuditSink, MemBlobStore, MemInvalidationBus, MemStore};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -183,9 +183,12 @@ impl TestServerBuilder {
         let backing: Arc<dyn BlobStore> =
             self.blob_store.unwrap_or_else(|| Arc::new(blobs.clone()));
 
-        let rbac = Rbac::new(
-            Arc::new(store.clone()),
-            Arc::new(store.clone()),
+        let rbac = Rbac::from_stores(
+            RbacStores {
+                roles: Arc::new(store.clone()),
+                selectors: Arc::new(store.clone()),
+                projects: Some(Arc::new(store.clone())),
+            },
             &RbacConfig {
                 anonymous_enabled: self.anonymous_enabled,
                 ..RbacConfig::default()

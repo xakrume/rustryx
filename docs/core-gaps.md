@@ -143,7 +143,7 @@ product.
 ## RBAC adapted to core revision 2 (from the rbac agent)
 
 - `Rbac::check` now owns both anonymous gates (repository flag and global switch) and refuses anonymous callers before any store read. Wire `RbacConfig.anonymous_enabled` from `auth.anonymous_enabled`; `Rbac::anonymous_switch()` gives a shared runtime handle.
-- `is_admin`, `check_app`, `check_project`, `holds_whole_repository`, `visible_projects` are `RbacChecker` methods that fail closed (the trait must be in scope at call sites). Project roles and the robot scope rule are NOT implemented (stream W2-B); `check_project` passes only for `nx-admin` until the project access port is wired.
+- `is_admin`, `check_app`, `check_project`, `holds_whole_repository`, `visible_projects` are `RbacChecker` methods that fail closed (the trait must be in scope at call sites). Project roles are implemented when the composition root passes `ProjectAccessRepo` (`Rbac::from_stores`, REG-10); the robot scope rule is NOT implemented (stream W2-B).
 - A selector `coordinate.*` field that is `None` means unknown, not empty: a maven format must pass `Some("")` for "no classifier".
 - New metrics, not yet in `names.rs`, `slo.md` or the dashboards: `rbac_decisions_total{kind,result}`, `rbac_cache_events_total{cache,event}`, `rbac_invalidations_total{event}`.
 - Open core problems: `can_see_repository` has no repository flag in its signature (anonymous flag not applied there), `Coordinate` cannot tell "none" from "not derived", no project port reaches `Rbac`.
