@@ -76,6 +76,14 @@ fn base_url(config: &AppConfig, raw: &str, report: &mut Report) {
     if url.query().is_some() || url.fragment().is_some() {
         report.err(key, "must not contain a query or fragment");
     }
+    if url.path() != "/" {
+        // Repository URLs keep the path, but a Docker or Helm OCI client reaches `/v2` at the
+        // root of the host, so its address would not match the one the descriptions give.
+        report.warn(
+            key,
+            "has a path; registry clients (docker, helm OCI) ignore it and reach /v2 at the root of the host",
+        );
+    }
     if config.is_production() && config.auth.oidc.enabled && url.scheme() != "https" {
         // Session and state cookies are `Secure`; over http the login would not work
         // and a downgraded redirect URI would expose the authorization code.

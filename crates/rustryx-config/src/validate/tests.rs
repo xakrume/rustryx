@@ -457,6 +457,26 @@ fn must_not_accept_a_plain_http_oidc_issuer_in_any_environment() {
 }
 
 #[test]
+fn a_base_url_with_a_path_is_accepted_with_a_warning() {
+    let mut c = valid();
+    c.server.base_url = Some("https://rustryx.example/registry/".into());
+    assert!(
+        warnings(&c)
+            .iter()
+            .any(|w| w.starts_with("server.base_url: has a path")),
+        "{:?}",
+        warnings(&c)
+    );
+    c.server.base_url = Some("https://rustryx.example/".into());
+    assert!(
+        !warnings(&c)
+            .iter()
+            .any(|w| w.starts_with("server.base_url")),
+        "a bare origin warns nothing"
+    );
+}
+
+#[test]
 fn production_base_url_must_be_https_but_development_may_use_http_on_localhost() {
     let mut c = oidc_enabled();
     c.server.base_url = Some("http://rustryx.example".into());

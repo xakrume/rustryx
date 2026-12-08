@@ -41,6 +41,7 @@ mod gc;
 mod identity;
 pub mod maintenance;
 mod ops;
+mod public_url;
 mod registry_login;
 mod repositories;
 mod rpm_sync;
@@ -49,6 +50,8 @@ mod store;
 
 #[cfg(test)]
 mod chain_tests;
+#[cfg(test)]
+mod client_url_tests;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -373,11 +376,7 @@ fn management_modules(
             Arc::clone(rbac) as Arc<dyn RbacChecker>,
             client_setup::SetupHttp {
                 base_url,
-                fallback_scheme: if config.server.require_https {
-                    "https"
-                } else {
-                    "http"
-                },
+                fallback_scheme: public_url::fallback_scheme(config.server.require_https),
                 anonymous_enabled: config.auth.anonymous_enabled,
             },
         )),

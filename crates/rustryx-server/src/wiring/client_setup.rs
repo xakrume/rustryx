@@ -7,7 +7,6 @@
 use std::sync::Arc;
 
 use http::HeaderMap;
-use http::header::HOST;
 use rustryx_api::ApiError;
 use rustryx_core::identity::{Action, Principal};
 use rustryx_core::model::{RepoFormat, RepoType, Repository};
@@ -90,7 +89,7 @@ pub(crate) async fn build(
     principal: &Principal,
     repository: &Repository,
 ) -> Result<Setup, ApiError> {
-    let origin = origin_of(http, headers);
+    let origin = origin_of(http, headers)?;
     let url = format!("{origin}/repository/{}/", repository.name);
     let anonymous = repository.allow_anonymous && http.anonymous_enabled;
     let (publish, target) = publish_of(repositories, repository).await?;
@@ -177,15 +176,8 @@ async fn may_write(
     }
 }
 
-fn origin_of(http: &SetupHttp, headers: &HeaderMap) -> String {
-    if let Some(base) = &http.base_url {
-        return base.as_str().trim_end_matches('/').to_owned();
-    }
-    let host = headers
-        .get(HOST)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("localhost");
-    format!("{}://{host}", http.fallback_scheme)
+fn origin_of(http: &SetupHttp, headers: &HeaderMap) -> Result<String, ApiError> {
+    super::public_url::origin(http.base_url.as_ref(), http.fallback_scheme, headers)
 }
 
 fn snippets(

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::header::{ETAG, HOST, LOCATION};
+use axum::http::header::{ETAG, LOCATION};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use http::HeaderMap;
@@ -70,7 +70,7 @@ impl RepositoriesModule {
                 rbac,
                 clock,
                 base_url: http.base_url,
-                fallback_scheme: if http.require_https { "https" } else { "http" },
+                fallback_scheme: super::public_url::fallback_scheme(http.require_https),
                 anonymous_enabled: http.anonymous_enabled,
                 upstream: http.upstream,
                 scans: None,
@@ -416,8 +416,8 @@ async fn list(
     ApiQuery(query): ApiQuery<ListQuery>,
     headers: HeaderMap,
 ) -> Result<Json<Page<RepositoryView>>, ApiError> {
+    let origin = public_origin(&api, &headers)?;
     let (rows, next) = visible(&api, &principal, &query).await?;
-    let origin = public_origin(&api, &headers);
     let with_stats = wants_stats(&query);
     let health = if with_stats {
         health_by_id(&api).await?
@@ -443,8 +443,8 @@ async fn get_one(
     ApiPath(path): ApiPath<NamePath>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let origin = public_origin(&api, &headers)?;
     let repository = load_visible(&api, &principal, &path.name).await?;
-    let origin = public_origin(&api, &headers);
     let health = health_by_id(&api).await?;
     let body = view(
         &api,
@@ -470,6 +470,8 @@ async fn create(
     headers: HeaderMap,
     ApiJson(body): ApiJson<CreateBody>,
 ) -> Result<Response, ApiError> {
+    // The address is checked before anything is written: an invalid `Host` creates nothing.
+    let origin = public_origin(&api, &headers)?;
     let repository = build(&api, body).await?;
     match api.repositories.create(&repository).await {
         Ok(()) => {}
@@ -482,7 +484,6 @@ async fn create(
         }
         Err(error) => return Err(error.into()),
     }
-    let origin = public_origin(&api, &headers);
     let body = view(&api, &principal, &repository, &origin, false, None).await?;
     let mut response = (http::StatusCode::CREATED, Json(body)).into_response();
     let location = format!("/api/v1/repositories/{}", repository.name);
@@ -1225,15 +1226,8 @@ fn kind_name(kind: BlobStoreKind) -> &'static str {
     }
 }
 
-fn public_origin(api: &RepoApi, headers: &HeaderMap) -> String {
-    if let Some(base) = &api.base_url {
-        return base.as_str().trim_end_matches('/').to_owned();
-    }
-    let host = headers
-        .get(HOST)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("localhost");
-    format!("{}://{host}", api.fallback_scheme)
+fn public_origin(api: &RepoApi, headers: &HeaderMap) -> Result<String, ApiError> {
+    super::public_url::origin(api.base_url.as_ref(), api.fallback_scheme, headers)
 }
 
 async fn may_browse(

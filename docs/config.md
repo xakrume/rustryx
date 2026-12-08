@@ -136,7 +136,7 @@ Generated from the key table and the default configuration by a test; edit
 |---|---|---|---|---|---|
 | `environment` | `RUSTRYX_ENVIRONMENT` | `production` / `development` | `"production"` | - | Deployment environment. `production` refuses default, empty and well-known weak credentials. |
 | `server.listen_addr` | `RUSTRYX_SERVER_LISTEN_ADDR` | string | `"0.0.0.0:8081"` | - | Address of the single HTTP listener (API, formats, probes, metrics). |
-| `server.base_url` | `RUSTRYX_SERVER_BASE_URL` | string | unset | - | Public base URL without path. Required when OIDC is enabled (the redirect URI is derived from it). |
+| `server.base_url` | `RUSTRYX_SERVER_BASE_URL` | string | unset | - | Public base URL without path (a path is accepted with a warning: registry clients reach /v2 at the root of the host). Unset: client URLs use the request Host. Required when OIDC is enabled (the redirect URI is derived from it). |
 | `server.shutdown_timeout_secs` | `RUSTRYX_SERVER_SHUTDOWN_TIMEOUT_SECS` | integer | `30` | - | Drain budget after SIGTERM, in seconds. |
 | `server.drain_delay_secs` | `RUSTRYX_SERVER_DRAIN_DELAY_SECS` | integer | `0` | - | Seconds to keep serving after readiness flipped to 503, before the listener stops. |
 | `server.trusted_proxies` | `RUSTRYX_SERVER_TRUSTED_PROXIES` | list | `[]` | - | CIDRs of peers allowed to set `X-Forwarded-For`. `/0` is refused. |
