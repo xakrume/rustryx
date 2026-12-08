@@ -41,6 +41,8 @@ mod gc;
 mod identity;
 pub mod maintenance;
 mod ops;
+mod project_view;
+mod projects;
 mod public_url;
 mod registry_login;
 mod repositories;
@@ -52,6 +54,8 @@ mod store;
 mod chain_tests;
 #[cfg(test)]
 mod client_url_tests;
+#[cfg(test)]
+mod projects_tests;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,7 +69,7 @@ use rustryx_api::{
 };
 use rustryx_config::{AppConfig, LockBackendKind, LogFormat, ObservabilityConfig, OtlpProtocol};
 use rustryx_core::ports::{Authenticator, InvalidationBus, LockBackend, RbacChecker};
-use rustryx_db::repos::PgProjectAccessRepo;
+use rustryx_db::repos::{PgProjectAccessRepo, PgProjectRepo, PgQuotaRepo};
 use rustryx_db::{PgLockBackend, PgStore};
 use rustryx_observability::LogFormat as ObsLogFormat;
 use rustryx_observability::{
@@ -390,6 +394,15 @@ fn management_modules(
             repositories: Arc::clone(&repos.repositories),
             routing_rules: Arc::clone(&repos.routing_rules),
             components: Arc::clone(&repos.components),
+            clock: Arc::clone(&repos.clock),
+            anonymous_enabled: config.auth.anonymous_enabled,
+        })),
+        Arc::new(projects::ProjectsModule::new(projects::ProjectsDeps {
+            projects: Arc::new(PgProjectRepo::new(pool.clone())),
+            repositories: Arc::clone(&repos.repositories),
+            quotas: Arc::new(PgQuotaRepo::new(pool.clone())),
+            rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
+            audit: Arc::clone(&repos.audit),
             clock: Arc::clone(&repos.clock),
             anonymous_enabled: config.auth.anonymous_enabled,
         })),

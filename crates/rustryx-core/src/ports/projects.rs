@@ -63,6 +63,9 @@ pub trait ProjectRepo: Send + Sync {
     async fn get(&self, id: ProjectId) -> Result<Option<Project>, StoreError>;
     /// Finds by name.
     async fn get_by_name(&self, name: &ProjectName) -> Result<Option<Project>, StoreError>;
+    /// One project with the counts of a list view, `None` when it does not exist. The caller
+    /// decides whether the principal may see it.
+    async fn summary(&self, id: ProjectId) -> Result<Option<ProjectSummary>, StoreError>;
     /// Keyset by name. The filter comes from `RbacChecker::visible_projects`, so a caller
     /// cannot list what it may not see.
     async fn list_visible(

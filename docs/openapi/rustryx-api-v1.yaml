@@ -135,7 +135,7 @@ tags:
   description: System and project labels on components. The word tag is reserved for OCI tags.
   x-milestone: UI-M2
 - name: Retention
-  description: Retention policies with rule templates, dry run and run now (retain-mode semantics: keep what a rule matches).
+  description: 'Retention policies with rule templates, dry run and run now (retain-mode semantics: keep what a rule matches).'
   x-milestone: UI-M2
 - name: Immutability
   description: Rules that protect tags or paths from overwrite, delete and re-tag.
@@ -5159,11 +5159,11 @@ paths:
       tags: [Projects]
       summary: Attach a repository
       description: |-
-        Attach a repository. Needs `project.maintainer(P) or nx-admin`. Audited as `project.attach_repository` (`config_change`).
+        Attach a repository. Needs `nx-admin`. Audited as `project.attach_repository` (`config_change`).
 
-        409 `conflict` when the repository belongs to another project.
+        Attaching puts the repository under the members and the visibility of the project, so it needs administrator rights over the repository as well as the project; until a privilege for that exists, only `nx-admin` attaches. 409 `conflict` when the repository belongs to another project.
       x-milestone: UI-M2
-      x-required-privilege: project.maintainer(P) or nx-admin
+      x-required-privilege: nx-admin
       x-audit:
         kind: config_change
         action: project.attach_repository
@@ -5201,10 +5201,10 @@ paths:
       operationId: detachProjectRepository
       tags: [Projects]
       summary: Detach a repository
-      description: Detach a repository. Needs `project.maintainer(P) or nx-admin`. Audited as `project.detach_repository`
+      description: Detach a repository. Needs `nx-admin`, like attaching. Audited as `project.detach_repository`
         (`config_change`).
       x-milestone: UI-M2
-      x-required-privilege: project.maintainer(P) or nx-admin
+      x-required-privilege: nx-admin
       x-audit:
         kind: config_change
         action: project.detach_repository
@@ -16132,6 +16132,11 @@ components:
       - {$ref: '#/components/schemas/Project'}
       - type: object
         properties:
+          kind:
+            type: string
+            enum: [project, proxy_cache]
+            description: '`proxy_cache` when the project has repositories and every one of them is a proxy, otherwise
+              `project`. Derived from the attached repositories, not a separate project type.'
           repository_count:
             type: integer
             minimum: 0
@@ -16159,7 +16164,7 @@ components:
             oneOf:
             - {$ref: '#/components/schemas/ProjectRole'}
             - type: 'null'
-        required: [repository_count, member_count, size_bytes, quota, vulnerability_summary, last_push_at, my_role]
+        required: [kind, repository_count, member_count, size_bytes, quota, vulnerability_summary, last_push_at, my_role]
       example:
         id: 0192f6c4-5a1e-7000-8000-0000000000c9
         name: payments
@@ -16167,6 +16172,7 @@ components:
         visibility: private
         created_at: '2026-10-20T07:02:11Z'
         updated_at: '2026-10-24T09:15:30Z'
+        kind: project
         repository_count: 2
         member_count: 5
         size_bytes: 2147483648
@@ -16197,6 +16203,7 @@ components:
           visibility: private
           created_at: '2026-10-20T07:02:11Z'
           updated_at: '2026-10-24T09:15:30Z'
+          kind: project
           repository_count: 2
           member_count: 5
           size_bytes: 2147483648
@@ -16282,6 +16289,7 @@ components:
           visibility: private
           created_at: '2026-10-20T07:02:11Z'
           updated_at: '2026-10-24T09:15:30Z'
+          kind: project
           repository_count: 2
           member_count: 5
           size_bytes: 2147483648

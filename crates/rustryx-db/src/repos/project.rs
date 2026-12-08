@@ -276,6 +276,16 @@ impl ProjectRepo for PgProjectRepo {
         .transpose()
     }
 
+    async fn summary(&self, id: ProjectId) -> Result<Option<ProjectSummary>, StoreError> {
+        sqlx::query_as::<_, SummaryRow>(summary_select!("WHERE p.id = $1"))
+            .bind(id.as_uuid())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| map_err("read project", e))?
+            .map(SummaryRow::into_summary)
+            .transpose()
+    }
+
     async fn list_visible(
         &self,
         filter: &ProjectVisibilityFilter,

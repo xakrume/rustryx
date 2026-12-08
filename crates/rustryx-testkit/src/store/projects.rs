@@ -47,6 +47,33 @@ impl State {
         Ok(())
     }
 
+    /// A project with the counts of a list view.
+    fn summary_of(&self, project: &Project) -> ProjectSummary {
+        let attached: Vec<_> = self
+            .repositories
+            .values()
+            .filter(|r| r.project.as_ref().is_some_and(|p| p.id == project.id))
+            .collect();
+        let repository_count = attached.len();
+        let proxy_count = attached
+            .iter()
+            .filter(|r| r.repo_type == RepoType::Proxy)
+            .count();
+        let (size_bytes, _) = self.scope_usage(QuotaScope::Project(project.id));
+        let member_count = self
+            .members
+            .values()
+            .filter(|m| m.project_id == project.id)
+            .count();
+        ProjectSummary {
+            project: project.clone(),
+            repository_count: u32::try_from(repository_count).unwrap_or(u32::MAX),
+            member_count: u32::try_from(member_count).unwrap_or(u32::MAX),
+            proxy_repository_count: u32::try_from(proxy_count).unwrap_or(u32::MAX),
+            size_bytes,
+        }
+    }
+
     fn project_ref(project: &Project) -> ProjectRef {
         ProjectRef {
             id: project.id,
@@ -134,6 +161,14 @@ impl ProjectRepo for MemStore {
         Ok(state.projects.values().find(|p| &p.name == name).cloned())
     }
 
+    async fn summary(&self, id: ProjectId) -> Result<Option<ProjectSummary>, StoreError> {
+        let state = self.tables()?;
+        Ok(state
+            .projects
+            .get(&id)
+            .map(|project| state.summary_of(project)))
+    }
+
     async fn list_visible(
         &self,
         filter: &ProjectVisibilityFilter,
@@ -173,29 +208,7 @@ impl ProjectRepo for MemStore {
             })
             .filter(|project| !lacks_term(project, query))
             .map(|project| {
-                let attached: Vec<_> = state
-                    .repositories
-                    .values()
-                    .filter(|r| r.project.as_ref().is_some_and(|p| p.id == project.id))
-                    .collect();
-                let repository_count = attached.len();
-                let proxy_count = attached
-                    .iter()
-                    .filter(|r| r.repo_type == RepoType::Proxy)
-                    .count();
-                let (size_bytes, _) = state.scope_usage(QuotaScope::Project(project.id));
-                let member_count = state
-                    .members
-                    .values()
-                    .filter(|m| m.project_id == project.id)
-                    .count();
-                let summary = ProjectSummary {
-                    project: project.clone(),
-                    repository_count: u32::try_from(repository_count).unwrap_or(u32::MAX),
-                    member_count: u32::try_from(member_count).unwrap_or(u32::MAX),
-                    proxy_repository_count: u32::try_from(proxy_count).unwrap_or(u32::MAX),
-                    size_bytes,
-                };
+                let summary = state.summary_of(project);
                 (project.name.as_str().to_owned(), summary)
             })
             .collect();

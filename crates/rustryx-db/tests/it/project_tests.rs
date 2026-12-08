@@ -331,6 +331,18 @@ async fn the_summary_counts_repositories_members_and_distinct_bytes_without_a_qu
         summary.size_bytes, 42,
         "a blob shared by two assets counts once"
     );
+    let single = repo.summary(libs.id).await.unwrap().expect("one project");
+    assert_eq!(
+        (
+            single.repository_count,
+            single.proxy_repository_count,
+            single.member_count,
+            single.size_bytes
+        ),
+        (2, 1, 1, 42),
+        "one project reads the same as in the list"
+    );
+    assert!(repo.summary(ProjectId::generate()).await.unwrap().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
