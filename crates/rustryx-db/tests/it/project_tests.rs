@@ -1,17 +1,20 @@
 //! Projects: create, visibility filter, counts and size, the visibility sync of attached
-//! repositories, attach and detach, delete.
+//! repositories, attach and detach, delete, and the quota set when a project is created.
 
 use rustryx_core::StoreError;
+use rustryx_core::audit::ActorRef;
 use rustryx_core::identity::IdpProvider;
 use rustryx_core::ids::{ProjectId, ProjectMemberId, RepositoryId, UserId};
 use rustryx_core::ports::{
-    PageRequest, ProjectMemberRepo, ProjectRepo, ProjectSummary, ProjectVisibilityFilter,
+    PageRequest, ProjectMemberRepo, ProjectRepo, ProjectSummary, ProjectVisibilityFilter, QuotaRepo,
 };
 use rustryx_core::project::{
     Project, ProjectMember, ProjectName, ProjectRole, ProjectSubject, ProjectVisibility,
 };
+use rustryx_core::quota::QuotaScope;
 use rustryx_db::repos::project::PgProjectRepo;
 use rustryx_db::repos::project_member::PgProjectMemberRepo;
+use rustryx_db::repos::quota::PgQuotaRepo;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -418,4 +421,41 @@ async fn delete_is_refused_while_repositories_are_attached() {
         .unwrap();
     repo.delete(team.id).await.unwrap();
     assert!(repo.get(team.id).await.unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_project_takes_a_quota_and_a_second_one_needs_the_version() {
+    let db = TestDb::new().await;
+    let pool = db.pool().await;
+    let projects = PgProjectRepo::new(pool.clone());
+    let quotas = PgQuotaRepo::new(pool);
+    let created = project("quoted", ProjectVisibility::Private);
+    projects.create(&created, None).await.unwrap();
+    let scope = QuotaScope::Project(created.id);
+    assert!(
+        quotas.get(scope).await.unwrap().is_none(),
+        "no row before a limit"
+    );
+
+    let actor = ActorRef::system("test");
+    quotas
+        .set_limit(scope, Some(1_000), 80, None, &actor)
+        .await
+        .unwrap();
+    let usage = quotas.get(scope).await.unwrap().expect("the limit row");
+    assert_eq!(usage.limit_bytes, Some(1_000));
+    assert_eq!(usage.warn_percent, 80);
+    assert_eq!(usage.used_bytes, 0);
+
+    let again = quotas
+        .set_limit(scope, Some(2_000), 80, None, &actor)
+        .await
+        .unwrap_err();
+    assert!(matches!(again, StoreError::Conflict(_)), "{again}");
+    let summary = projects
+        .summary(created.id)
+        .await
+        .unwrap()
+        .expect("summary");
+    assert_eq!(summary.size_bytes, 0);
 }

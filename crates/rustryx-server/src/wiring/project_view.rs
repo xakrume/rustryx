@@ -1,7 +1,7 @@
 //! The `ProjectView` body of `docs/openapi/rustryx-api-v1.yaml`.
 //!
 //! Wire spellings differ from the core enums on purpose: roles are kebab case
-//! (`project-admin`) as in the OpenAPI `ProjectRole`, while the core serialises snake case
+//! (`project-admin`) as in the `ProjectRole` of the API document, while the core serialises snake case
 //! for its own storage.
 
 use rustryx_core::ids::ProjectId;
@@ -70,7 +70,7 @@ impl From<ProjectRole> for WireRole {
     }
 }
 
-/// `QuotaUsage` of the OpenAPI document: usage against the limit.
+/// `QuotaUsage` of the API document: usage against the limit.
 #[derive(Debug, Serialize)]
 pub(crate) struct QuotaView {
     pub limit_bytes: u64,

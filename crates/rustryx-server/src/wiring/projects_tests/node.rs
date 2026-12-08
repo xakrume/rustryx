@@ -32,6 +32,7 @@ use tower::ServiceExt;
 
 use crate::wiring::artifacts::ArtifactModule;
 use crate::wiring::authorizer::{AuthorizerStores, authorizer};
+use crate::wiring::registry_login::RegistryLogin;
 use crate::wiring::{formats, projects, repositories};
 
 /// `Bearer <name>` signs in as the principal registered under that name.
@@ -148,6 +149,10 @@ pub(super) async fn node(anonymous: bool) -> Node {
         rbac,
         OciConfig::default(),
     );
+    let login = Arc::new(RegistryLogin::new(
+        registry_tokens.clone(),
+        Arc::new(store.clone()),
+    ));
     let artifacts = ArtifactModule::new(
         engine,
         Arc::new(store.clone()),
@@ -184,6 +189,7 @@ pub(super) async fn node(anonymous: bool) -> Node {
     let state = AppState::unwired()
         .with_settings(settings)
         .with_authenticator(Arc::new(Tokens(tokens)))
+        .with_registry_bearer(login)
         .with_rbac(checker);
     let router = RouterBuilder::new(state)
         .module(Arc::new(artifacts))

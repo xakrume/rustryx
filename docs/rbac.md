@@ -320,6 +320,14 @@ For one request the roles of a principal in a project are:
 `browse` and `read` for everyone, still behind the anonymous gates and the token scopes. A
 group repository applies the rule per member, with each member's own project.
 
+A private project hides its repositories from callers with **no** grant; it does not cancel a
+global one. Rule 4 runs before rule 5, so a global privilege that matches a project
+repository (for example the built-in `nx-repository-view-all-read`) still reaches that
+repository, as a Nexus privilege reaches every repository it names. This is the current
+behaviour, from the rule order; no design decision records it yet. Until one does, an
+administrator who wants a project closed to a user does not give that user a global
+repository privilege.
+
 **`check_project(principal, project, permission)`**:
 
 | Principal | Answer |

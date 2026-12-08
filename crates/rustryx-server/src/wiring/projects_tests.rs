@@ -8,10 +8,11 @@ mod node;
 use http::StatusCode;
 use rustryx_core::identity::ROLE_NX_ADMIN;
 use rustryx_core::ids::ProjectId;
+use rustryx_core::model::{RepoFormat, RepoType};
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{ProjectRepo, RepositoryRepo};
 use rustryx_core::project::ProjectName;
-use rustryx_testkit::fixtures::principal_with_roles;
+use rustryx_testkit::fixtures::{principal_with_roles, repository};
 use serde_json::{Value, json};
 
 use node::{call, get, item, listed, node, patch, post, setup};
@@ -179,6 +180,48 @@ async fn a_public_project_is_pulled_anonymously_and_never_written() {
     )
     .await;
     assert_eq!(changed.status, StatusCode::UNAUTHORIZED);
+}
+
+/// The registry protocol reads the same project visibility as the raw routes: an anonymous
+/// registry token pulls from a Docker repository of a public project, and the same token
+/// flow gets nothing from one of a private project.
+#[tokio::test]
+async fn an_anonymous_registry_pull_follows_the_project_visibility() {
+    let node = node(true).await;
+    let ids = setup(&node).await;
+    for (repo, project) in [("open-docker", &ids.open), ("secret-docker", &ids.secret)] {
+        let mut hosted = repository(repo, RepoFormat::Docker, RepoType::Hosted);
+        hosted.allow_anonymous = true;
+        RepositoryRepo::create(&node.store, &hosted)
+            .await
+            .expect("repository");
+        let uri = format!("/api/v1/projects/{project}/repositories");
+        let attached = post(&node, &uri, Some("admin"), &json!({"name": repo})).await;
+        assert_eq!(
+            attached.status,
+            StatusCode::OK,
+            "{repo}: {}",
+            attached.text()
+        );
+    }
+    for (repo, expected) in [
+        ("open-docker", StatusCode::NOT_FOUND),
+        ("secret-docker", StatusCode::UNAUTHORIZED),
+    ] {
+        let scope = format!("/v2/token?service=rustryx&scope=repository:{repo}/app:pull");
+        let issued = get(&node, &scope, None).await;
+        assert_eq!(issued.status, StatusCode::OK, "{repo}: {}", issued.text());
+        let token = issued.json()["token"].as_str().expect("token").to_owned();
+        let manifest = format!("/v2/{repo}/app/manifests/latest");
+        let pulled = get(&node, &manifest, Some(&token)).await;
+        assert_eq!(
+            pulled.status,
+            expected,
+            "{repo}: a public project's token reads and finds no manifest, a private one's \
+             token carries no pull: {}",
+            pulled.text()
+        );
+    }
 }
 
 #[tokio::test]

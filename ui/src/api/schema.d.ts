@@ -1929,7 +1929,7 @@ export interface paths {
          * Attach a repository
          * @description Attach a repository. Needs `nx-admin`. Audited as `project.attach_repository` (`config_change`).
          *
-         *     Attaching puts the repository under the members and the visibility of the project, so it needs administrator rights over the repository as well as the project; until a privilege for that exists, only `nx-admin` attaches. 409 `conflict` when the repository belongs to another project.
+         *     Attaching puts the repository under the members and the visibility of the project, so it needs administrator rights over the repository as well as the project; until a privilege for that exists, only `nx-admin` attaches. 409 `conflict` when the repository belongs to another project. The response is the `ProjectView` of the project, so the caller sees the new repository count and size without a second request.
          */
         post: operations["attachProjectRepository"];
         delete?: never;
@@ -16963,13 +16963,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Repository attached. */
+            /** @description Repository attached. The body is the project with its new counts. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RepositoryView"];
+                    "application/json": components["schemas"]["ProjectView"];
                 };
             };
             400: components["responses"]["BadRequest"];

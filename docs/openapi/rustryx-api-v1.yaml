@@ -5161,7 +5161,7 @@ paths:
       description: |-
         Attach a repository. Needs `nx-admin`. Audited as `project.attach_repository` (`config_change`).
 
-        Attaching puts the repository under the members and the visibility of the project, so it needs administrator rights over the repository as well as the project; until a privilege for that exists, only `nx-admin` attaches. 409 `conflict` when the repository belongs to another project.
+        Attaching puts the repository under the members and the visibility of the project, so it needs administrator rights over the repository as well as the project; until a privilege for that exists, only `nx-admin` attaches. 409 `conflict` when the repository belongs to another project. The response is the `ProjectView` of the project, so the caller sees the new repository count and size without a second request.
       x-milestone: UI-M2
       x-required-privilege: nx-admin
       x-audit:
@@ -5180,10 +5180,10 @@ paths:
       - {keycloakToken: []}
       responses:
         '200':
-          description: Repository attached.
+          description: Repository attached. The body is the project with its new counts.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/RepositoryView'}
+              schema: {$ref: '#/components/schemas/ProjectView'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
