@@ -29,6 +29,12 @@ pub struct ProjectSummary {
     pub repository_count: u32,
     /// Members (users and groups).
     pub member_count: u32,
+    /// Attached repositories of type proxy. When every attached repository is a proxy, the
+    /// project is a proxy cache (parity section 11.11: not a separate type, derived).
+    pub proxy_repository_count: u32,
+    /// Bytes of the distinct blobs its repositories reference, counted whether or not the
+    /// project has a quota.
+    pub size_bytes: u64,
 }
 
 /// What still depends on a project, shown when a delete is refused.

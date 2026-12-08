@@ -7,7 +7,7 @@ use rustryx_core::error::StoreError;
 use rustryx_core::identity::IdpProvider;
 use rustryx_core::ids::{ProjectId, ProjectMemberId, RepositoryId, UserId};
 use rustryx_core::label::LabelScope;
-use rustryx_core::model::ProjectRef;
+use rustryx_core::model::{ProjectRef, RepoType};
 use rustryx_core::ports::{
     InvalidationEvent, Page, PageRequest, ProjectAccessRepo, ProjectDependents, ProjectMemberRepo,
     ProjectRepo, ProjectSummary, ProjectVisibilityFilter,
@@ -15,6 +15,7 @@ use rustryx_core::ports::{
 use rustryx_core::project::{
     Project, ProjectMember, ProjectName, ProjectRole, ProjectSubject, ProjectVisibility,
 };
+use rustryx_core::quota::QuotaScope;
 
 use super::paging::paginate;
 use super::state::State;
@@ -172,11 +173,17 @@ impl ProjectRepo for MemStore {
             })
             .filter(|project| !lacks_term(project, query))
             .map(|project| {
-                let repository_count = state
+                let attached: Vec<_> = state
                     .repositories
                     .values()
                     .filter(|r| r.project.as_ref().is_some_and(|p| p.id == project.id))
+                    .collect();
+                let repository_count = attached.len();
+                let proxy_count = attached
+                    .iter()
+                    .filter(|r| r.repo_type == RepoType::Proxy)
                     .count();
+                let (size_bytes, _) = state.scope_usage(QuotaScope::Project(project.id));
                 let member_count = state
                     .members
                     .values()
@@ -186,6 +193,8 @@ impl ProjectRepo for MemStore {
                     project: project.clone(),
                     repository_count: u32::try_from(repository_count).unwrap_or(u32::MAX),
                     member_count: u32::try_from(member_count).unwrap_or(u32::MAX),
+                    proxy_repository_count: u32::try_from(proxy_count).unwrap_or(u32::MAX),
+                    size_bytes,
                 };
                 (project.name.as_str().to_owned(), summary)
             })

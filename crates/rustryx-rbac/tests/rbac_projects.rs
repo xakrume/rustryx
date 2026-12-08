@@ -637,3 +637,86 @@ async fn the_group_index_is_loaded_once_per_provider() {
     assert!(world.allowed(&second, Action::Write, &resource).await);
     assert_eq!(world.access.group_reads.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn project_role_is_the_highest_role_from_direct_and_group_rows_of_that_project() {
+    let world = World::new();
+    let ada = world.member(&world.alpha, ProjectRole::Guest);
+    world.access.grant_user(
+        ada.user_id.unwrap(),
+        world.beta.id,
+        ProjectRole::ProjectAdmin,
+    );
+    let role = |who: Principal, project: ProjectId| {
+        let rbac = world.rbac.clone();
+        async move { rbac.project_role(&who, project).await.unwrap() }
+    };
+    assert_eq!(
+        role(ada.clone(), world.alpha.id).await,
+        Some(ProjectRole::Guest),
+        "a role in another project does not count"
+    );
+    world.access.grant_group(
+        IdpProvider::Oidc,
+        "/alpha/maintainers",
+        world.alpha.id,
+        ProjectRole::Maintainer,
+    );
+    let mut oidc = external(UserSource::Oidc, &[], &["/alpha/maintainers"]);
+    world.access.grant_user(
+        oidc.user_id.unwrap(),
+        world.alpha.id,
+        ProjectRole::Developer,
+    );
+    assert_eq!(
+        role(oidc.clone(), world.alpha.id).await,
+        Some(ProjectRole::Maintainer),
+        "the highest of the direct row and the group row"
+    );
+    oidc.external_groups.clear();
+    world.rbac.invalidate(&InvalidationEvent::Projects);
+    assert_eq!(
+        role(oidc, world.alpha.id).await,
+        Some(ProjectRole::Developer)
+    );
+    assert_eq!(role(principal(&[]), world.alpha.id).await, None);
+}
+
+#[tokio::test]
+async fn must_not_report_a_project_role_for_anonymous_robots_or_restricted_tokens() {
+    let world = World::new();
+    let admin = world.member(&world.alpha, ProjectRole::ProjectAdmin);
+    let mut robot = admin.clone();
+    robot.auth_method = AuthMethod::RobotToken;
+    robot.token_scopes = Some(vec!["*".to_owned()]);
+    let restricted = with_scopes(admin, &["repo:*:*"]);
+    for who in [Principal::anonymous(), robot, restricted] {
+        assert_eq!(
+            world.rbac.project_role(&who, world.alpha.id).await.unwrap(),
+            None,
+            "{:?}",
+            who.auth_method
+        );
+    }
+    // nx-admin rights are not a project role.
+    let nx_admin = builtin_principal(ROLE_NX_ADMIN);
+    assert_eq!(
+        world
+            .rbac
+            .project_role(&nx_admin, world.alpha.id)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn must_not_report_a_project_role_when_memberships_cannot_be_read() {
+    let world = World::new();
+    let ada = world.member(&world.alpha, ProjectRole::Guest);
+    world.access.fail.store(true, Ordering::SeqCst);
+    world
+        .rbac
+        .invalidate(&InvalidationEvent::User(ada.user_id.unwrap().as_uuid()));
+    assert!(world.rbac.project_role(&ada, world.alpha.id).await.is_err());
+}

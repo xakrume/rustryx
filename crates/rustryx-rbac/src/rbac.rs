@@ -20,7 +20,7 @@ use rustryx_core::ports::auth::{
 use rustryx_core::ports::{
     InvalidationBus, InvalidationEvent, ProjectAccessRepo, RoleRepo, SelectorRepo,
 };
-use rustryx_core::project::{ProjectPermission, ProjectVisibility};
+use rustryx_core::project::{ProjectPermission, ProjectRole, ProjectVisibility};
 use tokio_util::sync::CancellationToken;
 
 use crate::anonymous::AnonymousSwitch;
@@ -638,6 +638,16 @@ impl<E: SelectorEngine> RbacChecker for Rbac<E> {
         action: Action,
     ) -> Result<bool, AuthError> {
         self.whole_repository(principal, repository, action).await
+    }
+
+    /// Cancel safe. See `docs/rbac.md`, "Projects": the role shown to the caller comes from the
+    /// memberships the decisions use, never from a separate read.
+    async fn project_role(
+        &self,
+        principal: &Principal,
+        project: ProjectId,
+    ) -> Result<Option<ProjectRole>, AuthError> {
+        self.highest_project_role(principal, project).await
     }
 
     /// Cancel safe. `All` for an administrator, `Member { .. }` for a user with an unrestricted

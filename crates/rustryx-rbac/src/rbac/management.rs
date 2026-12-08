@@ -11,7 +11,7 @@ use rustryx_core::identity::{Action, AppArea, Principal, PrivilegeGrant};
 use rustryx_core::ids::ProjectId;
 use rustryx_core::model::Repository;
 use rustryx_core::ports::auth::{Decision, ProjectVisibilityFilter};
-use rustryx_core::project::ProjectPermission;
+use rustryx_core::project::{ProjectPermission, ProjectRole};
 
 use super::{Rbac, is_robot, view_covers};
 use crate::projects::{Member, provider_of};
@@ -112,6 +112,28 @@ impl<E: SelectorEngine> Rbac<E> {
                 Decision::Deny
             },
         )
+    }
+
+    /// The highest role the principal holds in the project, from the same memberships
+    /// `project_decision` reads (direct rows and identity provider groups). Whoever cannot hold
+    /// a project permission (anonymous, robot, scan token, restricted token) holds no role.
+    /// Administrator rights are not a role, so `nx-admin` gets only what its rows give.
+    pub(super) async fn highest_project_role(
+        &self,
+        principal: &Principal,
+        project: ProjectId,
+    ) -> Result<Option<ProjectRole>, AuthError> {
+        if principal.is_anonymous()
+            || is_robot(principal)
+            || !TokenScopes::from_principal(principal).is_unrestricted()
+        {
+            return Ok(None);
+        }
+        let Some(access) = &self.state.projects else {
+            return Ok(None);
+        };
+        let roles = access.roles_in(&Member::of(principal), project).await?;
+        Ok(roles.into_iter().max())
     }
 
     /// True when the principal holds `action` on the whole repository, with no selector
