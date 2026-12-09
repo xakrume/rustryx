@@ -409,7 +409,9 @@ Same stages and scripts. Differences worth knowing:
   `TESTCONTAINERS_HOST_OVERRIDE`. `rustryx-db`'s integration tests run through
   `cargo llvm-cov test` instead of nextest: they share one PostgreSQL container
   per process, and nextest's process per test would start a server per test and
-  fill the runner's disk.
+  fill the runner's disk. `RUSTRYX_KEYCLOAK_IMAGE` takes Keycloak from Docker Hub,
+  because the proxy of gitlab.xakru.me refuses quay.io; the 26.8.1 manifest is the
+  same on both.
 * `build-arm64` uses the tag in `RUNNER_ARM64`. An empty value skips the job.
 * Keyless signing uses the job's `SIGSTORE_ID_TOKEN`; the verification identity is
   `<server>/<project>//.gitlab-ci.yml@refs/...`.

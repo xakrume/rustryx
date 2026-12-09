@@ -7,6 +7,10 @@
 //! One test drives every step against one container: the realm import dominates the time, and
 //! the steps build on each other (token, login, group removal).
 //!
+//! Image: `RUSTRYX_KEYCLOAK_IMAGE=name:tag` overrides the default
+//! `quay.io/keycloak/keycloak:26.8.1`, for a runner that reaches another registry (Keycloak
+//! publishes the same image as `docker.io/keycloak/keycloak`).
+//!
 //! What it proves that the in-process mock cannot: the discovery document, JWKS (including the
 //! encryption key Keycloak publishes next to the signing key), token and ID token of a real
 //! Keycloak 26 are accepted by the validator; the `groups` claim carries full paths; the
@@ -37,6 +41,20 @@ use url::Url;
 /// The image pinned by `deploy/compose/services.yaml`.
 const KEYCLOAK_IMAGE: &str = "quay.io/keycloak/keycloak";
 const KEYCLOAK_TAG: &str = "26.8.1";
+
+/// The image to start: `RUSTRYX_KEYCLOAK_IMAGE` (`name:tag`), or the pinned one.
+fn keycloak_image() -> (String, String) {
+    std::env::var("RUSTRYX_KEYCLOAK_IMAGE")
+        .ok()
+        .filter(|image| !image.trim().is_empty())
+        .map_or_else(
+            || (KEYCLOAK_IMAGE.to_owned(), KEYCLOAK_TAG.to_owned()),
+            |image| match image.rsplit_once(':') {
+                Some((name, tag)) if !tag.contains('/') => (name.to_owned(), tag.to_owned()),
+                _ => (image, "latest".to_owned()),
+            },
+        )
+}
 const REALM: &str = "rustryx";
 const REDIRECT_URL: &str = "http://localhost:8081/api/v1/auth/oidc/callback";
 const ADMIN_USER: &str = "admin";
@@ -317,7 +335,8 @@ async fn oidc_against_real_keycloak() {
     let realm: Value = serde_json::from_slice(&realm_bytes).unwrap();
     let tls = make_tls();
 
-    let container = GenericImage::new(KEYCLOAK_IMAGE, KEYCLOAK_TAG)
+    let (image, tag) = keycloak_image();
+    let container = GenericImage::new(image, tag)
         .with_exposed_port(8443.tcp())
         .with_wait_for(WaitFor::message_on_stdout("Listening on:"))
         .with_env_var("KC_BOOTSTRAP_ADMIN_USERNAME", ADMIN_USER)
