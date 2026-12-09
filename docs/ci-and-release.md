@@ -406,7 +406,10 @@ Same stages and scripts. Differences worth knowing:
   and `NO_PROXY` stay as they are. Unset, the fixtures use the published port, as
   on a developer machine. The job starts no docker-in-docker service: dind needs a
   privileged runner, and gw-docker is not one. testcontainers 0.28 ignores
-  `TESTCONTAINERS_HOST_OVERRIDE`.
+  `TESTCONTAINERS_HOST_OVERRIDE`. `rustryx-db`'s integration tests run through
+  `cargo llvm-cov test` instead of nextest: they share one PostgreSQL container
+  per process, and nextest's process per test would start a server per test and
+  fill the runner's disk.
 * `build-arm64` uses the tag in `RUNNER_ARM64`. An empty value skips the job.
 * Keyless signing uses the job's `SIGSTORE_ID_TOKEN`; the verification identity is
   `<server>/<project>//.gitlab-ci.yml@refs/...`.

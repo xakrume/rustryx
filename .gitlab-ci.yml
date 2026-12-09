@@ -216,9 +216,14 @@ test:
       printf '%s\n' '' >ui/dist/theme-init.js
       printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg"/>' >ui/dist/favicon.svg
     - cargo install --locked --version 0.9.1 cargo-llvm-cov
+    # rustryx-db's integration tests share one PostgreSQL container per process. nextest runs
+    # every test in a process of its own, which would start a server per test (each kept for
+    # its TTL) and fill the runner's disk, so that binary runs once through cargo test.
     - |
       cargo llvm-cov nextest --workspace --all-features --locked \
-        --config-file ci/nextest.toml --profile ci --no-report
+        --config-file ci/nextest.toml --profile ci --no-report \
+        -E 'not binary_id(rustryx-db::it)'
+    - cargo llvm-cov test -p rustryx-db --test it --all-features --locked --no-report
     - cargo test --doc --workspace --all-features --locked
     - |
       ignore='(/tests/|/benches/|/rustryx-testkit/)'
