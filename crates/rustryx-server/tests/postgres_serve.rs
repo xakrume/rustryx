@@ -321,9 +321,9 @@ async fn serves_before_the_schema_exists_becomes_ready_after_migrate_and_signs_t
         .await;
     assert_eq!(me_basic.status, StatusCode::OK, "{}", me_basic.body);
 
-    // 7. The default blob store was seeded, and a repository request reaches the format engine:
-    //    with no format registered it answers for itself (500), which proves the route, the
-    //    credentials and the lookup are wired.
+    // 7. The default blob store was seeded, and a repository request reaches the raw format:
+    //    an upload with the administrator's credentials is stored in that store and read
+    //    back, which proves the route, the credentials, the lookup and the format are wired.
     let mut conn = PgConnection::connect(&postgres.url()).await.unwrap();
     let stores: i64 = sqlx::query_scalar("SELECT count(*) FROM blob_stores WHERE name = 'default'")
         .fetch_one(&mut conn)
@@ -354,15 +354,19 @@ async fn serves_before_the_schema_exists_becomes_ready_after_migrate_and_signs_t
     RepositoryRepo::create(&repositories, &hosted)
         .await
         .expect("repository row");
+    let upload = node
+        .client
+        .put(format!("{}/repository/raw1/a.txt", node.base))
+        .header("authorization", &basic)
+        .body("hello")
+        .send()
+        .await
+        .expect("upload");
+    assert!(upload.status().is_success(), "upload: {}", upload.status());
     let repo = node
         .get("/repository/raw1/a.txt", &[("authorization", basic)])
         .await;
-    assert_eq!(
-        repo.status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "{}",
-        repo.body
-    );
+    assert_eq!((repo.status, repo.body.as_str()), (StatusCode::OK, "hello"));
     let missing = node.get("/repository/nothing/a.txt", &[]).await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
 

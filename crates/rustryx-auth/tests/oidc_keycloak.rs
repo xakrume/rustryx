@@ -7,6 +7,10 @@
 //! One test drives every step against one container: the realm import dominates the time, and
 //! the steps build on each other (token, login, group removal).
 //!
+//! Image: `RUSTRYX_KEYCLOAK_IMAGE=name:tag` overrides the default
+//! `quay.io/keycloak/keycloak:26.8.1`, for a runner that reaches another registry (Keycloak
+//! publishes the same image as `docker.io/keycloak/keycloak`).
+//!
 //! What it proves that the in-process mock cannot: the discovery document, JWKS (including the
 //! encryption key Keycloak publishes next to the signing key), token and ID token of a real
 //! Keycloak 26 are accepted by the validator; the `groups` claim carries full paths; the
@@ -16,6 +20,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -26,6 +31,7 @@ use rustryx_auth::oidc::{OidcConfig, OidcProvider, UiClientConfig};
 use rustryx_core::identity::{AuthContext, AuthMethod, Credentials, ROLE_NX_ADMIN, UserSource};
 use rustryx_core::ports::Authenticator;
 use rustryx_core::{AuthError, Secret};
+use rustryx_testkit::relay::{it_network, tcp_relay};
 use serde_json::Value;
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
@@ -35,6 +41,20 @@ use url::Url;
 /// The image pinned by `deploy/compose/services.yaml`.
 const KEYCLOAK_IMAGE: &str = "quay.io/keycloak/keycloak";
 const KEYCLOAK_TAG: &str = "26.8.1";
+
+/// The image to start: `RUSTRYX_KEYCLOAK_IMAGE` (`name:tag`), or the pinned one.
+fn keycloak_image() -> (String, String) {
+    std::env::var("RUSTRYX_KEYCLOAK_IMAGE")
+        .ok()
+        .filter(|image| !image.trim().is_empty())
+        .map_or_else(
+            || (KEYCLOAK_IMAGE.to_owned(), KEYCLOAK_TAG.to_owned()),
+            |image| match image.rsplit_once(':') {
+                Some((name, tag)) if !tag.contains('/') => (name.to_owned(), tag.to_owned()),
+                _ => (image, "latest".to_owned()),
+            },
+        )
+}
 const REALM: &str = "rustryx";
 const REDIRECT_URL: &str = "http://localhost:8081/api/v1/auth/oidc/callback";
 const ADMIN_USER: &str = "admin";
@@ -315,7 +335,8 @@ async fn oidc_against_real_keycloak() {
     let realm: Value = serde_json::from_slice(&realm_bytes).unwrap();
     let tls = make_tls();
 
-    let container = GenericImage::new(KEYCLOAK_IMAGE, KEYCLOAK_TAG)
+    let (image, tag) = keycloak_image();
+    let container = GenericImage::new(image, tag)
         .with_exposed_port(8443.tcp())
         .with_wait_for(WaitFor::message_on_stdout("Listening on:"))
         .with_env_var("KC_BOOTSTRAP_ADMIN_USERNAME", ADMIN_USER)
@@ -338,11 +359,22 @@ async fn oidc_against_real_keycloak() {
             realm_bytes.clone(),
         )
         .with_cmd(["start-dev", "--import-realm"])
-        .with_startup_timeout(Duration::from_secs(300))
-        .start()
-        .await
-        .expect("keycloak container (RUSTRYX_IT=1 requires Docker and the image)");
-    let port = container.get_host_port_ipv4(8443.tcp()).await.unwrap();
+        .with_startup_timeout(Duration::from_secs(300));
+    let container = match it_network() {
+        Some(network) => container.with_network(network),
+        None => container,
+    }
+    .start()
+    .await
+    .expect("keycloak container (RUSTRYX_IT=1 requires Docker and the image)");
+    // On RUSTRYX_IT_NETWORK the published port does not answer: a relay on 127.0.0.1
+    // reaches the container's address (see `rustryx_testkit::relay`).
+    let port = if it_network().is_some() {
+        let ip = container_ip(container.id()).await;
+        tcp_relay(SocketAddr::new(ip, 8443))
+    } else {
+        container.get_host_port_ipv4(8443.tcp()).await.unwrap()
+    };
 
     let http = Client::builder()
         .tls_certs_merge([reqwest::Certificate::from_pem(tls.ca.as_bytes()).unwrap()])
@@ -447,4 +479,27 @@ async fn run_steps(keycloak: &Keycloak, realm: &Value, tls: &Tls) {
         "{:?}",
         principal.external_groups
     );
+}
+
+/// The container's address on its network. testcontainers' `get_bridge_ip_address` looks it
+/// up under the network's name, but podman's Docker API files the address of the network it
+/// calls `bridge` under `podman`, so the address of any network is taken.
+async fn container_ip(id: &str) -> std::net::IpAddr {
+    let docker = testcontainers::bollard::Docker::connect_with_defaults().expect("Docker API");
+    let inspect = docker
+        .inspect_container(
+            id,
+            None::<testcontainers::bollard::query_parameters::InspectContainerOptions>,
+        )
+        .await
+        .expect("inspect the container");
+    inspect
+        .network_settings
+        .and_then(|settings| settings.networks)
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, network)| network.ip_address)
+        .find(|ip| !ip.is_empty())
+        .and_then(|ip| ip.parse().ok())
+        .expect("the container has an address on RUSTRYX_IT_NETWORK")
 }

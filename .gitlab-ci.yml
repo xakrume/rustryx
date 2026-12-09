@@ -187,22 +187,28 @@ ui:
 
 # ---------------------------------------------------------------- test
 # Integration tests start their dependencies with testcontainers, so the job needs
-# a Docker daemon: docker-in-docker. RUSTRYX_IT=1 makes them required.
+# a Docker API. RUSTRYX_IT=1 makes them required.
+# gitlab.xakru.me: gw-docker runs jobs on podman, mounts its socket as
+# /var/run/docker.sock and uses the host network, so testcontainers talks to that
+# socket. Published ports do not answer there (podman inside an unprivileged incus
+# container has no netfilter), but the host network reaches podman's default
+# network, which its Docker API calls `bridge` (asking for `podman` makes
+# testcontainers try to create it and fail with 409): RUSTRYX_IT_NETWORK starts
+# the test containers on it and the tests reach
+# each container at its address (TLS and HTTP through a relay on 127.0.0.1, see
+# rustryx_testkit::relay). A runner that offers no socket would need a privileged
+# docker-in-docker service instead; gw-docker is not privileged.
 test:
   stage: test
   image: $RUST_IMAGE
   interruptible: true
   cache: *rust-cache
-  services:
-    - name: $DOCKER_DIND_IMAGE
-      alias: docker
   variables:
-    DOCKER_HOST: tcp://docker:2376
-    DOCKER_TLS_CERTDIR: /certs
-    DOCKER_TLS_VERIFY: "1"
-    DOCKER_CERT_PATH: /certs/client
-    # testcontainers publishes ports on the dind host, which is `docker`, not localhost.
-    TESTCONTAINERS_HOST_OVERRIDE: docker
+    DOCKER_HOST: unix:///var/run/docker.sock
+    RUSTRYX_IT_NETWORK: bridge
+    # gitlab.xakru.me: the proxy refuses quay.io; Docker Hub carries the same image
+    # (identical manifest digest for 26.8.1). Keep the tag equal to the test's pin.
+    RUSTRYX_KEYCLOAK_IMAGE: docker.io/keycloak/keycloak:26.8.1
     RUSTRYX_IT: "1"
   script:
     - rustup toolchain install --profile minimal
@@ -213,9 +219,14 @@ test:
       printf '%s\n' '' >ui/dist/theme-init.js
       printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg"/>' >ui/dist/favicon.svg
     - cargo install --locked --version 0.9.1 cargo-llvm-cov
+    # rustryx-db's integration tests share one PostgreSQL container per process. nextest runs
+    # every test in a process of its own, which would start a server per test (each kept for
+    # its TTL) and fill the runner's disk, so that binary runs once through cargo test.
     - |
       cargo llvm-cov nextest --workspace --all-features --locked \
-        --config-file ci/nextest.toml --profile ci --no-report
+        --config-file ci/nextest.toml --profile ci --no-report \
+        -E 'not binary_id(rustryx-db::it)'
+    - cargo llvm-cov test -p rustryx-db --test it --all-features --locked --no-report
     - cargo test --doc --workspace --all-features --locked
     - |
       ignore='(/tests/|/benches/|/rustryx-testkit/)'

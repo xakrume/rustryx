@@ -78,3 +78,47 @@ impl rustryx_blob::DiskProbe for FakeDisk {
         })
     }
 }
+
+/// The container network named by `RUSTRYX_IT_NETWORK`, or `None`: then a test uses the port
+/// the runtime publishes. Same rule as `rustryx_testkit::relay`, which this crate may not
+/// depend on.
+pub fn it_network() -> Option<String> {
+    std::env::var("RUSTRYX_IT_NETWORK")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+}
+
+/// Listens on `127.0.0.1` and forwards every connection to `target` until the process ends;
+/// returns the local port. A copy of `rustryx_testkit::relay::tcp_relay`.
+pub fn tcp_relay(target: std::net::SocketAddr) -> u16 {
+    use std::io;
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::thread;
+
+    fn pipe(client: TcpStream, server: TcpStream) -> io::Result<()> {
+        let mut client_read = client.try_clone()?;
+        let mut server_write = server.try_clone()?;
+        let upstream = thread::spawn(move || {
+            let _ = io::copy(&mut client_read, &mut server_write);
+            let _ = server_write.shutdown(Shutdown::Write);
+        });
+        let (mut server_read, mut client_write) = (server, client);
+        let _ = io::copy(&mut server_read, &mut client_write);
+        let _ = client_write.shutdown(Shutdown::Write);
+        let _ = upstream.join();
+        Ok(())
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local relay port");
+    let port = listener.local_addr().expect("relay address").port();
+    thread::spawn(move || {
+        for inbound in listener.incoming().flatten() {
+            thread::spawn(move || {
+                if let Ok(outbound) = TcpStream::connect(target) {
+                    let _ = pipe(inbound, outbound);
+                }
+            });
+        }
+    });
+    port
+}

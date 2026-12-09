@@ -394,9 +394,24 @@ Same stages and scripts. Differences worth knowing:
   `POST /projects/:id/ci/lint?include_merged_yaml=true`.
 * `fixtures` needs a shell-executor runner (tag in `FIXTURES_RUNNER_TAG`), because
   the stack is queried on `localhost`; docker-in-docker publishes its ports on
-  another host. `test` uses docker-in-docker with `TESTCONTAINERS_HOST_OVERRIDE`
-  and `RUSTRYX_IT=1`, so it still runs the Docker integration tests that GitHub's
-  `test` job skips.
+  another host. `test` sets `RUSTRYX_IT=1`, so it still runs the Docker
+  integration tests that GitHub's `test` job skips. It talks to the Docker API the
+  runner mounts at `/var/run/docker.sock` (on gitlab.xakru.me, gw-docker's podman
+  socket, with the host network). Published ports do not answer on gw-docker, so
+  `RUSTRYX_IT_NETWORK=bridge` starts every test container on podman's default
+  network (its Docker API names it `bridge`; `podman` is not found there, and
+  testcontainers then fails trying to create it) and
+  the fixtures reach it at its own address: PostgreSQL directly, LDAP, Keycloak and
+  SeaweedFS through a relay on `127.0.0.1` (`rustryx_testkit::relay`), so TLS names
+  and `NO_PROXY` stay as they are. Unset, the fixtures use the published port, as
+  on a developer machine. The job starts no docker-in-docker service: dind needs a
+  privileged runner, and gw-docker is not one. testcontainers 0.28 ignores
+  `TESTCONTAINERS_HOST_OVERRIDE`. `rustryx-db`'s integration tests run through
+  `cargo llvm-cov test` instead of nextest: they share one PostgreSQL container
+  per process, and nextest's process per test would start a server per test and
+  fill the runner's disk. `RUSTRYX_KEYCLOAK_IMAGE` takes Keycloak from Docker Hub,
+  because the proxy of gitlab.xakru.me refuses quay.io; the 26.8.1 manifest is the
+  same on both.
 * `build-arm64` uses the tag in `RUNNER_ARM64`. An empty value skips the job.
 * Keyless signing uses the job's `SIGSTORE_ID_TOKEN`; the verification identity is
   `<server>/<project>//.gitlab-ci.yml@refs/...`.
