@@ -32,6 +32,7 @@ use crate::internal_jwt::{
 };
 use crate::login_guard::{GuardPolicy, LoginGuard};
 use crate::passwords::{BlockingGate, GateConfig, PasswordConfig, Passwords};
+use crate::robots::RobotAuthenticator;
 use crate::tokens::TokenAuthenticator;
 
 pub(crate) const ADMIN_PATH: &str = "/rustryx/admins";
@@ -379,6 +380,10 @@ pub(crate) fn harness_with(options: Options) -> Harness {
                 Arc::new(store.clone()),
                 Arc::new(clock.clone()),
             )),
+            robot_token: Arc::new(RobotAuthenticator::new(
+                Arc::new(store.clone()),
+                Arc::new(clock.clone()),
+            )),
             internal_jwt: Arc::new(InternalJwtAuthenticator::new(Arc::clone(&jwt))),
             oidc: options.with_oidc.then(|| ExternalIdp {
                 authenticator: oidc_auth.clone(),
@@ -559,6 +564,10 @@ pub(crate) fn deps_for(h: &Harness) -> AuthServiceDeps {
         )),
         api_token: Arc::new(TokenAuthenticator::new(
             Arc::new(h.store.clone()),
+            Arc::new(h.store.clone()),
+            Arc::new(h.clock.clone()),
+        )),
+        robot_token: Arc::new(RobotAuthenticator::new(
             Arc::new(h.store.clone()),
             Arc::new(h.clock.clone()),
         )),

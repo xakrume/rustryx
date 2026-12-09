@@ -17,6 +17,7 @@
 //! | `compat` | compat v1 compatibility under `/service/rest/v1` |
 //! | `bootstrap` | the bootstrap administrator and the default store, once the schema is servable |
 //! | `maintenance` | audit partitions, revoked token and login counter purges |
+//! | `scheduler` | due task definitions: one run, then the next time |
 //!
 //! Constraints from the requirements that hold for everything here: the node starts without
 //! PostgreSQL, Keycloak, LDAP or S3 being reachable (the pool connects lazily, discovery runs in
@@ -47,6 +48,7 @@ mod public_url;
 mod registry_login;
 mod repositories;
 mod rpm_sync;
+mod scheduler;
 mod sso;
 mod store;
 
@@ -84,6 +86,7 @@ use self::bootstrap::{AdminSeed, Bootstrap};
 use self::bus::SharedBus;
 use self::database::{PgMigrator, PgReadiness};
 use self::maintenance::Maintenance;
+use self::scheduler::TaskScheduler;
 use self::sso::JwtSessionIssuer;
 use self::store::Repos;
 use crate::listener::ConnectionOptions;
@@ -270,6 +273,14 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         auth_invalidation(&identity, &bus),
         blobs::invalidation_task(Arc::clone(&blob_registry), Arc::new(bus.clone())),
         database::pool_sampler(pool.clone(), metrics.clone()),
+        TaskScheduler {
+            pool: pool.clone(),
+            definitions: Arc::clone(&repos.task_definitions),
+            runs: Arc::clone(&repos.task_runs),
+            clock: Arc::clone(&repos.clock),
+            metrics: metrics.clone(),
+        }
+        .task(),
         runtime_sampler(metrics),
         Maintenance {
             pool: pool.clone(),

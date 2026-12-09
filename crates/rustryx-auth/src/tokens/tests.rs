@@ -178,7 +178,6 @@ async fn must_not_accept_malformed_or_unknown_tokens() {
         "ryx_short".to_owned(),
         format!("ryx_{}", "A".repeat(44)),
         format!("ryx_{}!", "A".repeat(42)),
-        well_formed_unknown.expose().to_owned(),
     ] {
         let bearer = Credentials::Bearer(Secret::new(text.clone()));
         let error = env.auth.authenticate(&bearer, &ctx()).await.unwrap_err();
@@ -196,6 +195,25 @@ async fn must_not_accept_malformed_or_unknown_tokens() {
             "{text}: {error:?}"
         );
     }
+    let bearer = Credentials::Bearer(well_formed_unknown.clone());
+    assert!(
+        env.auth
+            .authenticate(&bearer, &ctx())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let basic = Credentials::Basic {
+        username: "alice".into(),
+        password: Secret::new(well_formed_unknown.expose().to_owned()),
+    };
+    assert!(
+        env.auth
+            .authenticate(&basic, &ctx())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -270,12 +288,15 @@ async fn must_not_accept_a_token_of_a_disabled_or_deleted_owner() {
         .unwrap()
         .unwrap();
     UserRepo::delete(&env.store, env.owner.id).await.unwrap();
-    let error = env
-        .auth
-        .authenticate(&bearer(&issued), &ctx())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, AuthError::InvalidToken(_)));
+    // The owner and the token row go together. This authenticator does not know the secret
+    // anymore, so it leaves it for the robot lookup. The chain still refuses an unknown `ryx_`.
+    assert!(
+        env.auth
+            .authenticate(&bearer(&issued), &ctx())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]

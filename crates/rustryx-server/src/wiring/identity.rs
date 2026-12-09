@@ -30,6 +30,7 @@ use rustryx_auth::ldap::{
 use rustryx_auth::login_guard::{GuardPolicy, LoginGuard};
 use rustryx_auth::oidc::{OidcConfig, OidcProvider, UiClientConfig};
 use rustryx_auth::passwords::{BlockingGate, GateConfig, LaneLimits, PasswordConfig, Passwords};
+use rustryx_auth::robots::RobotAuthenticator;
 use rustryx_auth::tokens::TokenAuthenticator;
 use rustryx_config::{AppConfig, GroupStrategy, LdapConfig};
 use rustryx_core::Secret;
@@ -365,6 +366,10 @@ pub async fn build(
         api_token: Arc::new(TokenAuthenticator::new(
             Arc::clone(&repos.tokens),
             Arc::clone(&repos.users),
+            Arc::clone(&clock),
+        )),
+        robot_token: Arc::new(RobotAuthenticator::new(
+            Arc::clone(&repos.robots),
             Arc::clone(&clock),
         )),
         internal_jwt: Arc::new(InternalJwtAuthenticator::new(Arc::clone(&jwt))),
