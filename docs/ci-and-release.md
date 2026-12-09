@@ -394,9 +394,12 @@ Same stages and scripts. Differences worth knowing:
   `POST /projects/:id/ci/lint?include_merged_yaml=true`.
 * `fixtures` needs a shell-executor runner (tag in `FIXTURES_RUNNER_TAG`), because
   the stack is queried on `localhost`; docker-in-docker publishes its ports on
-  another host. `test` uses docker-in-docker with `TESTCONTAINERS_HOST_OVERRIDE`
-  and `RUSTRYX_IT=1`, so it still runs the Docker integration tests that GitHub's
-  `test` job skips.
+  another host. `test` sets `RUSTRYX_IT=1`, so it still runs the Docker
+  integration tests that GitHub's `test` job skips. It talks to the Docker API the
+  runner mounts at `/var/run/docker.sock` (on gitlab.xakru.me, gw-docker's podman
+  socket, with the host network) and reaches the containers on `localhost`. It
+  starts no docker-in-docker service: dind needs a privileged runner, and gw-docker
+  is not one. testcontainers 0.28 ignores `TESTCONTAINERS_HOST_OVERRIDE`.
 * `build-arm64` uses the tag in `RUNNER_ARM64`. An empty value skips the job.
 * Keyless signing uses the job's `SIGSTORE_ID_TOKEN`; the verification identity is
   `<server>/<project>//.gitlab-ci.yml@refs/...`.

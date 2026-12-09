@@ -187,22 +187,20 @@ ui:
 
 # ---------------------------------------------------------------- test
 # Integration tests start their dependencies with testcontainers, so the job needs
-# a Docker daemon: docker-in-docker. RUSTRYX_IT=1 makes them required.
+# a Docker API. RUSTRYX_IT=1 makes them required.
+# gitlab.xakru.me: gw-docker runs jobs on podman, mounts its socket as
+# /var/run/docker.sock and uses the host network, so testcontainers talks to that
+# socket and reaches the published ports on localhost (testcontainers 0.28 answers
+# `localhost` for a unix socket when /.dockerenv is absent, and podman creates none).
+# A runner that offers no socket would need a privileged docker-in-docker service
+# instead; gw-docker is not privileged, so dind cannot start there.
 test:
   stage: test
   image: $RUST_IMAGE
   interruptible: true
   cache: *rust-cache
-  services:
-    - name: $DOCKER_DIND_IMAGE
-      alias: docker
   variables:
-    DOCKER_HOST: tcp://docker:2376
-    DOCKER_TLS_CERTDIR: /certs
-    DOCKER_TLS_VERIFY: "1"
-    DOCKER_CERT_PATH: /certs/client
-    # testcontainers publishes ports on the dind host, which is `docker`, not localhost.
-    TESTCONTAINERS_HOST_OVERRIDE: docker
+    DOCKER_HOST: unix:///var/run/docker.sock
     RUSTRYX_IT: "1"
   script:
     - rustup toolchain install --profile minimal
