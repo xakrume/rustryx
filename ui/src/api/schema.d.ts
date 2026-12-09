@@ -1927,9 +1927,9 @@ export interface paths {
         put?: never;
         /**
          * Attach a repository
-         * @description Attach a repository. Needs `project.maintainer(P) or nx-admin`. Audited as `project.attach_repository` (`config_change`).
+         * @description Attach a repository. Needs `nx-admin`. Audited as `project.attach_repository` (`config_change`).
          *
-         *     409 `conflict` when the repository belongs to another project.
+         *     Attaching puts the repository under the members and the visibility of the project, so it needs administrator rights over the repository as well as the project; until a privilege for that exists, only `nx-admin` attaches. 409 `conflict` when the repository belongs to another project. The response is the `ProjectView` of the project, so the caller sees the new repository count and size without a second request.
          */
         post: operations["attachProjectRepository"];
         delete?: never;
@@ -1950,7 +1950,7 @@ export interface paths {
         post?: never;
         /**
          * Detach a repository
-         * @description Detach a repository. Needs `project.maintainer(P) or nx-admin`. Audited as `project.detach_repository` (`config_change`).
+         * @description Detach a repository. Needs `nx-admin`, like attaching. Audited as `project.detach_repository` (`config_change`).
          */
         delete: operations["detachProjectRepository"];
         options?: never;
@@ -8985,6 +8985,7 @@ export interface components {
          *       "visibility": "private",
          *       "created_at": "2026-10-20T07:02:11Z",
          *       "updated_at": "2026-10-24T09:15:30Z",
+         *       "kind": "project",
          *       "repository_count": 2,
          *       "member_count": 5,
          *       "size_bytes": 2147483648,
@@ -8999,6 +9000,11 @@ export interface components {
          *     }
          */
         ProjectView: components["schemas"]["Project"] & {
+            /**
+             * @description `proxy_cache` when the project has repositories and every one of them is a proxy, otherwise `project`. Derived from the attached repositories, not a separate project type.
+             * @enum {string}
+             */
+            kind: "project" | "proxy_cache";
             /** Format: int64 */
             repository_count: number;
             /** Format: int64 */
@@ -9022,6 +9028,7 @@ export interface components {
          *           "visibility": "private",
          *           "created_at": "2026-10-20T07:02:11Z",
          *           "updated_at": "2026-10-24T09:15:30Z",
+         *           "kind": "project",
          *           "repository_count": 2,
          *           "member_count": 5,
          *           "size_bytes": 2147483648,
@@ -9096,6 +9103,7 @@ export interface components {
          *         "visibility": "private",
          *         "created_at": "2026-10-20T07:02:11Z",
          *         "updated_at": "2026-10-24T09:15:30Z",
+         *         "kind": "project",
          *         "repository_count": 2,
          *         "member_count": 5,
          *         "size_bytes": 2147483648,
@@ -16955,13 +16963,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Repository attached. */
+            /** @description Repository attached. The body is the project with its new counts. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RepositoryView"];
+                    "application/json": components["schemas"]["ProjectView"];
                 };
             };
             400: components["responses"]["BadRequest"];

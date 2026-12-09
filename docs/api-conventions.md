@@ -150,8 +150,8 @@ Every operation of the YAML, generated from the file itself (the YAML is about 2
 | Projects | PATCH | `/api/v1/projects/{project_id}` | `patchProject` | `project.project-admin(P) or nx-admin` | M2 |
 | Projects | DELETE | `/api/v1/projects/{project_id}` | `deleteProject` | `project.project-admin(P) or nx-admin` | M2 |
 | Projects | GET | `/api/v1/projects/{project_id}/repositories` | `listProjectRepositories` | `project.guest(P)` | M2 |
-| Projects | POST | `/api/v1/projects/{project_id}/repositories` | `attachProjectRepository` | `project.maintainer(P) or nx-admin` | M2 |
-| Projects | DELETE | `/api/v1/projects/{project_id}/repositories/{name}` | `detachProjectRepository` | `project.maintainer(P) or nx-admin` | M2 |
+| Projects | POST | `/api/v1/projects/{project_id}/repositories` | `attachProjectRepository` | `nx-admin` | M2 |
+| Projects | DELETE | `/api/v1/projects/{project_id}/repositories/{name}` | `detachProjectRepository` | `nx-admin` | M2 |
 | Projects | GET | `/api/v1/projects/{project_id}/summary` | `getProjectSummary` | `project.limited-guest(P) or anonymous` | M2 |
 | Project members | GET | `/api/v1/projects/{project_id}/members` | `listProjectMembers` | `project.limited-guest(P)` | M2 |
 | Project members | POST | `/api/v1/projects/{project_id}/members` | `addProjectMember` | `project.project-admin(P) or nx-admin` | M2 |

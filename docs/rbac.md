@@ -320,6 +320,14 @@ For one request the roles of a principal in a project are:
 `browse` and `read` for everyone, still behind the anonymous gates and the token scopes. A
 group repository applies the rule per member, with each member's own project.
 
+A private project hides its repositories from callers with **no** grant; it does not cancel a
+global one. Rule 4 runs before rule 5, so a global privilege that matches a project
+repository (for example the built-in `nx-repository-view-all-read`) still reaches that
+repository, as a Nexus privilege reaches every repository it names. This is the current
+behaviour, from the rule order; no design decision records it yet. Until one does, an
+administrator who wants a project closed to a user does not give that user a global
+repository privilege.
+
 **`check_project(principal, project, permission)`**:
 
 | Principal | Answer |
@@ -331,8 +339,15 @@ group repository applies the rule per member, with each member's own project.
 A failed membership load is `Err(AuthError::Backend)` for content and for `check_project`,
 never an allow.
 
+**`project_role(principal, project)`** is the role the project views show as `my_role`: the
+highest of the principal's direct and group roles in that project, from the same caches as
+`check_project`, so the role shown and the decisions made never disagree. Anonymous callers,
+robots, scan tokens and restricted tokens hold none (`None`), and so does an `nx-admin` without
+a membership row: administrator rights are not a role. A failed load is an error, never `None`.
+
 Not answered yet, refused instead (the safe side): `ViewProject` on a public project for a
-non member (the signature carries a `ProjectId`, not the visibility, see gap 3), the robot
+non member (the signature carries a `ProjectId`, not the visibility, see gap 3; the project
+routes read the project and treat a public one as visible before they ask), the robot
 `scan` permission (needs the `project:` scope grammar of design 3.e rule 4), and
 `can_see_repository` through a project role (gap 1: it takes a name and a format, so a member
 refused an action answers 404 instead of 403, and the OCI catalogue does not list project

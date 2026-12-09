@@ -13,7 +13,7 @@ use crate::identity::{
 };
 use crate::ids::{ProjectId, UserId};
 use crate::model::{ProjectRef, RepoFormat, Repository};
-use crate::project::ProjectPermission;
+use crate::project::{ProjectPermission, ProjectRole};
 
 /// Verifies credentials and produces a principal.
 #[async_trait]
@@ -261,6 +261,18 @@ pub trait RbacChecker: Send + Sync {
         _action: Action,
     ) -> Result<bool, AuthError> {
         Ok(false)
+    }
+
+    /// The highest role the principal holds in the project, directly or through an identity
+    /// provider group, or `None`. An anonymous caller, a robot and a restricted token hold none;
+    /// `nx-admin` holds what its memberships give (its administrator rights are not a role).
+    /// Cancel safe. Default `Ok(None)`.
+    async fn project_role(
+        &self,
+        _principal: &Principal,
+        _project: ProjectId,
+    ) -> Result<Option<ProjectRole>, AuthError> {
+        Ok(None)
     }
 
     /// Which projects the principal may see: all, or this explicit set plus every public

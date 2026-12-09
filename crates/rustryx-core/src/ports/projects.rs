@@ -29,6 +29,12 @@ pub struct ProjectSummary {
     pub repository_count: u32,
     /// Members (users and groups).
     pub member_count: u32,
+    /// Attached repositories of type proxy. When every attached repository is a proxy, the
+    /// project is a proxy cache (parity section 11.11: not a separate type, derived).
+    pub proxy_repository_count: u32,
+    /// Bytes of the distinct blobs its repositories reference, counted whether or not the
+    /// project has a quota.
+    pub size_bytes: u64,
 }
 
 /// What still depends on a project, shown when a delete is refused.
@@ -57,6 +63,9 @@ pub trait ProjectRepo: Send + Sync {
     async fn get(&self, id: ProjectId) -> Result<Option<Project>, StoreError>;
     /// Finds by name.
     async fn get_by_name(&self, name: &ProjectName) -> Result<Option<Project>, StoreError>;
+    /// One project with the counts of a list view, `None` when it does not exist. The caller
+    /// decides whether the principal may see it.
+    async fn summary(&self, id: ProjectId) -> Result<Option<ProjectSummary>, StoreError>;
     /// Keyset by name. The filter comes from `RbacChecker::visible_projects`, so a caller
     /// cannot list what it may not see.
     async fn list_visible(
