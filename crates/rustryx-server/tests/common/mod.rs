@@ -58,10 +58,7 @@ impl Postgres {
         .expect("start postgres (is Docker running?)");
         let (host, port) = if network.is_some() {
             // The published port does not answer on that network; its address does.
-            let ip = container
-                .get_bridge_ip_address()
-                .await
-                .expect("container address on RUSTRYX_IT_NETWORK");
+            let ip = container_ip(container.id()).await;
             (ip.to_string(), 5432)
         } else {
             let port = container
@@ -104,4 +101,27 @@ impl Postgres {
     pub async fn stop(self) {
         let _ = self.container.rm().await;
     }
+}
+
+/// The container's address on its network. testcontainers' `get_bridge_ip_address` looks it
+/// up under the network's name, but podman's Docker API files the address of the network it
+/// calls `bridge` under `podman`, so the address of any network is taken.
+async fn container_ip(id: &str) -> std::net::IpAddr {
+    let docker = testcontainers::bollard::Docker::connect_with_defaults().expect("Docker API");
+    let inspect = docker
+        .inspect_container(
+            id,
+            None::<testcontainers::bollard::query_parameters::InspectContainerOptions>,
+        )
+        .await
+        .expect("inspect the container");
+    inspect
+        .network_settings
+        .and_then(|settings| settings.networks)
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, network)| network.ip_address)
+        .find(|ip| !ip.is_empty())
+        .and_then(|ip| ip.parse().ok())
+        .expect("the container has an address on RUSTRYX_IT_NETWORK")
 }

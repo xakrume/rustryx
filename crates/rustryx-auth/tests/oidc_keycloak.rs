@@ -351,10 +351,7 @@ async fn oidc_against_real_keycloak() {
     // On RUSTRYX_IT_NETWORK the published port does not answer: a relay on 127.0.0.1
     // reaches the container's address (see `rustryx_testkit::relay`).
     let port = if it_network().is_some() {
-        let ip = container
-            .get_bridge_ip_address()
-            .await
-            .expect("keycloak address on RUSTRYX_IT_NETWORK");
+        let ip = container_ip(container.id()).await;
         tcp_relay(SocketAddr::new(ip, 8443))
     } else {
         container.get_host_port_ipv4(8443.tcp()).await.unwrap()
@@ -463,4 +460,27 @@ async fn run_steps(keycloak: &Keycloak, realm: &Value, tls: &Tls) {
         "{:?}",
         principal.external_groups
     );
+}
+
+/// The container's address on its network. testcontainers' `get_bridge_ip_address` looks it
+/// up under the network's name, but podman's Docker API files the address of the network it
+/// calls `bridge` under `podman`, so the address of any network is taken.
+async fn container_ip(id: &str) -> std::net::IpAddr {
+    let docker = testcontainers::bollard::Docker::connect_with_defaults().expect("Docker API");
+    let inspect = docker
+        .inspect_container(
+            id,
+            None::<testcontainers::bollard::query_parameters::InspectContainerOptions>,
+        )
+        .await
+        .expect("inspect the container");
+    inspect
+        .network_settings
+        .and_then(|settings| settings.networks)
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, network)| network.ip_address)
+        .find(|ip| !ip.is_empty())
+        .and_then(|ip| ip.parse().ok())
+        .expect("the container has an address on RUSTRYX_IT_NETWORK")
 }

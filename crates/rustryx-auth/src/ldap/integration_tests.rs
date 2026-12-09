@@ -474,10 +474,7 @@ async fn local_port(
     port: u16,
 ) -> u16 {
     if it_network().is_some() {
-        let ip = container
-            .get_bridge_ip_address()
-            .await
-            .expect("container address on RUSTRYX_IT_NETWORK");
+        let ip = container_ip(container.id()).await;
         tcp_relay(std::net::SocketAddr::new(ip, port))
     } else {
         container.get_host_port_ipv4(port.tcp()).await.unwrap()
@@ -567,4 +564,27 @@ async fn scenario_outage_and_the_five_minute_rule(
     println!(
         "ok   directory outage: fail closed by default, bounded stale mode, never past 5 minutes"
     );
+}
+
+/// The container's address on its network. testcontainers' `get_bridge_ip_address` looks it
+/// up under the network's name, but podman's Docker API files the address of the network it
+/// calls `bridge` under `podman`, so the address of any network is taken.
+async fn container_ip(id: &str) -> std::net::IpAddr {
+    let docker = testcontainers::bollard::Docker::connect_with_defaults().expect("Docker API");
+    let inspect = docker
+        .inspect_container(
+            id,
+            None::<testcontainers::bollard::query_parameters::InspectContainerOptions>,
+        )
+        .await
+        .expect("inspect the container");
+    inspect
+        .network_settings
+        .and_then(|settings| settings.networks)
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, network)| network.ip_address)
+        .find(|ip| !ip.is_empty())
+        .and_then(|ip| ip.parse().ok())
+        .expect("the container has an address on RUSTRYX_IT_NETWORK")
 }
