@@ -65,6 +65,7 @@ mod revoked_tests;
 mod robot_tests;
 mod routing_tests;
 mod system_config_tests;
+mod task_tests;
 mod token_tests;
 mod trust_tests;
 mod user_tests;

@@ -266,26 +266,27 @@ impl TokenAuthenticator {
         }
     }
 
-    /// Finds the PERSONAL token record of `token`.
+    /// Finds the personal token record of `token`.
     ///
-    /// Robot tokens and scan tokens share the `ryx_` shape and live in other tables
-    /// (`robot_tokens`, `scan_access_tokens`), so a token cannot be classified by its text:
-    /// the kind is whichever table knows the hash. Their authenticators come with the streams
-    /// that own those tables and produce `AuthMethod::RobotToken` and `AuthMethod::ScanToken`
-    /// principals; until then a hash that no table knows is refused here as "unknown API
-    /// token", with the same answer for every unknown kind. Nothing falls back to a default
-    /// identity, and the chain refuses a robot or scan principal that carries no scopes.
-    async fn lookup(&self, token: &str, via_basic: bool) -> Result<ApiToken, AuthError> {
+    /// Robot tokens share the `ryx_` shape and live in `robot_tokens`, so a token cannot be
+    /// classified by its text: the kind is whichever table knows the hash. A missing personal
+    /// row is `Ok(None)` and the next authenticator looks for a robot. A malformed secret is
+    /// still refused here. Nothing falls back to a default identity.
+    async fn lookup(&self, token: &str, via_basic: bool) -> Result<Option<ApiToken>, AuthError> {
         if !is_well_formed_token(token) {
             return Err(Self::reject(via_basic, "malformed API token"));
         }
         let hash = hash_token(token);
-        let record = self
+        let Some(record) = self
             .tokens
             .find_by_hash(&hash)
             .await
             .map_err(|error| store_failure("token lookup", error))?
-            .ok_or_else(|| Self::reject(via_basic, "unknown API token"))?;
+        else {
+            // A miss is not a refusal. Robot tokens share the `ryx_` shape and are
+            // claimed by the next authenticator.
+            return Ok(None);
+        };
         // The repository looked the row up by this hash, so the values are equal by
         // construction. The constant-time comparison is defense in depth against a
         // store that returns a near match (a collation or truncation bug), and it keeps
@@ -294,7 +295,7 @@ impl TokenAuthenticator {
         if !equal {
             return Err(Self::reject(via_basic, "unknown API token"));
         }
-        Ok(record)
+        Ok(Some(record))
     }
 }
 
@@ -308,7 +309,9 @@ impl Authenticator for TokenAuthenticator {
         let Some((token, via_basic)) = Self::candidate(credentials) else {
             return Ok(None);
         };
-        let record = self.lookup(token, via_basic).await?;
+        let Some(record) = self.lookup(token, via_basic).await? else {
+            return Ok(None);
+        };
         let now = self.clock.now();
         if record.revoked_at.is_some() {
             return Err(AuthError::TokenRevoked);

@@ -11,8 +11,9 @@ use crate::invalidation::PgInvalidationBus;
 use crate::lease::PgJobLeases;
 use crate::repos::{
     PgAssetRepo, PgBlobRepo, PgBlobStoreRepo, PgComponentRepo, PgIdpMappingRepo,
-    PgLoginAttemptRepo, PgPrivilegeRepo, PgRepositoryRepo, PgRoleRepo, PgRoutingRuleRepo,
-    PgSelectorRepo, PgTokenRepo, PgUserRepo,
+    PgLoginAttemptRepo, PgPrivilegeRepo, PgRepositoryRepo, PgRobotTokenRepo, PgRoleRepo,
+    PgRoutingRuleRepo, PgSelectorRepo, PgTaskDefinitionRepo, PgTaskRunRepo, PgTokenRepo,
+    PgUserRepo,
 };
 use crate::revoked::PgRevokedTokens;
 use crate::sealer::SecretSealer;
@@ -45,6 +46,8 @@ pub struct PgStore {
     pub selectors: PgSelectorRepo,
     /// [`rustryx_core::ports::TokenRepo`].
     pub tokens: PgTokenRepo,
+    /// [`rustryx_core::ports::RobotTokenRepo`].
+    pub robots: PgRobotTokenRepo,
     /// [`rustryx_core::ports::IdpMappingRepo`].
     pub idp_mappings: PgIdpMappingRepo,
     /// [`rustryx_core::ports::LoginAttemptRepo`].
@@ -61,6 +64,10 @@ pub struct PgStore {
     pub revoked_tokens: PgRevokedTokens,
     /// [`rustryx_core::ports::RoutingRuleRepo`].
     pub routing_rules: PgRoutingRuleRepo,
+    /// [`rustryx_core::ports::TaskDefinitionRepo`].
+    pub task_definitions: PgTaskDefinitionRepo,
+    /// [`rustryx_core::ports::TaskRunRepo`].
+    pub task_runs: PgTaskRunRepo,
 }
 
 impl PgStore {
@@ -79,6 +86,7 @@ impl PgStore {
             privileges: PgPrivilegeRepo::new(pool.clone()),
             selectors: PgSelectorRepo::new(pool.clone()),
             tokens: PgTokenRepo::new(pool.clone()),
+            robots: PgRobotTokenRepo::new(pool.clone()),
             idp_mappings: PgIdpMappingRepo::new(pool.clone()),
             login_attempts: PgLoginAttemptRepo::new(pool.clone()),
             audit: PgAuditSink::new(pool.clone()),
@@ -87,6 +95,8 @@ impl PgStore {
             system_config: PgSystemConfig::new(pool.clone(), sealer),
             revoked_tokens: PgRevokedTokens::new(pool.clone()),
             routing_rules: PgRoutingRuleRepo::new(pool.clone()),
+            task_definitions: PgTaskDefinitionRepo::new(pool.clone()),
+            task_runs: PgTaskRunRepo::new(pool.clone()),
             pool,
         }
     }

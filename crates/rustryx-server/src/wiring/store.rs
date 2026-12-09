@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use rustryx_core::ports::{
     AssetRepo, AuditReadRepo, AuditSink, BlobRepo, BlobStoreRepo, Clock, ComponentRepo,
-    IdpMappingRepo, LoginAttemptRepo, PrivilegeRepo, RepositoryRepo, RevokedTokenRepo, RoleRepo,
-    RoutingRuleRepo, SelectorRepo, SystemClock, TokenRepo, UserRepo,
+    IdpMappingRepo, LoginAttemptRepo, PrivilegeRepo, RepositoryRepo, RevokedTokenRepo,
+    RobotTokenRepo, RoleRepo, RoutingRuleRepo, SelectorRepo, SystemClock, TaskDefinitionRepo,
+    TaskRunRepo, TokenRepo, UserRepo,
 };
 use rustryx_db::PgStore;
 
@@ -26,6 +27,8 @@ pub struct Repos {
     pub selectors: Arc<dyn SelectorRepo>,
     /// API tokens.
     pub tokens: Arc<dyn TokenRepo>,
+    /// Robot tokens.
+    pub robots: Arc<dyn RobotTokenRepo>,
     /// Group to role mappings of the identity providers.
     pub idp_mappings: Arc<dyn IdpMappingRepo>,
     /// Failed login counters.
@@ -48,6 +51,10 @@ pub struct Repos {
     pub assets: Arc<dyn AssetRepo>,
     /// Routing rules of proxy and group repositories.
     pub routing_rules: Arc<dyn RoutingRuleRepo>,
+    /// Task definitions and their schedules.
+    pub task_definitions: Arc<dyn TaskDefinitionRepo>,
+    /// Task runs.
+    pub task_runs: Arc<dyn TaskRunRepo>,
     /// The wall clock every component shares.
     pub clock: Arc<dyn Clock>,
 }
@@ -62,6 +69,7 @@ impl Repos {
             privileges: Arc::new(store.privileges.clone()),
             selectors: Arc::new(store.selectors.clone()),
             tokens: Arc::new(store.tokens.clone()),
+            robots: Arc::new(store.robots.clone()),
             idp_mappings: Arc::new(store.idp_mappings.clone()),
             login_attempts: Arc::new(store.login_attempts.clone()),
             revoked_tokens: Arc::new(store.revoked_tokens.clone()),
@@ -73,6 +81,8 @@ impl Repos {
             components: Arc::new(store.components.clone()),
             assets: Arc::new(store.assets.clone()),
             routing_rules: Arc::new(store.routing_rules.clone()),
+            task_definitions: Arc::new(store.task_definitions.clone()),
+            task_runs: Arc::new(store.task_runs.clone()),
             clock: Arc::new(SystemClock),
         }
     }
@@ -89,6 +99,7 @@ impl Repos {
             privileges: Arc::new(store.clone()),
             selectors: Arc::new(store.clone()),
             tokens: Arc::new(store.clone()),
+            robots: Arc::new(store.clone()),
             idp_mappings: Arc::new(store.clone()),
             login_attempts: Arc::new(store.clone()),
             revoked_tokens: Arc::new(store.clone()),
@@ -100,6 +111,8 @@ impl Repos {
             components: Arc::new(store.clone()),
             assets: Arc::new(store.clone()),
             routing_rules: Arc::new(store.clone()),
+            task_definitions: Arc::new(store.clone()),
+            task_runs: Arc::new(store.clone()),
             clock: Arc::new(SystemClock),
         }
     }

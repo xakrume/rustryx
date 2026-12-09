@@ -130,6 +130,8 @@ pub struct AuthServiceDeps {
     pub local_basic: Arc<dyn Authenticator>,
     /// API tokens (`TokenAuthenticator`).
     pub api_token: Arc<dyn Authenticator>,
+    /// Robot tokens (`RobotAuthenticator`), after a personal-token miss.
+    pub robot_token: Arc<dyn Authenticator>,
     /// Internal JWT (`InternalJwtAuthenticator`).
     pub internal_jwt: Arc<dyn Authenticator>,
     /// Keycloak, when configured.
@@ -152,6 +154,7 @@ pub struct AuthService {
     clock: Arc<dyn Clock>,
     local_basic: Arc<dyn Authenticator>,
     api_token: Arc<dyn Authenticator>,
+    robot_token: Arc<dyn Authenticator>,
     internal_jwt: Arc<dyn Authenticator>,
     oidc: Option<ExternalIdp>,
     ldap: Option<ExternalIdp>,
@@ -189,6 +192,7 @@ impl AuthService {
             clock: deps.clock,
             local_basic: deps.local_basic,
             api_token: deps.api_token,
+            robot_token: deps.robot_token,
             internal_jwt: deps.internal_jwt,
             oidc: deps.oidc,
             ldap: deps.ldap,
@@ -269,6 +273,7 @@ impl AuthService {
         [
             Some((AuthMethod::BasicLocal, &self.local_basic)),
             Some((AuthMethod::ApiToken, &self.api_token)),
+            Some((AuthMethod::RobotToken, &self.robot_token)),
             Some((AuthMethod::InternalJwt, &self.internal_jwt)),
             self.oidc
                 .as_ref()
