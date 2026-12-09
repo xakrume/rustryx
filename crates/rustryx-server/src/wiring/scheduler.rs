@@ -167,7 +167,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(stored.last_run_id.is_some(), true);
+        assert!(stored.last_run_id.is_some());
         assert_eq!(
             stored.next_run_at,
             Some(now + time::Duration::seconds(3600))

@@ -154,7 +154,8 @@ fn status_label(status: TaskRunStatus) -> &'static str {
         TaskRunStatus::Failed => "failed",
         TaskRunStatus::Cancelled => "cancelled",
         TaskRunStatus::Skipped => "skipped",
-        TaskRunStatus::Abandoned => "abandoned",
+        // `Abandoned` and any variant added to the non exhaustive enum later: a run the store
+        // cannot name is one nobody will finish.
         _ => "abandoned",
     }
 }
@@ -180,9 +181,9 @@ fn parse_status(label: &str) -> Result<TaskRunStatus, StoreError> {
 fn trigger_label(trigger: TaskTrigger) -> &'static str {
     match trigger {
         TaskTrigger::Schedule => "schedule",
-        TaskTrigger::Manual => "manual",
         TaskTrigger::Event => "event",
         TaskTrigger::Startup => "startup",
+        // `Manual` and any variant added to the non exhaustive enum later.
         _ => "manual",
     }
 }
@@ -636,7 +637,7 @@ impl TaskRunRepo for PgTaskRunRepo {
         task: Option<TaskDefinitionId>,
         page: &PageRequest,
     ) -> Result<Page<TaskRun>, StoreError> {
-        let limit = i64::from(page.limit.max(1).min(200));
+        let limit = i64::from(page.limit.clamp(1, 200));
         let after = page
             .after
             .as_deref()
@@ -656,7 +657,8 @@ impl TaskRunRepo for PgTaskRunRepo {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| map_err("list task runs", e))?;
-        let next = (rows.len() as i64 == limit)
+        let next = usize::try_from(limit)
+            .is_ok_and(|limit| rows.len() == limit)
             .then(|| rows.last().map(|row| row.id.to_string()))
             .flatten();
         let items = rows
@@ -736,7 +738,7 @@ impl TaskRunRepo for PgTaskRunRepo {
         )
         .bind(id.as_uuid())
         .bind(after_seq)
-        .bind(i64::from(limit.max(1).min(500)))
+        .bind(i64::from(limit.clamp(1, 500)))
         .fetch_all(&self.pool)
         .await
         .map_err(|e| map_err("read task log", e))?;
