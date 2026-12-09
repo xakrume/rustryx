@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use common::{byte_at, pattern, rss_kib};
+use common::{byte_at, it_network, pattern, rss_kib, tcp_relay};
 use futures::{StreamExt, TryStreamExt};
 use object_store::aws::AmazonS3Builder;
 use object_store::path::Path as ObjectPath;
@@ -121,15 +121,19 @@ wait "$pid"
 async fn start_one(image: &str) -> Result<ContainerAsync<GenericImage>, String> {
     let (name, tag) = image.rsplit_once(':').unwrap_or((image, "latest"));
     let script = seaweed_script();
-    GenericImage::new(name, tag)
+    let request = GenericImage::new(name, tag)
         .with_entrypoint("/bin/sh")
         .with_exposed_port(8333.tcp())
         .with_wait_for(WaitFor::message_on_stderr("rustryx seaweedfs bucket ready"))
         .with_user("0")
-        .with_cmd(["-c", script.as_str()])
-        .start()
-        .await
-        .map_err(|err| format!("{image}: {err}"))
+        .with_cmd(["-c", script.as_str()]);
+    match it_network() {
+        Some(network) => request.with_network(network),
+        None => request,
+    }
+    .start()
+    .await
+    .map_err(|err| format!("{image}: {err}"))
 }
 
 async fn start_seaweed() -> Result<ContainerAsync<GenericImage>, String> {
@@ -742,9 +746,20 @@ async fn s3_seaweed_suite() {
         }
         Err(err) => panic!("RUSTRYX_IT=1 but SeaweedFS could not be started: {err}"),
     };
-    let host = container.get_host().await.unwrap();
-    let mapped = container.get_host_port_ipv4(8333.tcp()).await.unwrap();
-    let endpoint = format!("http://{host}:{mapped}");
+    let endpoint = if it_network().is_some() {
+        // The published port does not answer there; a relay on 127.0.0.1 reaches the
+        // container's address and stays inside NO_PROXY.
+        let ip = container
+            .get_bridge_ip_address()
+            .await
+            .expect("SeaweedFS address on RUSTRYX_IT_NETWORK");
+        let port = tcp_relay(std::net::SocketAddr::new(ip, 8333));
+        format!("http://127.0.0.1:{port}")
+    } else {
+        let host = container.get_host().await.unwrap();
+        let mapped = container.get_host_port_ipv4(8333.tcp()).await.unwrap();
+        format!("http://{host}:{mapped}")
+    };
 
     let config = s3_config(
         &endpoint,

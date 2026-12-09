@@ -190,10 +190,12 @@ ui:
 # a Docker API. RUSTRYX_IT=1 makes them required.
 # gitlab.xakru.me: gw-docker runs jobs on podman, mounts its socket as
 # /var/run/docker.sock and uses the host network, so testcontainers talks to that
-# socket and reaches the published ports on localhost (testcontainers 0.28 answers
-# `localhost` for a unix socket when /.dockerenv is absent, and podman creates none).
-# A runner that offers no socket would need a privileged docker-in-docker service
-# instead; gw-docker is not privileged, so dind cannot start there.
+# socket. Published ports do not answer there (podman inside an unprivileged incus
+# container has no netfilter), but the host network reaches podman's own `podman`
+# network: RUSTRYX_IT_NETWORK starts the test containers on it and the tests reach
+# each container at its address (TLS and HTTP through a relay on 127.0.0.1, see
+# rustryx_testkit::relay). A runner that offers no socket would need a privileged
+# docker-in-docker service instead; gw-docker is not privileged.
 test:
   stage: test
   image: $RUST_IMAGE
@@ -201,6 +203,7 @@ test:
   cache: *rust-cache
   variables:
     DOCKER_HOST: unix:///var/run/docker.sock
+    RUSTRYX_IT_NETWORK: podman
     RUSTRYX_IT: "1"
   script:
     - rustup toolchain install --profile minimal

@@ -397,9 +397,14 @@ Same stages and scripts. Differences worth knowing:
   another host. `test` sets `RUSTRYX_IT=1`, so it still runs the Docker
   integration tests that GitHub's `test` job skips. It talks to the Docker API the
   runner mounts at `/var/run/docker.sock` (on gitlab.xakru.me, gw-docker's podman
-  socket, with the host network) and reaches the containers on `localhost`. It
-  starts no docker-in-docker service: dind needs a privileged runner, and gw-docker
-  is not one. testcontainers 0.28 ignores `TESTCONTAINERS_HOST_OVERRIDE`.
+  socket, with the host network). Published ports do not answer on gw-docker, so
+  `RUSTRYX_IT_NETWORK=podman` starts every test container on podman's network and
+  the fixtures reach it at its own address: PostgreSQL directly, LDAP, Keycloak and
+  SeaweedFS through a relay on `127.0.0.1` (`rustryx_testkit::relay`), so TLS names
+  and `NO_PROXY` stay as they are. Unset, the fixtures use the published port, as
+  on a developer machine. The job starts no docker-in-docker service: dind needs a
+  privileged runner, and gw-docker is not one. testcontainers 0.28 ignores
+  `TESTCONTAINERS_HOST_OVERRIDE`.
 * `build-arm64` uses the tag in `RUNNER_ARM64`. An empty value skips the job.
 * Keyless signing uses the job's `SIGSTORE_ID_TOKEN`; the verification identity is
   `<server>/<project>//.gitlab-ci.yml@refs/...`.

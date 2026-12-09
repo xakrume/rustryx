@@ -10,6 +10,7 @@
 
 use std::time::{Duration, Instant};
 
+use rustryx_testkit::relay::it_network;
 use sqlx::{Connection, PgConnection};
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
@@ -24,6 +25,7 @@ pub const CONTAINER_TTL_SECS: u64 = 600;
 
 pub struct Postgres {
     container: ContainerAsync<GenericImage>,
+    host: String,
     port: u16,
 }
 
@@ -36,7 +38,7 @@ impl Postgres {
             "(sleep {CONTAINER_TTL_SECS}; kill 1) & exec docker-entrypoint.sh postgres \
              -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
         );
-        let container = GenericImage::new("postgres", "16-alpine")
+        let request = GenericImage::new("postgres", "16-alpine")
             .with_entrypoint("sh")
             .with_exposed_port(5432.tcp())
             .with_wait_for(WaitFor::message_on_stderr(
@@ -45,23 +47,42 @@ impl Postgres {
             .with_env_var("POSTGRES_PASSWORD", PG_PASSWORD)
             .with_label("rustryx.test", "rustryx-server")
             .with_cmd(["-c".to_owned(), script])
-            .with_host_config_modifier(|host| host.auto_remove = Some(true))
-            .start()
-            .await
-            .expect("start postgres (is Docker running?)");
-        let port = container
-            .get_host_port_ipv4(5432.tcp())
-            .await
-            .expect("mapped port");
-        let postgres = Self { container, port };
+            .with_host_config_modifier(|host| host.auto_remove = Some(true));
+        let network = it_network();
+        let container = match &network {
+            Some(network) => request.with_network(network.clone()),
+            None => request,
+        }
+        .start()
+        .await
+        .expect("start postgres (is Docker running?)");
+        let (host, port) = if network.is_some() {
+            // The published port does not answer on that network; its address does.
+            let ip = container
+                .get_bridge_ip_address()
+                .await
+                .expect("container address on RUSTRYX_IT_NETWORK");
+            (ip.to_string(), 5432)
+        } else {
+            let port = container
+                .get_host_port_ipv4(5432.tcp())
+                .await
+                .expect("mapped port");
+            ("127.0.0.1".to_owned(), port)
+        };
+        let postgres = Self {
+            container,
+            host,
+            port,
+        };
         postgres.wait_until_ready().await;
         postgres
     }
 
     pub fn url(&self) -> String {
         format!(
-            "postgres://postgres:{PG_PASSWORD}@127.0.0.1:{}/postgres",
-            self.port
+            "postgres://postgres:{PG_PASSWORD}@{}:{}/postgres",
+            self.host, self.port
         )
     }
 

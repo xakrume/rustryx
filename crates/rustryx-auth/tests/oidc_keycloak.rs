@@ -16,6 +16,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ use rustryx_auth::oidc::{OidcConfig, OidcProvider, UiClientConfig};
 use rustryx_core::identity::{AuthContext, AuthMethod, Credentials, ROLE_NX_ADMIN, UserSource};
 use rustryx_core::ports::Authenticator;
 use rustryx_core::{AuthError, Secret};
+use rustryx_testkit::relay::{it_network, tcp_relay};
 use serde_json::Value;
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
@@ -338,11 +340,25 @@ async fn oidc_against_real_keycloak() {
             realm_bytes.clone(),
         )
         .with_cmd(["start-dev", "--import-realm"])
-        .with_startup_timeout(Duration::from_secs(300))
-        .start()
-        .await
-        .expect("keycloak container (RUSTRYX_IT=1 requires Docker and the image)");
-    let port = container.get_host_port_ipv4(8443.tcp()).await.unwrap();
+        .with_startup_timeout(Duration::from_secs(300));
+    let container = match it_network() {
+        Some(network) => container.with_network(network),
+        None => container,
+    }
+    .start()
+    .await
+    .expect("keycloak container (RUSTRYX_IT=1 requires Docker and the image)");
+    // On RUSTRYX_IT_NETWORK the published port does not answer: a relay on 127.0.0.1
+    // reaches the container's address (see `rustryx_testkit::relay`).
+    let port = if it_network().is_some() {
+        let ip = container
+            .get_bridge_ip_address()
+            .await
+            .expect("keycloak address on RUSTRYX_IT_NETWORK");
+        tcp_relay(SocketAddr::new(ip, 8443))
+    } else {
+        container.get_host_port_ipv4(8443.tcp()).await.unwrap()
+    };
 
     let http = Client::builder()
         .tls_certs_merge([reqwest::Certificate::from_pem(tls.ca.as_bytes()).unwrap()])

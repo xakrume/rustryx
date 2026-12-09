@@ -12,6 +12,7 @@
 //! - [`FixedClock`], [`MemLockBackend`], [`MemAuditSink`] and [`MemInvalidationBus`]
 //!   cover the cross-cutting ports.
 //! - [`fixtures`] builds repositories, projects, users, principals and blob rows.
+//! - [`relay`] reaches a test container through `127.0.0.1` when its port is not published.
 //!
 //! The crate is a test utility, but it follows the port documentation to the letter, so
 //! a test that passes here is evidence about the contract and not about the double.
@@ -29,6 +30,7 @@ mod bus;
 mod clock;
 pub mod fixtures;
 mod lock;
+pub mod relay;
 mod store;
 mod support;
 

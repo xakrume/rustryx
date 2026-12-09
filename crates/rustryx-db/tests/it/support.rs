@@ -72,6 +72,15 @@ fn container_ttl_secs() -> u64 {
         .unwrap_or(1200)
 }
 
+/// The container network named by `RUSTRYX_IT_NETWORK` (CI on podman, where published ports
+/// do not answer): the server starts there and is reached at its own address. Unset: the
+/// published port. Same rule as `rustryx_testkit::relay`, which this crate does not use.
+fn it_network() -> Option<String> {
+    std::env::var("RUSTRYX_IT_NETWORK")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+}
+
 async fn start_server() -> Server {
     // `(sleep N; kill 1) &` then `exec`: after the exec chain of the image entrypoint,
     // PID 1 is postgres itself, and SIGTERM makes it shut down cleanly.
@@ -80,7 +89,7 @@ async fn start_server() -> Server {
          -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=400",
         container_ttl_secs()
     );
-    let container = GenericImage::new("postgres", "16-alpine")
+    let request = GenericImage::new("postgres", "16-alpine")
         .with_entrypoint("sh")
         .with_exposed_port(5432.tcp())
         .with_wait_for(WaitFor::message_on_stderr(
@@ -89,24 +98,39 @@ async fn start_server() -> Server {
         .with_env_var("POSTGRES_PASSWORD", PASSWORD)
         .with_label("rustryx.test", "rustryx-db")
         .with_cmd(["-c".to_owned(), script])
-        .with_host_config_modifier(|host| host.auto_remove = Some(true))
-        .start()
-        .await
-        .expect("start postgres container (is Docker running?)");
-    let host = container
-        .get_host()
-        .await
-        .expect("container host")
-        .to_string();
-    let host = if host == "localhost" {
-        "127.0.0.1".to_owned()
+        .with_host_config_modifier(|host| host.auto_remove = Some(true));
+    let network = it_network();
+    let container = match &network {
+        Some(network) => request.with_network(network.clone()),
+        None => request,
+    }
+    .start()
+    .await
+    .expect("start postgres container (is Docker running?)");
+    let (host, port) = if network.is_some() {
+        // The published port does not answer on that network; its address does.
+        let ip = container
+            .get_bridge_ip_address()
+            .await
+            .expect("container address on RUSTRYX_IT_NETWORK");
+        (ip.to_string(), 5432)
     } else {
-        host
+        let host = container
+            .get_host()
+            .await
+            .expect("container host")
+            .to_string();
+        let host = if host == "localhost" {
+            "127.0.0.1".to_owned()
+        } else {
+            host
+        };
+        let port = container
+            .get_host_port_ipv4(5432.tcp())
+            .await
+            .expect("mapped port");
+        (host, port)
     };
-    let port = container
-        .get_host_port_ipv4(5432.tcp())
-        .await
-        .expect("mapped port");
     let server = Server {
         _container: container,
         host,

@@ -23,6 +23,7 @@ use rustryx_core::AuthError;
 use rustryx_core::Secret;
 use rustryx_core::identity::{AuthContext, Principal};
 use rustryx_core::ports::{Authenticator, Clock, GroupResolver};
+use rustryx_testkit::relay::{it_network, tcp_relay};
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::{AsyncBuilder, AsyncRunner};
 use testcontainers::{GenericBuildableImage, ImageExt};
@@ -183,17 +184,21 @@ async fn openldap_with_the_shared_fixture() {
         .with_copy_to("/certs/ca.crt", ca_pem.clone().into_bytes())
         .with_copy_to("/certs/server.crt", identity.cert_pem.clone().into_bytes())
         .with_copy_to("/certs/server.key", identity.key_pem.clone().into_bytes())
-        .with_copy_to("/seed/seed.ldif", seed.as_path())
-        .start()
-        .await
-        .expect("starting the OpenLDAP fixture");
+        .with_copy_to("/seed/seed.ldif", seed.as_path());
+    let container = match it_network() {
+        Some(network) => container.with_network(network),
+        None => container,
+    }
+    .start()
+    .await
+    .expect("starting the OpenLDAP fixture");
 
     let work = tempfile::tempdir().unwrap();
     let ca_file = work.path().join("ca.pem");
     std::fs::write(&ca_file, &ca_pem).unwrap();
     let fixture = Fixture {
-        ldaps_port: container.get_host_port_ipv4(636.tcp()).await.unwrap(),
-        starttls_port: container.get_host_port_ipv4(389.tcp()).await.unwrap(),
+        ldaps_port: local_port(&container, 636).await,
+        starttls_port: local_port(&container, 389).await,
         ca_file,
         ca_pem,
         _dir: work,
@@ -460,6 +465,23 @@ async fn scenario_membership_change(fixture: &Fixture, clock: &Arc<FakeClock>) {
         after.groups
     );
     println!("ok   removing a user from a group takes effect after the cache TTL");
+}
+
+/// The `127.0.0.1` port that reaches `port` of the container: the published one, or a relay
+/// to the container's address on `RUSTRYX_IT_NETWORK` (see `rustryx_testkit::relay`).
+async fn local_port(
+    container: &testcontainers::ContainerAsync<testcontainers::GenericImage>,
+    port: u16,
+) -> u16 {
+    if it_network().is_some() {
+        let ip = container
+            .get_bridge_ip_address()
+            .await
+            .expect("container address on RUSTRYX_IT_NETWORK");
+        tcp_relay(std::net::SocketAddr::new(ip, port))
+    } else {
+        container.get_host_port_ipv4(port.tcp()).await.unwrap()
+    }
 }
 
 async fn scenario_outage_and_the_five_minute_rule(
