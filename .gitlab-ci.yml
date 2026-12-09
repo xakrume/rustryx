@@ -191,8 +191,10 @@ ui:
 # gitlab.xakru.me: gw-docker runs jobs on podman, mounts its socket as
 # /var/run/docker.sock and uses the host network, so testcontainers talks to that
 # socket. Published ports do not answer there (podman inside an unprivileged incus
-# container has no netfilter), but the host network reaches podman's own `podman`
-# network: RUSTRYX_IT_NETWORK starts the test containers on it and the tests reach
+# container has no netfilter), but the host network reaches podman's default
+# network, which its Docker API calls `bridge` (asking for `podman` makes
+# testcontainers try to create it and fail with 409): RUSTRYX_IT_NETWORK starts
+# the test containers on it and the tests reach
 # each container at its address (TLS and HTTP through a relay on 127.0.0.1, see
 # rustryx_testkit::relay). A runner that offers no socket would need a privileged
 # docker-in-docker service instead; gw-docker is not privileged.
@@ -203,7 +205,7 @@ test:
   cache: *rust-cache
   variables:
     DOCKER_HOST: unix:///var/run/docker.sock
-    RUSTRYX_IT_NETWORK: podman
+    RUSTRYX_IT_NETWORK: bridge
     RUSTRYX_IT: "1"
   script:
     - rustup toolchain install --profile minimal

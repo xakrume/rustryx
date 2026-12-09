@@ -398,7 +398,9 @@ Same stages and scripts. Differences worth knowing:
   integration tests that GitHub's `test` job skips. It talks to the Docker API the
   runner mounts at `/var/run/docker.sock` (on gitlab.xakru.me, gw-docker's podman
   socket, with the host network). Published ports do not answer on gw-docker, so
-  `RUSTRYX_IT_NETWORK=podman` starts every test container on podman's network and
+  `RUSTRYX_IT_NETWORK=bridge` starts every test container on podman's default
+  network (its Docker API names it `bridge`; `podman` is not found there, and
+  testcontainers then fails trying to create it) and
   the fixtures reach it at its own address: PostgreSQL directly, LDAP, Keycloak and
   SeaweedFS through a relay on `127.0.0.1` (`rustryx_testkit::relay`), so TLS names
   and `NO_PROXY` stay as they are. Unset, the fixtures use the published port, as
