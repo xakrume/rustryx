@@ -48,9 +48,6 @@ variables:
   RUSTRYX_SIGNING: keyless
   # Release or default-branch pipelines publish; merge requests only build.
   PUBLISH: "false"
-  # Runner tag of the shell executor that runs the fixtures job.
-  # gitlab.xakru.me: the shell runner is tagged `shell` (gw-shell).
-  FIXTURES_RUNNER_TAG: shell
   # Set to an arm64 runner tag to build arm64 images. Empty skips build-arm64.
   RUNNER_ARM64: ""
 
@@ -263,8 +260,20 @@ coverage-gate:
 # fit (its ports are on the `docker` host). The tag is a CI/CD variable.
 fixtures:
   stage: test
+  image: $DOCKER_CLI_IMAGE
   interruptible: true
-  tags: [$FIXTURES_RUNNER_TAG]
+  # gitlab.xakru.me: the engine is the runner's podman socket, mounted as
+  # /var/run/docker.sock; bind mounts and published ports do not work there,
+  # hence the override (deploy/compose/ci-podman.yaml). Host networking puts
+  # OpenLDAP on 127.0.0.1, which the server certificate lists.
+  variables:
+    DOCKER_HOST: unix:///var/run/docker.sock
+    COMPOSE_BAKE: "false"
+    DOCKER_BUILDKIT: "0"
+    FIXTURES_COMPOSE_OVERRIDE: $CI_PROJECT_DIR/deploy/compose/ci-podman.yaml
+    FIXTURES_LDAP_URL: ldaps://127.0.0.1
+  before_script:
+    - apk add --no-cache bash python3
   script:
     - ci/verify-fixtures.sh
 

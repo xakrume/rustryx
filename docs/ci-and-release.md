@@ -358,7 +358,7 @@ no second, shorter pipeline.
 | `ui` | lint | typecheck, lint, unit tests, production UI build |
 | `test` | test | workspace tests, including Docker integration tests (`RUSTRYX_IT=1`) |
 | `coverage-gate` | test | coverage report (observation until the marker is removed) |
-| `fixtures` | test | compose fixtures on a shell runner (`FIXTURES_RUNNER_TAG`) |
+| `fixtures` | test | compose fixtures through the runner's container socket |
 | `cargo-audit` | code-security | Rust advisories |
 | `cargo-deny` | code-security | licences and bans |
 | `secret-detection` | code-security | gitleaks |
@@ -372,8 +372,8 @@ no second, shorter pipeline.
 | `verify` | verify | signature and provenance |
 
 Jobs marked `allow_failure: true # OBSERVATION MODE` report without failing the
-pipeline. Removing that line makes the check blocking. On `gitlab.xakru.me` the Docker jobs use the runner tag `docker` (`gw-docker`),
-and `fixtures` uses the shell runner tag `shell` (`gw-shell`). `build-arm64`
+pipeline. Removing that line makes the check blocking. On `gitlab.xakru.me` the Docker jobs, `fixtures` included, use the runner tag
+`docker` (`gw-docker`). `build-arm64`
 runs only when `RUNNER_ARM64` names an arm64 runner; it is empty on this
 instance, so that job is skipped. `architecture` runs one cargo thread
 (`CARGO_BUILD_JOBS`, `RAYON_NUM_THREADS`, `RA_MAX_THREADS`) so rustc does not
@@ -392,9 +392,13 @@ Same stages and scripts. Differences worth knowing:
 * Every stage a job uses is declared in `stages`; `ci/check-gitlab-ci.py` checks
   it in `lint`, and the merged YAML can be checked on the server with
   `POST /projects/:id/ci/lint?include_merged_yaml=true`.
-* `fixtures` needs a shell-executor runner (tag in `FIXTURES_RUNNER_TAG`), because
-  the stack is queried on `localhost`; docker-in-docker publishes its ports on
-  another host. `test` sets `RUSTRYX_IT=1`, so it still runs the Docker
+* `fixtures` starts the compose stack through gw-docker's podman socket. The
+  engine cannot see the job's checkout and does not answer on published ports,
+  so `FIXTURES_COMPOSE_OVERRIDE` selects `deploy/compose/ci-podman.yaml`:
+  Keycloak and OpenLDAP on the host network (localhost reaches them, LDAP
+  clients use `ldaps://127.0.0.1` through `FIXTURES_LDAP_URL`), certificates in
+  a named volume, the realm and the seed copied into the created containers, and
+  Keycloak from Docker Hub. A local run reads none of it. `test` sets `RUSTRYX_IT=1`, so it still runs the Docker
   integration tests that GitHub's `test` job skips. It talks to the Docker API the
   runner mounts at `/var/run/docker.sock` (on gitlab.xakru.me, gw-docker's podman
   socket, with the host network). Published ports do not answer on gw-docker, so

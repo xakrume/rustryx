@@ -13,6 +13,12 @@
 # Usage: ci/verify-fixtures.sh
 # Host ports used: ${KEYCLOAK_HTTPS_PORT:-8443}, 1389 and 1636. Needs docker
 # compose and python3.
+#
+# FIXTURES_COMPOSE_OVERRIDE=<file> (CI only, see deploy/compose/ci-podman.yaml)
+# runs the stack without bind mounts: services.yaml plus that file, the realm
+# and the seed copied into the created containers, ca.crt copied back out, and
+# any stack left by a cancelled job removed first. FIXTURES_LDAP_URL replaces
+# the ldaps://ldap URL the LDAP clients use inside the container.
 set -uo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -21,7 +27,13 @@ env_file="$compose_dir/.env.example"
 failures=0
 last_out=""
 
-compose() { docker compose -f "$compose_dir/docker-compose.yml" "$@"; }
+override=${FIXTURES_COMPOSE_OVERRIDE:-}
+if [ -n "$override" ]; then
+  compose_args=(-p rustryx-dev --env-file "$env_file" -f "$compose_dir/services.yaml" -f "$override")
+else
+  compose_args=(-f "$compose_dir/docker-compose.yml")
+fi
+compose() { docker compose "${compose_args[@]}" "$@"; }
 env_value() { sed -n "s/^$1=//p" "$env_file" | head -n 1; }
 pass() { echo "ok   $1"; }
 fail() { echo "FAIL $1${2:+ ($2)}"; failures=$((failures + 1)); }
@@ -74,11 +86,50 @@ cli_secret=$(env_value RUSTRYX_CLI_CLIENT_SECRET)
 if [ "$(realm_secret rustryx-ui)" = "$ui_secret" ]; then pass "realm secret of rustryx-ui equals .env.example"; else fail "realm secret of rustryx-ui differs from RUSTRYX_UI_CLIENT_SECRET in .env.example"; fi
 if [ "$(realm_secret rustryx-cli)" = "$cli_secret" ]; then pass "realm secret of rustryx-cli equals .env.example"; else fail "realm secret of rustryx-cli differs from RUSTRYX_CLI_CLIENT_SECRET in .env.example"; fi
 
+# copy_in service path file: puts one file into a created container. The
+# archive holds only the file, so existing parent directories keep their owner.
+copy_in() {
+  local id tmp
+  id=$(compose ps -aq "$1") || return 1
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/$(dirname "${2#/}")"
+  cp "$3" "$tmp/${2#/}"
+  chmod 0644 "$tmp/${2#/}"
+  tar -C "$tmp" -cf - "${2#/}" | docker cp - "$id:/"
+  local rc=$?
+  rm -rf "$tmp"
+  return "$rc"
+}
+
+# Without bind mounts: create the containers, put the fixtures in, then start.
+stage_without_bind_mounts() {
+  compose down -v --remove-orphans >/dev/null 2>&1
+  compose create --build certs keycloak ldap &&
+    copy_in keycloak /opt/keycloak/data/import/realm-rustryx.json "$compose_dir/keycloak/realm-rustryx.json" &&
+    copy_in ldap /seed/seed.ldif "$compose_dir/ldap/seed.ldif"
+}
+
+# Without bind mounts the CA stays in the volume; the host-side checks need it.
+fetch_ca() {
+  mkdir -p "$compose_dir/certs" &&
+    docker cp "$(compose ps -aq certs):/certs/ca.crt" "$compose_dir/certs/ca.crt"
+}
+
 echo "--- starting keycloak and ldap"
-if ! compose up -d --build --wait keycloak ldap; then
+if [ -n "$override" ]; then
+  up_args=(-d --wait keycloak ldap)
+  stage_without_bind_mounts || { fail "could not stage the fixtures into the containers"; exit 1; }
+else
+  up_args=(-d --build --wait keycloak ldap)
+fi
+if ! compose up "${up_args[@]}"; then
   compose ps -a
   compose logs --tail 60 keycloak ldap certs
   fail "stack did not become healthy"
+  exit 1
+fi
+if [ -n "$override" ] && ! fetch_ca; then
+  fail "could not copy ca.crt out of the certs volume"
   exit 1
 fi
 
@@ -104,7 +155,7 @@ special_dn='uid=star*(paren)\5Cback\,comma\+plus,ou=people,dc=rustryx,dc=test'
 # a reverse lookup of ::1 (ip6-localhost), which is not in the certificate, so
 # `ldaps://localhost` fails the hostname check inside the container although the
 # certificate does list `localhost` (rustls clients on the host are not affected).
-ldap_url=ldaps://ldap
+ldap_url=${FIXTURES_LDAP_URL:-ldaps://ldap}
 lc() { compose exec -T -e LDAPTLS_CACERT=/certs/ca.crt ldap "$@"; }
 bind() { lc ldapwhoami -x -H "$ldap_url" -D "$1" -w "$2"; }
 search() { # base filter attributes...
