@@ -1,0 +1,35 @@
+# CI-only override of services.yaml for ci/verify-fixtures.sh on a runner whose
+# jobs reach the container engine through a mounted socket (gitlab.xakru.me:
+# podman, nested in an unprivileged container, network_mode=host). Selected by
+# FIXTURES_COMPOSE_OVERRIDE; a local `docker compose up` never reads it.
+#
+# Two things of the local stack do not work there:
+# - Bind mounts: the job's checkout lives in a volume the engine cannot see, so
+#   ./certs, the realm and the seed are not bind mounted. Certificates go to a
+#   named volume; verify-fixtures.sh copies the realm and the seed into the
+#   created containers and copies ca.crt back out.
+# - Published ports: they do not answer without netfilter. Keycloak and OpenLDAP
+#   share the host network with the job instead, so localhost:8443, 389 and 636
+#   reach them as the published ports would.
+services:
+  certs:
+    volumes: !override
+      - certs:/certs
+
+  keycloak:
+    # The proxy refuses quay.io; Docker Hub carries the same image (identical
+    # manifest digest for 26.8.1). Keep the tag equal to services.yaml.
+    image: docker.io/keycloak/keycloak:26.8.1
+    network_mode: host
+    ports: !reset []
+    volumes: !override
+      - certs:/certs:ro
+
+  ldap:
+    network_mode: host
+    ports: !reset []
+    volumes: !override
+      - certs:/certs
+
+volumes:
+  certs:
