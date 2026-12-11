@@ -39,9 +39,11 @@ variables:
   # buildkitd of the build jobs (ci/buildx-builder.sh), started as a plain
   # container: the runner's engine cannot create privileged ones.
   BUILDKIT_IMAGE: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
-  # gitlab.xakru.me: the same registry table as gw-docker's podman
+  # gitlab.xakru.me: the mirrors of gw-docker's podman
   # (registries.conf.d/nexus.conf). The proxy refuses manifest requests by
-  # digest, so base images come through Nexus. Empty elsewhere.
+  # digest, so base images come through Nexus. Nexus serves plain HTTP only;
+  # every FROM is pinned by digest, so altered content fails verification.
+  # The GitLab registry keeps TLS verification. Empty elsewhere.
   BUILDKITD_CONFIG: |
     [registry."docker.io"]
       mirrors = ["10.213.215.40:8082"]
@@ -51,8 +53,6 @@ variables:
       http = true
     [registry."10.213.215.40:8088"]
       http = true
-    [registry."registry-gitlab.xakru.me"]
-      insecure = true
   CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -87,38 +87,6 @@ default:
   policy: pull-push
 
 # ---------------------------------------------------------------- lint
-# TEMPORARY probe for the podman build path; removed before the merge.
-probe-buildx:
-  interruptible: true
-  stage: lint
-  image: $DOCKER_CLI_IMAGE
-  needs: []
-  variables:
-    DOCKER_HOST: unix:///var/run/docker.sock
-  before_script:
-    - apk add --no-cache bash openssl
-  script:
-    - ci/buildx-builder.sh create "probe-$CI_JOB_ID"
-    - |
-      set -eu
-      export http_proxy=${HTTP_PROXY:-} https_proxy=${HTTPS_PROXY:-} no_proxy=${NO_PROXY:-}
-      mkdir -p /tmp/probe
-      cat >/tmp/probe/Dockerfile <<'EOF'
-      FROM alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a AS fetch
-      RUN apk add --no-cache file && echo egress-ok
-      FROM gcr.io/distroless/cc-debian13:nonroot@sha256:08476c244888bfb425bae1ae4dd7c17f093e972aab8426883d97f3c6f280f7c1
-      COPY --from=fetch /etc/alpine-release /alpine-release
-      EOF
-      docker buildx build --progress plain \
-        --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY \
-        --build-arg http_proxy --build-arg https_proxy --build-arg no_proxy \
-        --load -t "probe:$CI_JOB_ID" /tmp/probe
-      docker image inspect "probe:$CI_JOB_ID" --format 'loaded {{.Config.User}}'
-  after_script:
-    - docker buildx rm -f "probe-$CI_JOB_ID" >/dev/null 2>&1 || true
-    - docker rm -f -v "probe-$CI_JOB_ID" >/dev/null 2>&1 || true
-    - docker image rm -f "probe:$CI_JOB_ID" >/dev/null 2>&1 || true
-
 lint:
   stage: lint
   image: $RUST_IMAGE

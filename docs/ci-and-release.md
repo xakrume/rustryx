@@ -424,7 +424,10 @@ Same stages and scripts. Differences worth knowing:
   each `RUN` step, seccomp and AppArmor unconfined, host network,
   `--oci-worker-no-process-sandbox` (no fresh `/proc` per step). It listens on
   `127.0.0.1` on a random port with mutual TLS from a CA made for the job, and
-  buildx reaches it with the `remote` driver. The proxy goes to `buildkitd` as
+  buildx reaches it with the `remote` driver. `buildkitd` does not read podman's
+  `registries.conf`, and the proxy refuses manifest requests by digest, so
+  `BUILDKITD_CONFIG` gives it podman's Nexus mirrors (plain HTTP; every `FROM` is
+  pinned by digest). The proxy goes to `buildkitd` as
   environment and to `RUN` steps as build arguments, by name. The builder, its
   state volume and the images the job loaded or pulled are removed in
   `after_script`, because the engine outlives the job. `publish` needs the socket
