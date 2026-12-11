@@ -28,7 +28,12 @@
 # `rm` runs in after_script, so a cancelled job leaves neither a container nor
 # its state volume behind.
 #
-#   BUILDKIT_IMAGE   the moby/buildkit image (pinned by digest in CI)
+#   BUILDKIT_IMAGE    the moby/buildkit image (pinned by digest in CI)
+#   BUILDKITD_CONFIG  optional buildkitd.toml content, for registry mirrors:
+#                     buildkitd does not read the engine's registries.conf, so a
+#                     runner whose engine pulls through mirrors (gitlab.xakru.me:
+#                     Nexus; the proxy refuses manifest requests by digest) has
+#                     to give BuildKit the same table
 set -euo pipefail
 
 usage="usage: buildx-builder.sh {create|rm} <name>"
@@ -62,16 +67,21 @@ make_pki() {
 start_buildkitd() { # port
   local image=${BUILDKIT_IMAGE:?BUILDKIT_IMAGE names the BuildKit image}
   local server
+  local -a config=()
   server=$(mktemp -d)
   cp "$pki/ca.pem" "$pki/server.pem" "$pki/server-key.pem" "$server/"
+  if [ -n "${BUILDKITD_CONFIG:-}" ]; then
+    printf '%s\n' "$BUILDKITD_CONFIG" >"$server/buildkitd.toml"
+    config=(--config /job/buildkitd.toml)
+  fi
   docker create --name "$name" --network host \
     --cap-add SYS_ADMIN --cap-add NET_RAW --cap-add MKNOD --cap-add AUDIT_WRITE \
     --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
     -e HTTP_PROXY -e HTTPS_PROXY -e NO_PROXY -e http_proxy -e https_proxy -e no_proxy \
-    "$image" --addr "tcp://127.0.0.1:$1" \
-    --tlscacert /tls/ca.pem --tlscert /tls/server.pem --tlskey /tls/server-key.pem \
+    "$image" --addr "tcp://127.0.0.1:$1" "${config[@]}" \
+    --tlscacert /job/ca.pem --tlscert /job/server.pem --tlskey /job/server-key.pem \
     --oci-worker-no-process-sandbox --oci-worker-net=host >/dev/null
-  docker cp "$server" "$name:/tls" >/dev/null
+  docker cp "$server" "$name:/job" >/dev/null
   rm -rf "$server"
   docker start "$name" >/dev/null
 }

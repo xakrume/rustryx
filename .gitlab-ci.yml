@@ -39,6 +39,20 @@ variables:
   # buildkitd of the build jobs (ci/buildx-builder.sh), started as a plain
   # container: the runner's engine cannot create privileged ones.
   BUILDKIT_IMAGE: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+  # gitlab.xakru.me: the same registry table as gw-docker's podman
+  # (registries.conf.d/nexus.conf). The proxy refuses manifest requests by
+  # digest, so base images come through Nexus. Empty elsewhere.
+  BUILDKITD_CONFIG: |
+    [registry."docker.io"]
+      mirrors = ["10.213.215.40:8082"]
+    [registry."gcr.io"]
+      mirrors = ["10.213.215.40:8088"]
+    [registry."10.213.215.40:8082"]
+      http = true
+    [registry."10.213.215.40:8088"]
+      http = true
+    [registry."registry-gitlab.xakru.me"]
+      insecure = true
   CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
