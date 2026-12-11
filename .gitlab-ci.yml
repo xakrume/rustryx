@@ -70,6 +70,39 @@ default:
   policy: pull-push
 
 # ---------------------------------------------------------------- lint
+# TEMPORARY probe for the podman build path; removed before the merge.
+probe-buildx:
+  interruptible: true
+  stage: lint
+  image: $DOCKER_CLI_IMAGE
+  needs: []
+  variables:
+    DOCKER_HOST: unix:///var/run/docker.sock
+  before_script:
+    - apk add --no-cache bash
+  script:
+    - ci/buildx-builder.sh create "probe-$CI_JOB_ID"
+    - |
+      set -eux
+      mkdir -p /tmp/probe
+      cat >/tmp/probe/Dockerfile <<'EOF'
+      FROM alpine:3.24.3 AS fetch
+      RUN apk add --no-cache file && echo egress-ok
+      FROM gcr.io/distroless/static-debian13:nonroot
+      COPY --from=fetch /etc/alpine-release /alpine-release
+      EOF
+      docker buildx build --progress plain \
+        --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY \
+        --build-arg "http_proxy=${HTTP_PROXY:-}" --build-arg "https_proxy=${HTTPS_PROXY:-}" --build-arg "no_proxy=${NO_PROXY:-}" \
+        --load -t "probe:$CI_JOB_ID" /tmp/probe
+      docker image inspect "probe:$CI_JOB_ID" --format '{{.Id}} {{.Config.User}}'
+    - ci/buildx-builder.sh rm "probe-$CI_JOB_ID"
+    - docker buildx ls
+    - docker buildx imagetools inspect docker.io/library/alpine:3.24.3 | head -5
+  after_script:
+    - ci/buildx-builder.sh rm "probe-$CI_JOB_ID"
+    - docker image rm -f "probe:$CI_JOB_ID" >/dev/null 2>&1 || true
+
 lint:
   stage: lint
   image: $RUST_IMAGE
