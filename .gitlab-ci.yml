@@ -36,7 +36,6 @@ variables:
   NODE_IMAGE: node:22-bookworm@sha256:e273cf2a19c7334c03f52e2ca933ecdfc3fbfaad49db7b8bc8c3edd9ac34e9c7
   TOOLS_IMAGE: alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
   DOCKER_CLI_IMAGE: docker:29.7-cli@sha256:3f4743208d2338c934d7b8bcfbe1bb54c0b2355c510ad5e0f31c0c4a54bd704e
-  DOCKER_DIND_IMAGE: docker:29.7-dind@sha256:3ef33f2e220b79ed3ef3b99d81746f06f306cd6340e2cb7331d17ae996e74cb6
   CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -370,20 +369,26 @@ sbom:
 # Two images (glibc and musl), each natively on amd64 and arm64: four jobs. The
 # arm64 runner tag is the one of GitLab SaaS; self-managed instances set their own
 # in the RUNNER_ARM64 CI/CD variable.
+#
+# gitlab.xakru.me: the engine is the runner's podman socket, mounted as
+# /var/run/docker.sock (no docker-in-docker: it needs a privileged runner).
+# BuildKit runs in a builder container of its own, one per job, removed in
+# after_script together with the images the job left (ci/buildx-builder.sh).
 .build:
   stage: build
   image: $DOCKER_CLI_IMAGE
-  services:
-    - name: $DOCKER_DIND_IMAGE
-      alias: docker
   variables:
-    DOCKER_HOST: tcp://docker:2376
-    DOCKER_TLS_CERTDIR: /certs
-    DOCKER_TLS_VERIFY: "1"
-    DOCKER_CERT_PATH: /certs/client
+    DOCKER_HOST: unix:///var/run/docker.sock
   before_script:
     - apk add --no-cache bash curl file jq git
-    - docker buildx create --use --name ci --driver docker-container >/dev/null
+    - ci/buildx-builder.sh create "ci-$CI_JOB_ID"
+  after_script:
+    - ci/buildx-builder.sh rm "ci-$CI_JOB_ID"
+    - docker image rm -f "rustryx:ci-$VARIANT-$CI_JOB_ID" >/dev/null 2>&1 || true
+    - |
+      if [ -f "digests/$VARIANT-$ARCH" ]; then
+        docker image rm -f "$CI_REGISTRY_IMAGE@$(cat "digests/$VARIANT-$ARCH")" >/dev/null 2>&1 || true
+      fi
   script:
     - |
       set -eu
@@ -396,6 +401,8 @@ sbom:
       args="--file $dockerfile --platform linux/$ARCH --provenance=false --sbom=false \
         --build-arg VERSION=$version --build-arg REVISION=$CI_COMMIT_SHA --build-arg CREATED=$created \
         --build-arg SOURCE_DATE_EPOCH=$epoch \
+        --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY \
+        --build-arg http_proxy=${HTTP_PROXY:-} --build-arg https_proxy=${HTTPS_PROXY:-} --build-arg no_proxy=${NO_PROXY:-} \
         --cache-from type=registry,ref=$image/cache:$VARIANT-$ARCH"
       if [ "$PUBLISH" = true ]; then
         echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
@@ -412,8 +419,8 @@ sbom:
         docker buildx build $args --target debug-symbols --output type=local,dest=symbols .
       else
         # shellcheck disable=SC2086
-        docker buildx build $args --load -t "rustryx:ci-$VARIANT" .
-        ref="rustryx:ci-$VARIANT"
+        docker buildx build $args --load -t "rustryx:ci-$VARIANT-$CI_JOB_ID" .
+        ref="rustryx:ci-$VARIANT-$CI_JOB_ID"
       fi
       EXPECT_VERSION=$version EXPECT_REVISION=$CI_COMMIT_SHA IMAGE_SIZE_BUDGET_MB=${IMAGE_SIZE_BUDGET_MB:-} \
         ci/test-image.sh "$ref" "$VARIANT"
@@ -516,14 +523,9 @@ publish:
     - job: build-arm64
       artifacts: true
       optional: true
-  services:
-    - name: $DOCKER_DIND_IMAGE
-      alias: docker
+  # imagetools only talks to the registry; the engine socket is there for login.
   variables:
-    DOCKER_HOST: tcp://docker:2376
-    DOCKER_TLS_CERTDIR: /certs
-    DOCKER_TLS_VERIFY: "1"
-    DOCKER_CERT_PATH: /certs/client
+    DOCKER_HOST: unix:///var/run/docker.sock
   before_script:
     - apk add --no-cache bash
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
