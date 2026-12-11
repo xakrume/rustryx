@@ -36,6 +36,9 @@ variables:
   NODE_IMAGE: node:22-bookworm@sha256:e273cf2a19c7334c03f52e2ca933ecdfc3fbfaad49db7b8bc8c3edd9ac34e9c7
   TOOLS_IMAGE: alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
   DOCKER_CLI_IMAGE: docker:29.7-cli@sha256:3f4743208d2338c934d7b8bcfbe1bb54c0b2355c510ad5e0f31c0c4a54bd704e
+  # The builder of the build jobs (ci/buildx-builder.sh): rootless, because the
+  # runner's engine cannot create privileged containers.
+  BUILDKIT_IMAGE: moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
   CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -83,7 +86,8 @@ probe-buildx:
   script:
     - ci/buildx-builder.sh create "probe-$CI_JOB_ID"
     - |
-      set -eux
+      set -eu
+      export http_proxy=${HTTP_PROXY:-} https_proxy=${HTTPS_PROXY:-} no_proxy=${NO_PROXY:-}
       mkdir -p /tmp/probe
       cat >/tmp/probe/Dockerfile <<'EOF'
       FROM alpine:3.24.3 AS fetch
@@ -93,7 +97,7 @@ probe-buildx:
       EOF
       docker buildx build --progress plain \
         --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY \
-        --build-arg "http_proxy=${HTTP_PROXY:-}" --build-arg "https_proxy=${HTTPS_PROXY:-}" --build-arg "no_proxy=${NO_PROXY:-}" \
+        --build-arg http_proxy --build-arg https_proxy --build-arg no_proxy \
         --load -t "probe:$CI_JOB_ID" /tmp/probe
       docker image inspect "probe:$CI_JOB_ID" --format '{{.Id}} {{.Config.User}}'
     - ci/buildx-builder.sh rm "probe-$CI_JOB_ID"
@@ -425,6 +429,9 @@ sbom:
   script:
     - |
       set -eu
+      # RUN steps reach the network through the job's proxy; passed by name so
+      # the values never appear in a command line.
+      export http_proxy=${HTTP_PROXY:-} https_proxy=${HTTPS_PROXY:-} no_proxy=${NO_PROXY:-}
       dockerfile=Dockerfile; [ "$VARIANT" = musl ] && dockerfile=Dockerfile.musl
       short=$(printf '%.7s' "$CI_COMMIT_SHA")
       if [ -n "${CI_COMMIT_TAG:-}" ]; then version=${CI_COMMIT_TAG#v}; else version="$(ci/workspace-version.sh)-dev.${short}"; fi
@@ -435,7 +442,7 @@ sbom:
         --build-arg VERSION=$version --build-arg REVISION=$CI_COMMIT_SHA --build-arg CREATED=$created \
         --build-arg SOURCE_DATE_EPOCH=$epoch \
         --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY \
-        --build-arg http_proxy=${HTTP_PROXY:-} --build-arg https_proxy=${HTTPS_PROXY:-} --build-arg no_proxy=${NO_PROXY:-} \
+        --build-arg http_proxy --build-arg https_proxy --build-arg no_proxy \
         --cache-from type=registry,ref=$image/cache:$VARIANT-$ARCH"
       if [ "$PUBLISH" = true ]; then
         echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
