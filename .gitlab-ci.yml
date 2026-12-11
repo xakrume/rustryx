@@ -36,9 +36,10 @@ variables:
   NODE_IMAGE: node:22-bookworm@sha256:e273cf2a19c7334c03f52e2ca933ecdfc3fbfaad49db7b8bc8c3edd9ac34e9c7
   TOOLS_IMAGE: alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
   DOCKER_CLI_IMAGE: docker:29.7-cli@sha256:3f4743208d2338c934d7b8bcfbe1bb54c0b2355c510ad5e0f31c0c4a54bd704e
-  # The builder of the build jobs (ci/buildx-builder.sh): rootless, because the
-  # runner's engine cannot create privileged containers.
-  BUILDKIT_IMAGE: moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
+  # buildkitd of the build jobs (ci/buildx-builder.sh), started as a plain
+  # container: the runner's engine cannot create privileged ones.
+  BUILDKIT_IMAGE: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+  BUILDKIT_ROOTLESS_IMAGE: moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
   CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -84,9 +85,8 @@ probe-buildx:
   before_script:
     - apk add --no-cache bash
   script:
-    - ci/buildx-builder.sh create "probe-$CI_JOB_ID"
     - |
-      set -eu
+      set -u
       export http_proxy=${HTTP_PROXY:-} https_proxy=${HTTPS_PROXY:-} no_proxy=${NO_PROXY:-}
       mkdir -p /tmp/probe
       cat >/tmp/probe/Dockerfile <<'EOF'
@@ -95,17 +95,32 @@ probe-buildx:
       FROM gcr.io/distroless/static-debian13:nonroot
       COPY --from=fetch /etc/alpine-release /alpine-release
       EOF
-      docker buildx build --progress plain \
-        --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY \
-        --build-arg http_proxy --build-arg https_proxy --build-arg no_proxy \
-        --load -t "probe:$CI_JOB_ID" /tmp/probe
-      docker image inspect "probe:$CI_JOB_ID" --format '{{.Id}} {{.Config.User}}'
-    - ci/buildx-builder.sh rm "probe-$CI_JOB_ID"
-    - docker buildx ls
-    - docker buildx imagetools inspect docker.io/library/alpine:3.24.3 | head -5
+      result=""
+      try_mode() { # mode image
+        local name="probe-$1-$CI_JOB_ID"
+        echo "=== mode $1"
+        if BUILDKIT_MODE=$1 BUILDKIT_IMAGE=$2 ci/buildx-builder.sh create "$name" &&
+          docker buildx build --builder "$name" --progress plain \
+            --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY \
+            --build-arg http_proxy --build-arg https_proxy --build-arg no_proxy \
+            --load -t "probe:$1-$CI_JOB_ID" /tmp/probe &&
+          docker image inspect "probe:$1-$CI_JOB_ID" --format 'loaded {{.Config.User}}'; then
+          result="$result $1=ok"
+        else
+          result="$result $1=failed"
+        fi
+        ci/buildx-builder.sh rm "$name"
+        docker image rm -f "probe:$1-$CI_JOB_ID" >/dev/null 2>&1 || true
+      }
+      try_mode rootful "$BUILDKIT_IMAGE"
+      try_mode rootless "$BUILDKIT_ROOTLESS_IMAGE"
+      echo "=== imagetools without a builder"
+      docker buildx imagetools inspect docker.io/library/alpine:3.24.3 | head -3 && result="$result imagetools=ok" || result="$result imagetools=failed"
+      echo "=== probe result:$result"
+      case "$result" in *=ok*) exit 0 ;; *) exit 1 ;; esac
   after_script:
-    - ci/buildx-builder.sh rm "probe-$CI_JOB_ID"
-    - docker image rm -f "probe:$CI_JOB_ID" >/dev/null 2>&1 || true
+    - ci/buildx-builder.sh rm "probe-rootful-$CI_JOB_ID"
+    - ci/buildx-builder.sh rm "probe-rootless-$CI_JOB_ID"
 
 lint:
   stage: lint
