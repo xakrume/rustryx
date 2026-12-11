@@ -54,8 +54,8 @@ start_buildkitd() { # name port
 }
 
 wait_ready() { # name
-  local i
-  for i in $(seq 1 30); do
+  local _
+  for _ in $(seq 1 30); do
     if docker buildx inspect --bootstrap "$1" >/dev/null 2>&1; then
       echo "builder $1: running (${BUILDKIT_MODE:-rootful})"
       return 0
