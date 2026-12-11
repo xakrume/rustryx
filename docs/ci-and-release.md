@@ -416,6 +416,20 @@ Same stages and scripts. Differences worth knowing:
   fill the runner's disk. `RUSTRYX_KEYCLOAK_IMAGE` takes Keycloak from Docker Hub,
   because the proxy of gitlab.xakru.me refuses quay.io; the 26.8.1 manifest is the
   same on both.
+* `build-*` and `publish` use that socket too, with no docker-in-docker. buildx's
+  `docker-container` driver always asks for a privileged container, which podman
+  there refuses (`/dev/.incus-mounts`), and rootless BuildKit cannot map user
+  namespaces in it. So `ci/buildx-builder.sh` starts `buildkitd` (`BUILDKIT_IMAGE`)
+  as root in a plain container: `SYS_ADMIN` plus the capabilities BuildKit grants
+  each `RUN` step, seccomp and AppArmor unconfined, host network,
+  `--oci-worker-no-process-sandbox` (no fresh `/proc` per step). It listens on
+  `127.0.0.1` on a random port with mutual TLS from a CA made for the job, and
+  buildx reaches it with the `remote` driver. The proxy goes to `buildkitd` as
+  environment and to `RUN` steps as build arguments, by name. The builder, its
+  state volume and the images the job loaded or pulled are removed in
+  `after_script`, because the engine outlives the job. `publish` needs the socket
+  only for `docker login`; `imagetools` talks to the registry. A merge request
+  runs only the `--load` path; the push by digest runs on the default branch.
 * `build-arm64` uses the tag in `RUNNER_ARM64`. An empty value skips the job.
 * Keyless signing uses the job's `SIGSTORE_ID_TOKEN`; the verification identity is
   `<server>/<project>//.gitlab-ci.yml@refs/...`.
