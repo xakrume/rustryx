@@ -362,10 +362,12 @@ no second, shorter pipeline.
 | `cargo-audit` | code-security | Rust advisories |
 | `cargo-deny` | code-security | licences and bans |
 | `secret-detection` | code-security | gitleaks |
+| `secret-report` | code-security | GitLab secret-detection report for the Security dashboard |
 | `dependency-scan` | code-security | Trivy on the lockfiles |
+| `dependency-report` | code-security | GitLab dependency-scanning report for the Security dashboard |
 | `sbom` | code-security | CycloneDX from the Rust build |
 | `build-amd64`, `build-arm64` | build | glibc and musl images, untagged digests |
-| `image-security` | image-security | Trivy on the built images |
+| `image-security` | image-security | Trivy on the built images, and the container-scanning report |
 | `publish` | publish | tags the images (default branch and `vX.Y.Z` only) |
 | `sign` | sign | cosign |
 | `provenance` | sign | SLSA-style predicate (`ci/gitlab-provenance.sh`) |
