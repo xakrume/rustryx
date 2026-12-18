@@ -368,6 +368,37 @@ impl<'a> ProxyPipeline<'a> {
         })
     }
 
+    /// A fill that finished in the gap before `Flights::join`.
+    ///
+    /// Called only while this caller holds the new leader guard, so no third
+    /// caller can start a fetch of the same path during the check.
+    async fn already_settled(
+        &self,
+        prepared: &Prepared,
+    ) -> Result<Option<FillOutcome>, FormatError> {
+        let repository_id = self.cx.repository().id;
+        if let Some(asset) = self
+            .cx
+            .ports()
+            .assets
+            .get_by_path(repository_id, &prepared.cache_path)
+            .await?
+            && self.is_fresh(&asset, prepared.ttl)
+        {
+            return Ok(Some(FillOutcome::Cached));
+        }
+        if self
+            .cx
+            .shared
+            .negative
+            .contains(repository_id, &prepared.cache_path)
+            .await
+        {
+            return Ok(Some(FillOutcome::NotFound));
+        }
+        Ok(None)
+    }
+
     fn is_fresh(&self, asset: &Asset, ttl: Duration) -> bool {
         age(self.cx.now(), asset) < ttl
     }
@@ -415,23 +446,35 @@ impl<'a> ProxyPipeline<'a> {
             let (follower, tee_rx) = match cx.shared.flights.join(key.clone()) {
                 Join::Follower(follower) => (follower, None),
                 Join::Leader(guard) => {
-                    let follower = guard.follower();
-                    let (tee_tx, tee_rx) = if allow_tee && fetch.expected.is_none() {
-                        let (tx, rx) = oneshot::channel();
-                        (Some(tx), Some(rx))
+                    // The cache read above and this join are not one step. A fill
+                    // that started earlier can store the asset and drop its key in
+                    // that gap, and this caller becomes leader of a path that is
+                    // already cached. Holding the key, check again and do not
+                    // fetch: that is what keeps a burst of clients to one upstream
+                    // request.
+                    if let Some(outcome) = self.already_settled(prepared).await? {
+                        let follower = guard.follower();
+                        guard.complete(outcome);
+                        (follower, None)
                     } else {
-                        (None, None)
-                    };
-                    let plan = Self::plan(fetch, prepared, class, existing.as_ref());
-                    let job = FillJob {
-                        cx: cx.clone(),
-                        guard,
-                        plan,
-                        tee: tee_tx,
-                    };
-                    // Tracked, detached from this request: see the module docs of `fill`.
-                    drop(cx.tasks().spawn(job.run()));
-                    (follower, tee_rx)
+                        let follower = guard.follower();
+                        let (tee_tx, tee_rx) = if allow_tee && fetch.expected.is_none() {
+                            let (tx, rx) = oneshot::channel();
+                            (Some(tx), Some(rx))
+                        } else {
+                            (None, None)
+                        };
+                        let plan = Self::plan(fetch, prepared, class, existing.as_ref());
+                        let job = FillJob {
+                            cx: cx.clone(),
+                            guard,
+                            plan,
+                            tee: tee_tx,
+                        };
+                        // Tracked, detached from this request: see the module docs of `fill`.
+                        drop(cx.tasks().spawn(job.run()));
+                        (follower, tee_rx)
+                    }
                 }
             };
             if let Some(rx) = tee_rx {
