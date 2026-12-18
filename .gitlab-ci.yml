@@ -626,8 +626,9 @@ publish:
       dotenv: index-digests.env
 
 # ---------------------------------------------------------------- sign
-# keyless: the OIDC token of the job (aud sigstore) goes to Fulcio. kms: a short
-# lived Vault/OpenBao token from the job's JWT, and a key REFERENCE
+# keyless: the OIDC token of the job (aud sigstore) goes to Fulcio. Public Fulcio
+# trusts https://gitlab.com only, so on a self-managed issuer keyless is a no-op.
+# kms: a short lived Vault/OpenBao token from the job's JWT, and a key REFERENCE
 # (hashivault://...). No private key material is stored in CI variables.
 sign:
   stage: sign
@@ -661,8 +662,12 @@ sign:
       ref="$CI_REGISTRY_IMAGE@$digest"
       sbom="sbom-$VARIANT-amd64.cdx.json"
       if [ "$RUSTRYX_SIGNING" = keyless ] || [ "$RUSTRYX_SIGNING" = both ]; then
-        $HOME/.local/bin/cosign sign --yes "$ref"
-        $HOME/.local/bin/cosign attest --yes --type cyclonedx --predicate "$sbom" "$ref"
+        if [ "$CI_SERVER_URL" = "https://gitlab.com" ]; then
+          $HOME/.local/bin/cosign sign --yes "$ref"
+          $HOME/.local/bin/cosign attest --yes --type cyclonedx --predicate "$sbom" "$ref"
+        else
+          echo "keyless signing skipped: Fulcio does not accept issuer $CI_SERVER_URL"
+        fi
       fi
       if [ "$RUSTRYX_SIGNING" = kms ] || [ "$RUSTRYX_SIGNING" = both ]; then
         VAULT_TOKEN=$(curl -fsS --request POST --data "{\"jwt\": \"$VAULT_ID_TOKEN\", \"role\": \"${VAULT_JWT_ROLE:?}\"}" \
@@ -695,6 +700,10 @@ provenance:
   script:
     - |
       set -eu
+      if [ "$CI_SERVER_URL" != "https://gitlab.com" ]; then
+        echo "keyless provenance skipped: Fulcio does not accept issuer $CI_SERVER_URL"
+        exit 0
+      fi
       digest=$INDEX_DIGEST_MUSL; [ "$VARIANT" = glibc ] && digest=$INDEX_DIGEST_GLIBC
       ci/gitlab-provenance.sh "$VARIANT" >provenance.json
       $HOME/.local/bin/cosign attest --yes --type slsaprovenance1 --predicate provenance.json "$CI_REGISTRY_IMAGE@$digest"
@@ -722,13 +731,17 @@ verify:
       digest=$INDEX_DIGEST_MUSL; [ "$VARIANT" = glibc ] && digest=$INDEX_DIGEST_GLIBC
       ref="$CI_REGISTRY_IMAGE@$digest"
       if [ "$RUSTRYX_SIGNING" = keyless ] || [ "$RUSTRYX_SIGNING" = both ]; then
-        # The signer is THIS file of THIS project, on the default branch or a release tag.
-        identity="^${CI_SERVER_URL}/${CI_PROJECT_PATH}//\.gitlab-ci\.yml@refs/(heads/${CI_DEFAULT_BRANCH}|tags/v[0-9]+\.[0-9]+\.[0-9]+)\$"
-        $HOME/.local/bin/cosign verify "$ref" --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$CI_SERVER_URL"
-        for type in cyclonedx slsaprovenance1; do
-          $HOME/.local/bin/cosign verify-attestation "$ref" --type "$type" \
-            --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$CI_SERVER_URL" >/dev/null
-        done
+        if [ "$CI_SERVER_URL" = "https://gitlab.com" ]; then
+          # The signer is THIS file of THIS project, on the default branch or a release tag.
+          identity="^${CI_SERVER_URL}/${CI_PROJECT_PATH}//\.gitlab-ci\.yml@refs/(heads/${CI_DEFAULT_BRANCH}|tags/v[0-9]+\.[0-9]+\.[0-9]+)\$"
+          $HOME/.local/bin/cosign verify "$ref" --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$CI_SERVER_URL"
+          for type in cyclonedx slsaprovenance1; do
+            $HOME/.local/bin/cosign verify-attestation "$ref" --type "$type" \
+              --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$CI_SERVER_URL" >/dev/null
+          done
+        else
+          echo "keyless verify skipped: Fulcio does not accept issuer $CI_SERVER_URL"
+        fi
       fi
       if [ "$RUSTRYX_SIGNING" = kms ] || [ "$RUSTRYX_SIGNING" = both ]; then
         test -s ci/cosign.pub || { echo "ci/cosign.pub is missing: commit the public key of the KMS key"; exit 1; }
