@@ -36,6 +36,7 @@ mod bus;
 mod catalog;
 mod client_setup;
 mod compat;
+mod component_upload;
 mod dashboard;
 mod database;
 mod dedup;
@@ -330,10 +331,26 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         config,
         &repos,
         &rbac,
-        base_url,
+        base_url.clone(),
         pool.clone(),
         gc,
     )?);
+    modules.push(Arc::new(upload_schema::UploadSchemaModule::new(
+        config.limits.max_blob_bytes,
+        upload_schema::forms(formats.engine.registry()),
+    )));
+    modules.push(Arc::new(component_upload::ComponentUploadModule::new(
+        component_upload::UploadDeps {
+            engine: formats.engine.clone(),
+            repositories: Arc::clone(&repos.repositories),
+            assets: Arc::clone(&repos.assets),
+            components: Arc::clone(&repos.components),
+            rbac: Arc::clone(&rbac) as Arc<dyn RbacChecker>,
+            base_url,
+            require_https: config.server.require_https,
+            max_file_bytes: config.limits.max_blob_bytes,
+        },
+    )));
 
     let sessions = session_manager(config, &identity, &repos, &cookie_key, Arc::new(bus))?;
     let finalizers = shutdown_finalizers(
@@ -424,9 +441,6 @@ fn management_modules(
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
         })),
         Arc::new(settings::SettingsModule::new(config)),
-        Arc::new(upload_schema::UploadSchemaModule::new(
-            config.limits.max_blob_bytes,
-        )),
         Arc::new(projects::ProjectsModule::new(projects::ProjectsDeps {
             projects: Arc::new(PgProjectRepo::new(pool.clone())),
             repositories: Arc::clone(&repos.repositories),
@@ -796,9 +810,10 @@ mod tests {
                 "catalog",
                 "dashboard",
                 "settings",
-                "upload-schema",
                 "projects",
                 "ops",
+                "upload-schema",
+                "component-upload",
             ]
         );
         let names: Vec<_> = components.background.iter().map(|task| task.name).collect();

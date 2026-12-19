@@ -44,6 +44,7 @@ futures.workspace = true
 http.workspace = true
 hyper-util.workspace = true
 include_dir.workspace = true
+multer.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true

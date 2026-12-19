@@ -235,8 +235,13 @@ pub(crate) async fn request_timeout(
     }
 }
 
+/// What a route that asked for [`RouteSet::large_body`](crate::RouteSet::large_body) may carry
+/// beyond `max_blob_bytes`: the envelope of a multipart body (boundaries, part headers and the
+/// small JSON part) around a file of the largest size.
+pub(crate) const LARGE_BODY_ENVELOPE_BYTES: u64 = 128 * 1024;
+
 /// Body limits of one route group.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct BodyLimits {
     /// Largest request body.
     pub max_bytes: u64,
@@ -244,6 +249,24 @@ pub(crate) struct BodyLimits {
     pub idle: Duration,
     /// Also bound the idle time of the response body (artifact downloads).
     pub response_idle: bool,
+    /// Requests that take `raised_max_bytes` instead of `max_bytes`.
+    pub raised: std::sync::Arc<[crate::routes::LargeBody]>,
+    /// The limit of the requests in `raised`.
+    pub raised_max_bytes: u64,
+}
+
+impl BodyLimits {
+    fn max_for(&self, request: &Request) -> u64 {
+        let raised = self
+            .raised
+            .iter()
+            .any(|large| large.method == request.method() && large.path == request.uri().path());
+        if raised {
+            self.raised_max_bytes
+        } else {
+            self.max_bytes
+        }
+    }
 }
 
 fn content_length(headers: &HeaderMap) -> Option<u64> {
@@ -264,11 +287,12 @@ pub(crate) async fn body_limits(
     request: Request,
     next: Next,
 ) -> Response {
-    if content_length(request.headers()).is_some_and(|declared| declared > limits.max_bytes) {
+    let max_bytes = limits.max_for(&request);
+    if content_length(request.headers()).is_some_and(|declared| declared > max_bytes) {
         return ApiError::payload_too_large().into_response();
     }
     let (parts, body) = request.into_parts();
-    let max = usize::try_from(limits.max_bytes).unwrap_or(usize::MAX);
+    let max = usize::try_from(max_bytes).unwrap_or(usize::MAX);
     let body = Body::new(TimeoutBody::new(limits.idle, Limited::new(body, max)));
     let response = next.run(Request::from_parts(parts, body)).await;
     if limits.response_idle {

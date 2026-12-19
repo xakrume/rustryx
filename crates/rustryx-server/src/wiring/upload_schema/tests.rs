@@ -11,7 +11,8 @@ use rustryx_core::ports::Authenticator;
 use serde_json::Value;
 use tower::ServiceExt;
 
-use super::{UploadSchemaModule, uploadable_in_ui};
+use super::{UploadSchemaModule, forms, uploadable_in_ui};
+use crate::wiring::formats;
 
 const MEMBER: &str = "Basic bWVtYmVyOng=";
 const MAX_BLOB: u64 = 5_368_709_120;
@@ -45,7 +46,10 @@ fn app() -> axum::Router {
         .with_settings(settings)
         .with_authenticator(Arc::new(Anyone));
     RouterBuilder::new(state)
-        .module(Arc::new(UploadSchemaModule::new(MAX_BLOB)))
+        .module(Arc::new(UploadSchemaModule::new(
+            MAX_BLOB,
+            forms(&formats::registry().expect("formats")),
+        )))
         .build()
 }
 
@@ -96,8 +100,48 @@ async fn every_format_has_a_form_description_the_page_can_read() {
 }
 
 #[tokio::test]
-async fn a_format_that_cannot_be_uploaded_from_the_browser_says_why_and_offers_no_form() {
+async fn maven_offers_the_form_its_handler_describes() {
     let (status, body) = schema("maven2", Some(MEMBER)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["uploadable"], true);
+    assert_eq!(body["reason"], Value::Null);
+    assert_eq!(body["multi_file"], false);
+    assert_eq!(body["min_files"], 1);
+    assert_eq!(body["max_files"], 1);
+    assert!(
+        body["accepted_extensions"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|ext| ext == ".jar"))
+    );
+    let fields = body["fields"].as_array().expect("fields");
+    let names: Vec<_> = fields.iter().filter_map(|f| f["name"].as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "group_id",
+            "artifact_id",
+            "version",
+            "extension",
+            "classifier"
+        ]
+    );
+    for field in fields {
+        // The page reads every one of these.
+        for key in ["name", "label", "type", "required", "scope"] {
+            assert!(!field[key].is_null(), "{field} lacks {key}");
+        }
+    }
+    let by_name = |name: &str| fields.iter().find(|f| f["name"] == name).expect("field");
+    assert_eq!(by_name("group_id")["scope"], "component");
+    assert_eq!(by_name("group_id")["derive_from"], Value::Null);
+    assert_eq!(by_name("extension")["scope"], "asset");
+    assert_eq!(by_name("extension")["derive_from"], "filename");
+    assert_eq!(by_name("classifier")["required"], false);
+}
+
+#[tokio::test]
+async fn a_format_that_cannot_be_uploaded_from_the_browser_says_why_and_offers_no_form() {
+    let (status, body) = schema("npm", Some(MEMBER)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["uploadable"], false);
     let reason = body["reason"].as_str().expect("a reason");

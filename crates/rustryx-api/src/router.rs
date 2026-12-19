@@ -128,6 +128,14 @@ impl RouterBuilder {
             api = module.mount_api(api);
             artifacts = module.mount_artifacts(artifacts);
         }
+        let large_bodies: Arc<[_]> = api.take_large_bodies().into();
+        debug_assert!(
+            large_bodies.iter().all(|large| api
+                .declared()
+                .iter()
+                .any(|declared| declared.path == large.path)),
+            "large_body names a path no API route declared (an exact path, not a template)"
+        );
         let (api, api_declared) = api.into_parts();
         let (artifacts, artifact_declared) = artifacts.into_parts();
         let catalog = RouteCatalog {
@@ -164,7 +172,14 @@ impl RouterBuilder {
         let ops = health::routes()
             .method_not_allowed_fallback(method_not_allowed)
             .with_state(state.clone());
-        let api = api_group(api, &state, &in_flight, limit.as_ref(), guard.as_ref());
+        let api = api_group(
+            api,
+            &state,
+            &in_flight,
+            limit.as_ref(),
+            guard.as_ref(),
+            large_bodies,
+        );
         let artifacts = artifact_group(
             artifacts,
             &state,
@@ -200,12 +215,17 @@ fn api_group(
     in_flight: &Arc<Semaphore>,
     limit: Option<&LimitState>,
     guard: Option<&FailureGuardState>,
+    large_bodies: Arc<[crate::routes::LargeBody]>,
 ) -> Router {
     let settings = state.settings();
     let limits = BodyLimits {
         max_bytes: settings.max_body_bytes,
         idle: settings.body_idle_timeout,
         response_idle: false,
+        raised: large_bodies,
+        raised_max_bytes: settings
+            .max_blob_bytes
+            .saturating_add(crate::layers::LARGE_BODY_ENVELOPE_BYTES),
     };
     let routes = with_rate_limit(
         routes.method_not_allowed_fallback(method_not_allowed),
@@ -239,6 +259,8 @@ fn artifact_group(
         max_bytes: settings.max_blob_bytes,
         idle: settings.body_idle_timeout,
         response_idle: true,
+        raised: Arc::from([]),
+        raised_max_bytes: settings.max_blob_bytes,
     };
     let routes = with_rate_limit(
         routes.method_not_allowed_fallback(method_not_allowed),

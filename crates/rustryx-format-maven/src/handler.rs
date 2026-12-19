@@ -80,6 +80,17 @@ impl FormatHandler for MavenHandler {
         &[RepoFormat::Maven2]
     }
 
+    fn upload_form(&self) -> Option<rustryx_format_core::UploadForm> {
+        Some(crate::upload::form())
+    }
+
+    fn upload_path(
+        &self,
+        input: &rustryx_format_core::UploadInput<'_>,
+    ) -> Result<String, FormatError> {
+        crate::upload::path(input)
+    }
+
     fn classify(
         &self,
         _repository: &Repository,

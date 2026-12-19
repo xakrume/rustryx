@@ -9,6 +9,7 @@ use crate::context::FormatContext;
 use crate::error::FormatError;
 use crate::group::{GroupIndexMerger, GroupNameClaimer};
 use crate::request::{ArtifactRequest, RequestHead};
+use crate::upload::{UploadForm, UploadInput};
 
 /// What [`FormatHandler::render_error`] may use to build a protocol error body.
 #[derive(Debug, Clone, Copy)]
@@ -97,6 +98,28 @@ pub trait FormatHandler: Send + Sync + 'static {
     /// are not lost. Never put anything but those into the body.
     fn render_error(&self, error: &FormatError, info: &ErrorInfo<'_>) -> Response<Body> {
         error.to_generic_response(info.request_id)
+    }
+
+    /// The form the browser uploads with, or `None` when this format is published only by its
+    /// own client (the default). A format that returns `Some` must also implement
+    /// [`FormatHandler::upload_path`].
+    fn upload_form(&self) -> Option<UploadForm> {
+        None
+    }
+
+    /// The path a browser upload names, from the values of the form.
+    ///
+    /// The result is validated again by [`FormatHandler::classify`] when the synthetic `PUT`
+    /// goes through the engine, but a format should refuse here what its form cannot mean
+    /// (a path that is another document of the format, a bad extension).
+    ///
+    /// # Errors
+    /// [`FormatError::BadRequest`] naming the field that is wrong; the default refuses every
+    /// upload.
+    fn upload_path(&self, _input: &UploadInput<'_>) -> Result<String, FormatError> {
+        Err(FormatError::bad_request(
+            "this format cannot be uploaded from the browser",
+        ))
     }
 
     /// Whether a repository the caller may not see answers 404 (default, so its

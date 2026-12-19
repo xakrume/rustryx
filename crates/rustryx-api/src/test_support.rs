@@ -260,6 +260,8 @@ impl RouteModule for TestModule {
             .route("/api/search", Requires::Public, get(search))
             .route("/api/items/{id}", Requires::Public, get(item_by_id))
             .route("/api/body", Requires::Public, post(read_body))
+            .route("/api/body-large", Requires::Public, post(read_body))
+            .large_body(http::Method::POST, "/api/body-large")
             .route("/api/large", Requires::Public, get(large_json))
             .route("/api/authz", Requires::Repo(Action::Read), get(authz))
             .route("/api/csp", Requires::Public, get(own_csp))
