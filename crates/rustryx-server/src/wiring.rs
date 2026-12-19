@@ -51,8 +51,10 @@ mod registry_login;
 mod repositories;
 mod rpm_sync;
 mod scheduler;
+mod settings;
 mod sso;
 mod store;
+mod upload_schema;
 
 #[cfg(test)]
 mod catalog_search_tests;
@@ -421,6 +423,10 @@ fn management_modules(
             audit: Arc::clone(&repos.audit_read),
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
         })),
+        Arc::new(settings::SettingsModule::new(config)),
+        Arc::new(upload_schema::UploadSchemaModule::new(
+            config.limits.max_blob_bytes,
+        )),
         Arc::new(projects::ProjectsModule::new(projects::ProjectsDeps {
             projects: Arc::new(PgProjectRepo::new(pool.clone())),
             repositories: Arc::clone(&repos.repositories),
@@ -789,6 +795,8 @@ mod tests {
                 "browse",
                 "catalog",
                 "dashboard",
+                "settings",
+                "upload-schema",
                 "projects",
                 "ops",
             ]
