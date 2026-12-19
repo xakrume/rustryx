@@ -788,6 +788,7 @@ mod tests {
                 "compat-v1",
                 "browse",
                 "catalog",
+                "dashboard",
                 "projects",
                 "ops",
             ]
