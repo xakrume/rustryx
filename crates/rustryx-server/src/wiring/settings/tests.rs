@@ -164,9 +164,10 @@ async fn the_schema_describes_the_sections_the_page_builds_its_forms_from() {
         sections["security"]["properties"]["session_idle_timeout_secs"]["type"],
         "integer"
     );
+    // An unset base URL reads as null, so its type admits null.
     assert_eq!(
         sections["general"]["properties"]["base_url"]["type"],
-        "string"
+        json!(["string", "null"])
     );
 }
 
@@ -382,4 +383,39 @@ async fn the_version_follows_the_values() {
     other.auth.session.idle_timeout_secs = 901;
     let changed = get(&app(&other), "/api/v1/settings/security", Some(ADMIN)).await;
     assert_ne!(first.etag, changed.etag);
+}
+
+#[tokio::test]
+async fn the_version_is_compared_strongly_and_a_list_of_tags_may_name_it() {
+    let router = app(&configured());
+    let tag = get(&router, "/api/v1/settings/general", Some(ADMIN))
+        .await
+        .etag
+        .expect("etag");
+    let body = json!({"values": {}});
+
+    let weak = put(
+        &router,
+        "general",
+        Some(ADMIN),
+        Some(&format!("W/{tag}")),
+        body.clone(),
+    )
+    .await;
+    assert_eq!(
+        weak.status,
+        StatusCode::PRECONDITION_FAILED,
+        "{}",
+        weak.body
+    );
+
+    let listed = format!("\"old\", {tag}");
+    let found = put(&router, "general", Some(ADMIN), Some(&listed), body.clone()).await;
+    assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+
+    let any = put(&router, "general", Some(ADMIN), Some("*"), body.clone()).await;
+    assert_eq!(any.status, StatusCode::OK, "{}", any.body);
+
+    let unquoted = put(&router, "general", Some(ADMIN), Some("garbage"), body).await;
+    assert_eq!(unquoted.status, StatusCode::PRECONDITION_FAILED);
 }

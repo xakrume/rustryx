@@ -18,14 +18,17 @@ pub(super) enum Kind {
     Integer,
     Boolean,
     String,
+    /// A string that may be unset, which reads as `null`.
+    OptionalString,
 }
 
 impl Kind {
-    fn schema_type(self) -> &'static str {
+    fn schema_type(self) -> Value {
         match self {
-            Self::Integer => "integer",
-            Self::Boolean => "boolean",
-            Self::String => "string",
+            Self::Integer => json!("integer"),
+            Self::Boolean => json!("boolean"),
+            Self::String => json!("string"),
+            Self::OptionalString => json!(["string", "null"]),
         }
     }
 }
@@ -142,9 +145,9 @@ pub(super) fn from_config(config: &AppConfig) -> Vec<Section> {
                 field(
                     (
                         "base_url",
-                        Kind::String,
+                        Kind::OptionalString,
                         "Base URL",
-                        "The address users reach the server at. Client snippets and links use it. Empty means the address of the request.",
+                        "The address users reach the server at. Client snippets and links use it. When it is not set, the address of the request is used.",
                     ),
                     |c| json!(c.server.base_url),
                 ),
@@ -158,7 +161,7 @@ pub(super) fn from_config(config: &AppConfig) -> Vec<Section> {
                         "require_https",
                         Kind::Boolean,
                         "Require HTTPS",
-                        "Credentials are accepted only over HTTPS.",
+                        "Passwords sent over plain HTTP are refused.",
                     ),
                     |c| json!(c.server.require_https),
                 ),

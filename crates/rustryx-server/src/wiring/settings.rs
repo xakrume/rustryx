@@ -126,25 +126,32 @@ async fn read(
     Ok(versioned(find(&sections, &path.section)?))
 }
 
-/// Checks `If-Match` against the version of `section`. Missing is 428; a version that is not
-/// the current one is 412. `*` matches any version.
+/// Checks `If-Match` against the version of `section`. Missing is 428. The comparison is
+/// strong (RFC 9110): a weak tag never matches, `*` matches any version, and a list matches
+/// when one of its tags does. Anything else, including a malformed header, is 412.
 fn check_version(headers: &HeaderMap, section: &Section) -> Result<(), ApiError> {
-    let Some(raw) = headers.get(IF_MATCH) else {
+    if !headers.contains_key(IF_MATCH) {
         return Err(ApiError::new(
             StatusCode::PRECONDITION_REQUIRED,
             "precondition_required",
             "Send If-Match with the ETag you read",
         ));
-    };
-    let sent = raw.to_str().unwrap_or_default().trim();
-    let sent = sent.strip_prefix("W/").unwrap_or(sent);
-    if sent == "*" || sent == section.etag() {
+    }
+    let current = section.etag();
+    let matches = headers
+        .get_all(IF_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|tag| tag == "*" || tag == current);
+    if matches {
         return Ok(());
     }
     Err(ApiError::new(
         StatusCode::PRECONDITION_FAILED,
         "precondition_failed",
-        "The section changed. Reload it and try again",
+        "If-Match does not name the current version of the section. Reload it and try again",
     ))
 }
 
@@ -179,7 +186,7 @@ async fn update(
             StatusCode::CONFLICT,
             "setting_managed_by_config",
             format!(
-                "Set in the configuration file or the environment, not here: {}",
+                "Not editable here; change these in the configuration file or the environment: {}",
                 named.join(", ")
             ),
         ));
