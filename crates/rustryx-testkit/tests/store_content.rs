@@ -16,8 +16,8 @@ use rustryx_core::model::{
 };
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AssetRepo, BlobRepo, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, Page, PageRequest,
-    RepositoryRepo,
+    AssetRepo, BlobRepo, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, ContentStats, Page,
+    PageRequest, RepositoryRepo,
 };
 use rustryx_testkit::fixtures::{
     BLOB_STORE_ID, blob_record, blob_record_at, blob_store_def, repository,
@@ -939,4 +939,52 @@ async fn unavailable_store_fails_content_ports_too() {
     ));
     store.set_unavailable(false);
     assert!(RepositoryRepo::list(&store).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn content_stats_count_components_assets_and_distinct_blob_bytes() {
+    let store = MemStore::new();
+    let repo = hosted("counted");
+    let empty = hosted("empty");
+    RepositoryRepo::create(&store, &repo).await.unwrap();
+    RepositoryRepo::create(&store, &empty).await.unwrap();
+    let first = ComponentRepo::find_or_create(&store, &coordinate(repo.id, "a", "1"))
+        .await
+        .unwrap();
+    let second = ComponentRepo::find_or_create(&store, &coordinate(repo.id, "b", "1"))
+        .await
+        .unwrap();
+    let mut jar = new_asset(repo.id, "a/1/a.jar", &[0; 100]);
+    jar.component_id = Some(first.id);
+    store.publish(&jar).await.unwrap();
+    let mut pom = new_asset(repo.id, "a/1/a.pom", &[0; 20]);
+    pom.component_id = Some(first.id);
+    store.publish(&pom).await.unwrap();
+    // A file outside any component still counts for the repository.
+    store
+        .publish(&new_asset(repo.id, "loose", &[0; 5]))
+        .await
+        .unwrap();
+
+    let ids = [repo.id, empty.id];
+    let by_repo = ComponentRepo::repository_stats(&store, &ids).await.unwrap();
+    let counted = by_repo.get(&repo.id).copied().unwrap_or_default();
+    assert_eq!(
+        (counted.components, counted.assets, counted.size_bytes),
+        (2, 3, 125)
+    );
+    assert_eq!(
+        by_repo.get(&empty.id).copied().unwrap_or_default(),
+        ContentStats::default()
+    );
+
+    let by_component = ComponentRepo::component_stats(&store, &[first.id, second.id])
+        .await
+        .unwrap();
+    let first_stats = by_component.get(&first.id).copied().unwrap_or_default();
+    assert_eq!((first_stats.assets, first_stats.size_bytes), (2, 120));
+    assert_eq!(
+        by_component.get(&second.id).copied().unwrap_or_default(),
+        ContentStats::default()
+    );
 }

@@ -48,6 +48,13 @@ WORKDIR /src
 COPY . .
 COPY --from=ui /ui/dist ./ui/dist
 
+# Shown by /api/v1/system/info and the About page. The same build arguments as the
+# runtime labels; both are the commit's own, so a rebuild of one commit stays
+# byte-identical (OPS-80). Empty when a build is run without them.
+ARG REVISION
+ARG CREATED
+ENV RUSTRYX_BUILD_COMMIT=$REVISION RUSTRYX_BUILD_TIME=$CREATED
+
 # --locked: a Cargo.lock that does not match the manifests fails the build
 # instead of being silently rewritten (OPS-01).
 # Debug info is produced only to be split into rustryx.debug; the shipped binary

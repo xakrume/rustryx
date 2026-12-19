@@ -1,13 +1,17 @@
 //! Components and assets.
 
+use std::collections::{HashMap, HashSet};
+
 use async_trait::async_trait;
 use rustryx_core::error::{MutationError, StoreError};
-use rustryx_core::ids::{AssetId, ComponentId, RepositoryId};
+use rustryx_core::ids::{AssetId, BlobId, ComponentId, RepositoryId};
 use rustryx_core::model::{
     Asset, BlobRecord, Component, DownloadTick, NewAsset, NewAssetLink, NewComponent,
     PublishOutcome, WriteOptions,
 };
-use rustryx_core::ports::{AssetRepo, ComponentFilter, ComponentRepo, Page, PageRequest};
+use rustryx_core::ports::{
+    AssetRepo, ComponentFilter, ComponentRepo, ContentStats, Page, PageRequest,
+};
 use time::OffsetDateTime;
 
 use super::outbox::validate_drafts;
@@ -96,6 +100,51 @@ impl ComponentRepo for MemStore {
             .values()
             .find(|c| same_coordinate(c, new))
             .cloned())
+    }
+
+    async fn repository_stats(
+        &self,
+        ids: &[RepositoryId],
+    ) -> Result<HashMap<RepositoryId, ContentStats>, StoreError> {
+        let state = self.tables()?;
+        let mut stats: HashMap<RepositoryId, ContentStats> = HashMap::new();
+        let mut counted: HashSet<(RepositoryId, BlobId)> = HashSet::new();
+        for component in state.components.values() {
+            if ids.contains(&component.repository_id) {
+                stats.entry(component.repository_id).or_default().components += 1;
+            }
+        }
+        for asset in state.assets.values() {
+            if !ids.contains(&asset.repository_id) {
+                continue;
+            }
+            let entry = stats.entry(asset.repository_id).or_default();
+            entry.assets += 1;
+            if counted.insert((asset.repository_id, asset.blob_id)) {
+                entry.size_bytes = entry.size_bytes.saturating_add(asset.size_bytes);
+            }
+        }
+        Ok(stats)
+    }
+
+    async fn component_stats(
+        &self,
+        ids: &[ComponentId],
+    ) -> Result<HashMap<ComponentId, ContentStats>, StoreError> {
+        let state = self.tables()?;
+        let mut stats: HashMap<ComponentId, ContentStats> = HashMap::new();
+        let mut counted: HashSet<(ComponentId, BlobId)> = HashSet::new();
+        for asset in state.assets.values() {
+            let Some(component) = asset.component_id.filter(|id| ids.contains(id)) else {
+                continue;
+            };
+            let entry = stats.entry(component).or_default();
+            entry.assets += 1;
+            if counted.insert((component, asset.blob_id)) {
+                entry.size_bytes = entry.size_bytes.saturating_add(asset.size_bytes);
+            }
+        }
+        Ok(stats)
     }
 
     async fn list(

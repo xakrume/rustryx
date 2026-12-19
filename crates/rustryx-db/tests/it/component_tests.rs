@@ -439,3 +439,66 @@ async fn delete_checked_cascades_announces_and_reports_a_missing_component() {
         .unwrap();
     assert_eq!(kinds, 1, "a delete that found nothing announces nothing");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn content_stats_count_rows_and_distinct_blob_bytes() {
+    let db = TestDb::new().await;
+    let store = db.store().await;
+    let (bs, repo) = seed_repository(&store).await;
+    let (_, empty) = seed_repository(&store).await;
+    let first = store
+        .components
+        .find_or_create(&new_component(
+            repo.id,
+            Some("com.acme"),
+            "app",
+            Some("1.0"),
+        ))
+        .await
+        .unwrap();
+    let second = store
+        .components
+        .find_or_create(&new_component(
+            repo.id,
+            Some("com.acme"),
+            "lib",
+            Some("1.0"),
+        ))
+        .await
+        .unwrap();
+    let mut jar = new_asset(repo.id, "app/1.0/app.jar", blob(bs.id, 100));
+    jar.component_id = Some(first.id);
+    store.assets.publish(&jar).await.unwrap();
+    let mut pom = new_asset(repo.id, "app/1.0/app.pom", blob(bs.id, 20));
+    pom.component_id = Some(first.id);
+    store.assets.publish(&pom).await.unwrap();
+    // Outside any component: counted for the repository only.
+    store
+        .assets
+        .publish(&new_asset(repo.id, "loose", blob(bs.id, 5)))
+        .await
+        .unwrap();
+
+    let by_repo = store
+        .components
+        .repository_stats(&[repo.id, empty.id])
+        .await
+        .unwrap();
+    let counted = by_repo[&repo.id];
+    assert_eq!(
+        (counted.components, counted.assets, counted.size_bytes),
+        (2, 3, 125)
+    );
+    let none = by_repo[&empty.id];
+    assert_eq!((none.components, none.assets, none.size_bytes), (0, 0, 0));
+
+    let by_component = store
+        .components
+        .component_stats(&[first.id, second.id])
+        .await
+        .unwrap();
+    let first_stats = by_component[&first.id];
+    assert_eq!((first_stats.assets, first_stats.size_bytes), (2, 120));
+    // A component without assets is absent: read it as zero.
+    assert!(!by_component.contains_key(&second.id));
+}

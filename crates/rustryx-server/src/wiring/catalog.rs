@@ -100,11 +100,6 @@ impl RouteModule for CatalogModule {
                 get(system_status).with_state(state.clone()),
             )
             .route(
-                "/api/v1/dashboard/summary",
-                Requires::Public,
-                get(dashboard).with_state(state.clone()),
-            )
-            .route(
                 "/api/v1/users",
                 Requires::Admin,
                 get(users).with_state(state.clone()),
@@ -205,7 +200,7 @@ async fn system_info() -> Json<Value> {
         "name": "rustryx",
         "version": env!("CARGO_PKG_VERSION"),
         "license": "MIT",
-        "build": { "commit": null, "built_at": null, "profile": "release" },
+        "build": super::build_info::build(),
         "supply_chain": { "sbom_url": null, "signature_hint": null },
         "third_party_licenses_url": null,
         "banner": null
@@ -256,51 +251,6 @@ async fn system_status(
             "advisories": []
         }
     }))
-}
-
-async fn dashboard(
-    State(api): State<CatalogApi>,
-    RequestPrincipal(principal): RequestPrincipal,
-) -> Result<Json<Value>, ApiError> {
-    let repos = api.repositories.list().await?;
-    let mut by_format = serde_json::Map::new();
-    let mut by_type = serde_json::Map::new();
-    let mut offline = 0_u64;
-    for repository in &repos {
-        if !repository.online {
-            offline += 1;
-        }
-        bump(&mut by_format, repository.format.as_str());
-        bump(&mut by_type, repository.repo_type.as_str());
-    }
-    let admin = !principal.is_anonymous();
-    Ok(Json(json!({
-        "public_only": principal.is_anonymous(),
-        "repositories": {
-            "total": repos.len(),
-            "offline": offline,
-            "by_format": by_format,
-            "by_type": by_type
-        },
-        "storage": if admin {
-            json!([{ "blob_store": "default", "used_bytes": 0, "quota_bytes": null, "health": "ok" }])
-        } else {
-            Value::Null
-        },
-        "recent_activity": if admin { json!([]) } else { Value::Null },
-        "failed_tasks": if admin { json!([]) } else { Value::Null },
-        "setup_checklist": if admin {
-            json!([
-                { "id": "create_blob_store", "done": true, "link": "/admin/blob-stores" },
-                { "id": "create_repository", "done": !repos.is_empty(), "link": "/repositories" },
-                { "id": "set_base_url", "done": false, "link": "/admin/system/status" },
-                { "id": "create_token", "done": false, "link": "/me/tokens" }
-            ])
-        } else {
-            Value::Null
-        },
-        "degraded": if admin { json!(false) } else { Value::Null }
-    })))
 }
 
 async fn users(
@@ -527,10 +477,13 @@ async fn search_components(
         )
         .await?;
     let repos = api.repositories.list().await?;
+    let ids: Vec<_> = page.items.iter().map(|component| component.id).collect();
+    let stats = api.components.component_stats(&ids).await?;
     let items: Vec<Value> = page
         .items
         .into_iter()
         .map(|component| {
+            let counted = stats.get(&component.id).copied().unwrap_or_default();
             let name = repos
                 .iter()
                 .find(|repository| repository.id == component.repository_id)
@@ -546,8 +499,8 @@ async fn search_components(
                 "created_at": stamp(component.created_at),
                 "updated_at": stamp(component.updated_at),
                 "repository": name,
-                "asset_count": 0,
-                "size_bytes": 0,
+                "asset_count": counted.assets,
+                "size_bytes": counted.size_bytes,
                 "attributes_summary": {}
             })
         })
@@ -685,11 +638,6 @@ fn format_label(format: RepoFormat) -> &'static str {
         RepoFormat::Apk => "APK (Alpine)",
         _ => "Other",
     }
-}
-
-fn bump(map: &mut serde_json::Map<String, Value>, key: &str) {
-    let count = map.get(key).and_then(Value::as_u64).unwrap_or(0) + 1;
-    map.insert(key.to_owned(), json!(count));
 }
 
 fn stamp(time: OffsetDateTime) -> String {

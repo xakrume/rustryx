@@ -48,17 +48,46 @@ fn blocked(detail: &str) -> FormatError {
 /// slash PEP 503 requires.
 fn page_url(remote_url: &str, name: Option<&ProjectName>) -> Result<Url, FormatError> {
     let mut url = Url::parse(remote_url).map_err(|_| blocked("remote_url is not a valid url"))?;
+    let has_index = ends_in_simple(&url);
     {
         let mut segments = url
             .path_segments_mut()
             .map_err(|()| blocked("remote_url cannot be used as a base"))?;
-        segments.pop_if_empty().push("simple");
+        segments.pop_if_empty();
+        if !has_index {
+            segments.push("simple");
+        }
         if let Some(name) = name {
             segments.push(name.as_str());
         }
         segments.push("");
     }
     Ok(url)
+}
+
+/// True when `remote_url` already points at the simple index (`https://pypi.org/simple`, the form
+/// `docs/format-pypi.md` gives), so `simple/` must not be appended a second time: the upstream
+/// would answer `/simple/simple/<project>/` with 404.
+fn ends_in_simple(remote: &Url) -> bool {
+    remote
+        .path_segments()
+        .and_then(|segments| segments.rev().find(|segment| !segment.is_empty()))
+        == Some("simple")
+}
+
+/// What to append to `remote_url` to reach the root index (`name` is `None`) or the page of
+/// `name`. The cache key stays `simple/...` in both forms.
+fn index_path(remote_url: &str, name: Option<&ProjectName>) -> Result<UpstreamPath, FormatError> {
+    let remote = Url::parse(remote_url).map_err(|_| blocked("remote_url is not a valid url"))?;
+    Ok(match (ends_in_simple(&remote), name) {
+        (true, Some(name)) => UpstreamPath::Decoded(trailing_slash_path(&format!("{name}/"))?),
+        // The root index is the remote itself. `Encoded` keeps the trailing slash the index needs.
+        (true, None) => UpstreamPath::Encoded("/".to_owned()),
+        (false, Some(name)) => {
+            UpstreamPath::Decoded(trailing_slash_path(&format!("simple/{name}/"))?)
+        }
+        (false, None) => UpstreamPath::Decoded(trailing_slash_path("simple/")?),
+    })
 }
 
 fn trailing_slash_path(text: &str) -> Result<NormalizedPath, FormatError> {
@@ -165,11 +194,11 @@ fn upstream_target(file_url: &str, remote: &Url) -> Option<(String, Option<Strin
 impl PypiHandler {
     fn upstream_fetch<'a>(
         req: &'a ArtifactRequest,
-        path: &NormalizedPath,
+        path: UpstreamPath,
         cache_path: &str,
     ) -> ProxyFetch<'a> {
         ProxyFetch::new(req)
-            .upstream_path(UpstreamPath::Decoded(path.clone()))
+            .upstream_path(path)
             .accept(HeaderValue::from_static(UPSTREAM_ACCEPT))
             .cache_path(cache_path)
     }
@@ -189,8 +218,8 @@ impl PypiHandler {
             .map(|config| config.remote_url.clone())
             .ok_or_else(|| FormatError::internal("proxy repository without proxy settings"))?;
         let base = page_url(&remote, Some(name))?;
-        let path = trailing_slash_path(&format!("simple/{name}/"))?;
-        let fetch = Self::upstream_fetch(req, &path, &format!("simple/{name}"));
+        let path = index_path(&remote, Some(name))?;
+        let fetch = Self::upstream_fetch(req, path, &format!("simple/{name}"));
         let document = cx.proxy().fetch_document(fetch).await?;
         let (body, content_type) = (document.body.clone(), document.content_type.clone());
         let project = name.to_string();
@@ -216,8 +245,14 @@ impl PypiHandler {
         cx: &FormatContext,
         req: &ArtifactRequest,
     ) -> Result<(RootPage, CachedDocument), FormatError> {
-        let path = trailing_slash_path("simple/")?;
-        let fetch = Self::upstream_fetch(req, &path, "simple");
+        let remote = cx
+            .repository()
+            .proxy
+            .as_ref()
+            .map(|config| config.remote_url.clone())
+            .ok_or_else(|| FormatError::internal("proxy repository without proxy settings"))?;
+        let path = index_path(&remote, None)?;
+        let fetch = Self::upstream_fetch(req, path, "simple");
         let document = cx.proxy().fetch_document(fetch).await?;
         let (body, content_type) = (document.body.clone(), document.content_type.clone());
         let root = self
@@ -384,6 +419,57 @@ mod tests {
         assert!(page_url("not a url", None).is_err());
         assert!(page_url("mailto:x@y", None).is_err());
     }
+
+    #[test]
+    fn a_remote_url_that_already_ends_in_simple_is_not_extended_twice() {
+        // The form `docs/format-pypi.md` gives for `remote_url`.
+        for remote in ["https://pypi.org/simple", "https://pypi.org/simple/"] {
+            assert_eq!(
+                page_url(remote, Some(&name("pip"))).unwrap().as_str(),
+                "https://pypi.org/simple/pip/",
+                "{remote}"
+            );
+            assert_eq!(
+                page_url(remote, None).unwrap().as_str(),
+                "https://pypi.org/simple/",
+                "{remote}"
+            );
+            assert_eq!(
+                index_path(remote, Some(&name("pip"))).unwrap(),
+                UpstreamPath::Decoded(NormalizedPath::parse_with("pip/", &RULES).unwrap()),
+                "{remote}"
+            );
+            assert_eq!(
+                index_path(remote, None).unwrap(),
+                UpstreamPath::Encoded("/".to_owned()),
+                "{remote}"
+            );
+        }
+        // A remote that is only the host or a parent keeps the old behaviour.
+        assert_eq!(
+            index_path("https://up.test/pypi", Some(&name("pip"))).unwrap(),
+            UpstreamPath::Decoded(NormalizedPath::parse_with("simple/pip/", &RULES).unwrap())
+        );
+        assert_eq!(
+            index_path("https://up.test", None).unwrap(),
+            UpstreamPath::Decoded(NormalizedPath::parse_with("simple/", &RULES).unwrap())
+        );
+        // `simple` as a middle segment is not the index.
+        assert_eq!(
+            page_url("https://up.test/simple/pypi", None)
+                .unwrap()
+                .as_str(),
+            "https://up.test/simple/pypi/simple/"
+        );
+    }
+
+    const RULES: PathRules = PathRules {
+        max_len: 2048,
+        max_segment_len: 255,
+        allow_trailing_slash: true,
+        allow_encoded_slash: false,
+        allow_empty: true,
+    };
 
     #[test]
     fn upstream_targets_must_stay_below_remote_url() {

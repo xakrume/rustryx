@@ -113,6 +113,18 @@ mod tests {
     }
 
     #[test]
+    fn a_slash_alone_asks_for_the_base_itself_with_a_trailing_slash() {
+        // The PyPI root index when `remote_url` is `https://pypi.org/simple`.
+        let url = build_upstream_url(
+            &base("https://pypi.org/simple"),
+            &UpstreamPath::Encoded("/".to_owned()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(url.as_str(), "https://pypi.org/simple/");
+    }
+
+    #[test]
     fn encodes_segments_and_keeps_unusual_characters_harmless() {
         let url =
             build_upstream_url(&base("https://h.example/r/"), &decoded("a b/c+d/é"), None).unwrap();
