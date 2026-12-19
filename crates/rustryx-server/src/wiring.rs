@@ -411,6 +411,7 @@ fn management_modules(
             routing_rules: Arc::clone(&repos.routing_rules),
             components: Arc::clone(&repos.components),
             clock: Arc::clone(&repos.clock),
+            rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
             anonymous_enabled: config.auth.anonymous_enabled,
         })),
         Arc::new(dashboard::DashboardModule::new(dashboard::DashboardDeps {

@@ -4,6 +4,7 @@
 //! answer an empty page until those stores are mounted here: the page renders
 //! its empty state instead of `route_not_found`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,11 +17,12 @@ use rustryx_api::{
     Requires, RouteModule, RouteSet,
 };
 use rustryx_auth::tokens::{self, TokenSpec};
-use rustryx_core::identity::{IdpProvider, User, UserSource};
+use rustryx_core::identity::{Action, IdpProvider, User, UserSource};
 use rustryx_core::model::RepoFormat;
 use rustryx_core::ports::{
-    Clock, ComponentFilter, ComponentRepo, IdpMappingRepo, PageRequest, PrivilegeRepo,
-    RepositoryRepo, RoleRepo, RoutingRuleRepo, SelectorRepo, TokenRepo, UserRepo,
+    Clock, ComponentFilter, ComponentRepo, Decision, IdpMappingRepo, PageRequest, PrivilegeRepo,
+    RbacChecker, RepositoryRepo, ResourceRef, RoleRepo, RoutingRuleRepo, SelectorRepo, TokenRepo,
+    UserRepo,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -49,6 +51,8 @@ pub struct CatalogDeps {
     pub components: Arc<dyn ComponentRepo>,
     /// Clock for new tokens.
     pub clock: Arc<dyn Clock>,
+    /// Decides which repositories a search caller may browse.
+    pub rbac: Arc<dyn RbacChecker>,
     /// `auth.anonymous_enabled`.
     pub anonymous_enabled: bool,
 }
@@ -74,6 +78,7 @@ impl CatalogModule {
                 routing_rules: deps.routing_rules,
                 components: deps.components,
                 clock: deps.clock,
+                rbac: deps.rbac,
                 anonymous_enabled: deps.anonymous_enabled,
             },
         }
@@ -169,6 +174,7 @@ struct CatalogApi {
     routing_rules: Arc<dyn RoutingRuleRepo>,
     components: Arc<dyn ComponentRepo>,
     clock: Arc<dyn Clock>,
+    rbac: Arc<dyn RbacChecker>,
     anonymous_enabled: bool,
 }
 
@@ -458,6 +464,7 @@ async fn mappings(
 
 async fn search_components(
     State(api): State<CatalogApi>,
+    RequestPrincipal(principal): RequestPrincipal,
     ApiQuery(query): ApiQuery<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let page = api
@@ -477,10 +484,35 @@ async fn search_components(
         )
         .await?;
     let repos = api.repositories.list().await?;
-    let ids: Vec<_> = page.items.iter().map(|component| component.id).collect();
-    let stats = api.components.component_stats(&ids).await?;
-    let items: Vec<Value> = page
+    // A hit of a repository the caller may not browse is dropped, so a page may hold fewer
+    // items than `limit`, like `GET /components`. Counters are read only for what stays.
+    let admin = api
+        .rbac
+        .is_admin(&principal)
+        .await
+        .map_err(ApiError::from)?;
+    let mut browsable = HashMap::new();
+    for repository in &repos {
+        let allowed = admin || {
+            let resource = ResourceRef::for_repository(repository, "");
+            matches!(
+                api.rbac
+                    .check(&principal, Action::Browse, &resource)
+                    .await
+                    .map_err(ApiError::from)?,
+                Decision::Allow
+            )
+        };
+        browsable.insert(repository.id, allowed);
+    }
+    let visible: Vec<_> = page
         .items
+        .into_iter()
+        .filter(|component| browsable.get(&component.repository_id) == Some(&true))
+        .collect();
+    let ids: Vec<_> = visible.iter().map(|component| component.id).collect();
+    let stats = api.components.component_stats(&ids).await?;
+    let items: Vec<Value> = visible
         .into_iter()
         .map(|component| {
             let counted = stats.get(&component.id).copied().unwrap_or_default();
