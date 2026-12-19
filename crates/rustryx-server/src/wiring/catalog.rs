@@ -223,7 +223,7 @@ async fn formats() -> Json<Value> {
                 "label": format_label(format),
                 "supports": { "hosted": true, "proxy": true, "group": true },
                 "default_write_policy": "allow_once",
-                "uploadable_in_ui": false,
+                "uploadable_in_ui": super::upload_schema::uploadable_in_ui(format),
                 "cleanup_criteria": [],
                 "config_schema": {},
                 "client_ids": []
