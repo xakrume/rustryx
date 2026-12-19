@@ -181,6 +181,11 @@ by a content type that contains `json`, or by a body whose first non-space byte 
 Relative links are resolved against the upstream page URL (and `<base href>` on top of that).
 Targets that are not `http` or `https` are dropped.
 
+`remote_url` may name the host (`https://up.test`), a prefix (`https://up.test/pypi`), or the
+index itself (`https://pypi.org/simple`, with or without a trailing slash). When its last path
+segment is `simple` the proxy does not append `simple/` again: project pages are
+`<remote_url>/<project>/` and the root index is `<remote_url>/`.
+
 The page the client sees uses this repository's URLs
 (`<origin>/packages/<normalized>/<filename>`), keeps only file names that parse as a
 distribution of that project, and keeps the first copy of a duplicated file name. The name in

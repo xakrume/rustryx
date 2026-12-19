@@ -1,5 +1,6 @@
 //! [`ComponentRepo`] on `PostgreSQL`.
 
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use async_trait::async_trait;
@@ -7,7 +8,7 @@ use rustryx_core::StoreError;
 use rustryx_core::error::MutationError;
 use rustryx_core::ids::{ComponentId, RepositoryId, UserId};
 use rustryx_core::model::{Component, NewComponent, RepoFormat, WriteOptions};
-use rustryx_core::ports::{ComponentFilter, ComponentRepo, Page, PageRequest};
+use rustryx_core::ports::{ComponentFilter, ComponentRepo, ContentStats, Page, PageRequest};
 use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -105,6 +106,28 @@ impl PgComponentRepo {
     }
 }
 
+#[derive(Debug, FromRow)]
+struct StatsRow {
+    id: Uuid,
+    components: i64,
+    assets: i64,
+    size_bytes: i64,
+}
+
+impl StatsRow {
+    fn into_stats(self, what: &'static str) -> Result<(Uuid, ContentStats), StoreError> {
+        let count = |value: i64| u64::try_from(value).map_err(|_| corrupt(what));
+        Ok((
+            self.id,
+            ContentStats {
+                components: count(self.components)?,
+                assets: count(self.assets)?,
+                size_bytes: count(self.size_bytes)?,
+            },
+        ))
+    }
+}
+
 #[async_trait]
 impl ComponentRepo for PgComponentRepo {
     /// Read first, insert second: the common case (the component exists) is one indexed read
@@ -158,6 +181,63 @@ impl ComponentRepo for PgComponentRepo {
 
     async fn find(&self, new: &NewComponent) -> Result<Option<Component>, StoreError> {
         self.find_row(new).await
+    }
+
+    /// One statement for all ids. Bytes count DISTINCT blobs, like
+    /// `BlobRepo::used_bytes_by_repository`: two assets sharing a blob occupy the space once.
+    async fn repository_stats(
+        &self,
+        ids: &[RepositoryId],
+    ) -> Result<HashMap<RepositoryId, ContentStats>, StoreError> {
+        let ids: Vec<Uuid> = ids.iter().map(RepositoryId::as_uuid).collect();
+        let rows = sqlx::query_as::<_, StatsRow>(
+            "SELECT r.id, \
+             (SELECT COUNT(*) FROM components c WHERE c.repository_id = r.id)::bigint \
+                 AS components, \
+             (SELECT COUNT(*) FROM assets a WHERE a.repository_id = r.id)::bigint AS assets, \
+             COALESCE((SELECT SUM(b.size_bytes) FROM blobs b WHERE b.id IN \
+                 (SELECT a.blob_id FROM assets a WHERE a.repository_id = r.id)), 0)::bigint \
+                 AS size_bytes \
+             FROM repositories r WHERE r.id = ANY($1)",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_err("count repository content", e))?;
+        rows.into_iter()
+            .map(|row| {
+                row.into_stats("repository stats")
+                    .map(|(id, stats)| (RepositoryId::from_uuid(id), stats))
+            })
+            .collect()
+    }
+
+    async fn component_stats(
+        &self,
+        ids: &[ComponentId],
+    ) -> Result<HashMap<ComponentId, ContentStats>, StoreError> {
+        let ids: Vec<Uuid> = ids.iter().map(ComponentId::as_uuid).collect();
+        // `rn = 1` marks the first asset of each (component, blob) pair, so a blob shared by
+        // two assets of one component is summed once.
+        let rows = sqlx::query_as::<_, StatsRow>(
+            "SELECT a.component_id AS id, 0::bigint AS components, COUNT(*)::bigint AS assets, \
+             COALESCE(SUM(b.size_bytes) FILTER (WHERE a.rn = 1), 0)::bigint AS size_bytes \
+             FROM (SELECT component_id, blob_id, ROW_NUMBER() OVER \
+                       (PARTITION BY component_id, blob_id ORDER BY id) AS rn \
+                   FROM assets WHERE component_id = ANY($1)) a \
+             JOIN blobs b ON b.id = a.blob_id \
+             GROUP BY a.component_id",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_err("count component content", e))?;
+        rows.into_iter()
+            .map(|row| {
+                row.into_stats("component stats")
+                    .map(|(id, stats)| (ComponentId::from_uuid(id), stats))
+            })
+            .collect()
     }
 
     /// Ordered by id (`UUIDv7`, so by creation time) because that is the one order a keyset

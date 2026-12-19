@@ -4,6 +4,7 @@
 //! answer an empty page until those stores are mounted here: the page renders
 //! its empty state instead of `route_not_found`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,11 +17,12 @@ use rustryx_api::{
     Requires, RouteModule, RouteSet,
 };
 use rustryx_auth::tokens::{self, TokenSpec};
-use rustryx_core::identity::{IdpProvider, User, UserSource};
+use rustryx_core::identity::{Action, IdpProvider, User, UserSource};
 use rustryx_core::model::RepoFormat;
 use rustryx_core::ports::{
-    Clock, ComponentFilter, ComponentRepo, IdpMappingRepo, PageRequest, PrivilegeRepo,
-    RepositoryRepo, RoleRepo, RoutingRuleRepo, SelectorRepo, TokenRepo, UserRepo,
+    Clock, ComponentFilter, ComponentRepo, Decision, IdpMappingRepo, PageRequest, PrivilegeRepo,
+    RbacChecker, RepositoryRepo, ResourceRef, RoleRepo, RoutingRuleRepo, SelectorRepo, TokenRepo,
+    UserRepo,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -49,6 +51,8 @@ pub struct CatalogDeps {
     pub components: Arc<dyn ComponentRepo>,
     /// Clock for new tokens.
     pub clock: Arc<dyn Clock>,
+    /// Decides which repositories a search caller may browse.
+    pub rbac: Arc<dyn RbacChecker>,
     /// `auth.anonymous_enabled`.
     pub anonymous_enabled: bool,
 }
@@ -74,6 +78,7 @@ impl CatalogModule {
                 routing_rules: deps.routing_rules,
                 components: deps.components,
                 clock: deps.clock,
+                rbac: deps.rbac,
                 anonymous_enabled: deps.anonymous_enabled,
             },
         }
@@ -98,11 +103,6 @@ impl RouteModule for CatalogModule {
                 "/api/v1/system/status",
                 Requires::Admin,
                 get(system_status).with_state(state.clone()),
-            )
-            .route(
-                "/api/v1/dashboard/summary",
-                Requires::Public,
-                get(dashboard).with_state(state.clone()),
             )
             .route(
                 "/api/v1/users",
@@ -174,6 +174,7 @@ struct CatalogApi {
     routing_rules: Arc<dyn RoutingRuleRepo>,
     components: Arc<dyn ComponentRepo>,
     clock: Arc<dyn Clock>,
+    rbac: Arc<dyn RbacChecker>,
     anonymous_enabled: bool,
 }
 
@@ -205,7 +206,7 @@ async fn system_info() -> Json<Value> {
         "name": "rustryx",
         "version": env!("CARGO_PKG_VERSION"),
         "license": "MIT",
-        "build": { "commit": null, "built_at": null, "profile": "release" },
+        "build": super::build_info::build(),
         "supply_chain": { "sbom_url": null, "signature_hint": null },
         "third_party_licenses_url": null,
         "banner": null
@@ -256,51 +257,6 @@ async fn system_status(
             "advisories": []
         }
     }))
-}
-
-async fn dashboard(
-    State(api): State<CatalogApi>,
-    RequestPrincipal(principal): RequestPrincipal,
-) -> Result<Json<Value>, ApiError> {
-    let repos = api.repositories.list().await?;
-    let mut by_format = serde_json::Map::new();
-    let mut by_type = serde_json::Map::new();
-    let mut offline = 0_u64;
-    for repository in &repos {
-        if !repository.online {
-            offline += 1;
-        }
-        bump(&mut by_format, repository.format.as_str());
-        bump(&mut by_type, repository.repo_type.as_str());
-    }
-    let admin = !principal.is_anonymous();
-    Ok(Json(json!({
-        "public_only": principal.is_anonymous(),
-        "repositories": {
-            "total": repos.len(),
-            "offline": offline,
-            "by_format": by_format,
-            "by_type": by_type
-        },
-        "storage": if admin {
-            json!([{ "blob_store": "default", "used_bytes": 0, "quota_bytes": null, "health": "ok" }])
-        } else {
-            Value::Null
-        },
-        "recent_activity": if admin { json!([]) } else { Value::Null },
-        "failed_tasks": if admin { json!([]) } else { Value::Null },
-        "setup_checklist": if admin {
-            json!([
-                { "id": "create_blob_store", "done": true, "link": "/admin/blob-stores" },
-                { "id": "create_repository", "done": !repos.is_empty(), "link": "/repositories" },
-                { "id": "set_base_url", "done": false, "link": "/admin/system/status" },
-                { "id": "create_token", "done": false, "link": "/me/tokens" }
-            ])
-        } else {
-            Value::Null
-        },
-        "degraded": if admin { json!(false) } else { Value::Null }
-    })))
 }
 
 async fn users(
@@ -508,6 +464,7 @@ async fn mappings(
 
 async fn search_components(
     State(api): State<CatalogApi>,
+    RequestPrincipal(principal): RequestPrincipal,
     ApiQuery(query): ApiQuery<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let page = api
@@ -527,10 +484,38 @@ async fn search_components(
         )
         .await?;
     let repos = api.repositories.list().await?;
-    let items: Vec<Value> = page
+    // A hit of a repository the caller may not browse is dropped, so a page may hold fewer
+    // items than `limit`, like `GET /components`. Counters are read only for what stays.
+    let admin = api
+        .rbac
+        .is_admin(&principal)
+        .await
+        .map_err(ApiError::from)?;
+    let mut browsable = HashMap::new();
+    for repository in &repos {
+        let allowed = admin || {
+            let resource = ResourceRef::for_repository(repository, "");
+            matches!(
+                api.rbac
+                    .check(&principal, Action::Browse, &resource)
+                    .await
+                    .map_err(ApiError::from)?,
+                Decision::Allow
+            )
+        };
+        browsable.insert(repository.id, allowed);
+    }
+    let visible: Vec<_> = page
         .items
         .into_iter()
+        .filter(|component| browsable.get(&component.repository_id) == Some(&true))
+        .collect();
+    let ids: Vec<_> = visible.iter().map(|component| component.id).collect();
+    let stats = api.components.component_stats(&ids).await?;
+    let items: Vec<Value> = visible
+        .into_iter()
         .map(|component| {
+            let counted = stats.get(&component.id).copied().unwrap_or_default();
             let name = repos
                 .iter()
                 .find(|repository| repository.id == component.repository_id)
@@ -546,8 +531,8 @@ async fn search_components(
                 "created_at": stamp(component.created_at),
                 "updated_at": stamp(component.updated_at),
                 "repository": name,
-                "asset_count": 0,
-                "size_bytes": 0,
+                "asset_count": counted.assets,
+                "size_bytes": counted.size_bytes,
                 "attributes_summary": {}
             })
         })
@@ -685,11 +670,6 @@ fn format_label(format: RepoFormat) -> &'static str {
         RepoFormat::Apk => "APK (Alpine)",
         _ => "Other",
     }
-}
-
-fn bump(map: &mut serde_json::Map<String, Value>, key: &str) {
-    let count = map.get(key).and_then(Value::as_u64).unwrap_or(0) + 1;
-    map.insert(key.to_owned(), json!(count));
 }
 
 fn stamp(time: OffsetDateTime) -> String {

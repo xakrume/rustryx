@@ -20,6 +20,7 @@
 //!   role); deleting a privilege removes its links to roles. A group mapping that names the
 //!   role is a `Conflict`, as is a selector that a privilege references.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -241,6 +242,18 @@ pub struct ComponentFilter {
     pub query: Option<String>,
 }
 
+/// What a repository or a component holds, as the catalog counts it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContentStats {
+    /// Components. For one component this stays zero: it is the container being counted.
+    pub components: u64,
+    /// Assets.
+    pub assets: u64,
+    /// Sum of `size_bytes` over distinct blobs the assets reference: two assets sharing a
+    /// blob occupy the space once.
+    pub size_bytes: u64,
+}
+
 /// Components.
 #[async_trait]
 pub trait ComponentRepo: Send + Sync {
@@ -257,6 +270,27 @@ pub trait ComponentRepo: Send + Sync {
         filter: &ComponentFilter,
         page: &PageRequest,
     ) -> Result<Page<Component>, StoreError>;
+    /// Counts for each of `ids` in one pass; an id with no content may be absent, read it as
+    /// the default (zero) value. Provided: the default fails with `StoreError::Invalid`,
+    /// never with zeros, because a screen would show a full repository as empty.
+    async fn repository_stats(
+        &self,
+        _ids: &[RepositoryId],
+    ) -> Result<HashMap<RepositoryId, ContentStats>, StoreError> {
+        Err(StoreError::Invalid(
+            "repository_stats is not supported by this store".to_owned(),
+        ))
+    }
+    /// Asset count and distinct blob bytes for each of `ids` in one pass; a component without
+    /// assets is absent. Provided: fails with `StoreError::Invalid`, like `repository_stats`.
+    async fn component_stats(
+        &self,
+        _ids: &[ComponentId],
+    ) -> Result<HashMap<ComponentId, ContentStats>, StoreError> {
+        Err(StoreError::Invalid(
+            "component_stats is not supported by this store".to_owned(),
+        ))
+    }
     /// Deletes the component and its assets. Blobs are left for GC. The SQL guards (immutable,
     /// hold, read only) apply: a violation surfaces as `StoreError::Conflict`.
     async fn delete(&self, id: ComponentId) -> Result<(), StoreError>;

@@ -27,8 +27,8 @@ use rustryx_core::model::{
 };
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AuditSink, BlobRepo, BlobStoreRepo, Clock, Decision, RbacChecker, RepositoryRepo, ResourceRef,
-    ScanRepo,
+    AuditSink, BlobRepo, BlobStoreRepo, Clock, ComponentRepo, ContentStats, Decision, RbacChecker,
+    RepositoryRepo, ResourceRef, ScanRepo,
 };
 use rustryx_core::scan::{LicenseBuckets, RepositoryHealth};
 use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
@@ -75,6 +75,7 @@ impl RepositoriesModule {
                 upstream: http.upstream,
                 scans: None,
                 blobs: None,
+                components: None,
                 audit: None,
             },
         }
@@ -95,6 +96,14 @@ impl RepositoriesModule {
     #[must_use]
     pub fn with_blobs(mut self, blobs: Arc<dyn BlobRepo>) -> Self {
         self.state.blobs = Some(blobs);
+        self
+    }
+
+    /// Source of `include=stats` counters. Without it every counter reads zero, so the
+    /// composition root always passes it.
+    #[must_use]
+    pub fn with_components(mut self, components: Arc<dyn ComponentRepo>) -> Self {
+        self.state.components = Some(components);
         self
     }
 
@@ -181,6 +190,7 @@ struct RepoApi {
     upstream: UpstreamUrlPolicy,
     scans: Option<Arc<dyn ScanRepo>>,
     blobs: Option<Arc<dyn BlobRepo>>,
+    components: Option<Arc<dyn ComponentRepo>>,
     #[allow(
         dead_code,
         reason = "wired by the composition root for later repository events"
@@ -424,10 +434,21 @@ async fn list(
     } else {
         HashMap::new()
     };
+    let content = if with_stats {
+        content_by_id(&api, &rows).await?
+    } else {
+        HashMap::new()
+    };
     let mut items = Vec::with_capacity(rows.len());
     for repository in &rows {
         let row = health.get(&repository.id);
-        items.push(view(&api, &principal, repository, &origin, with_stats, row).await?);
+        let counted = content.get(&repository.id).copied().unwrap_or_default();
+        items.push(
+            view(
+                &api, &principal, repository, &origin, with_stats, row, counted,
+            )
+            .await?,
+        );
     }
     Ok(Json(Page { items, next }))
 }
@@ -446,6 +467,7 @@ async fn get_one(
     let origin = public_origin(&api, &headers)?;
     let repository = load_visible(&api, &principal, &path.name).await?;
     let health = health_by_id(&api).await?;
+    let content = content_by_id(&api, std::slice::from_ref(&repository)).await?;
     let body = view(
         &api,
         &principal,
@@ -453,6 +475,7 @@ async fn get_one(
         &origin,
         true,
         health.get(&repository.id),
+        content.get(&repository.id).copied().unwrap_or_default(),
     )
     .await?;
     let mut response = Json(body).into_response();
@@ -484,7 +507,16 @@ async fn create(
         }
         Err(error) => return Err(error.into()),
     }
-    let body = view(&api, &principal, &repository, &origin, false, None).await?;
+    let body = view(
+        &api,
+        &principal,
+        &repository,
+        &origin,
+        false,
+        None,
+        ContentStats::default(),
+    )
+    .await?;
     let mut response = (http::StatusCode::CREATED, Json(body)).into_response();
     let location = format!("/api/v1/repositories/{}", repository.name);
     if let Ok(value) = http::HeaderValue::from_str(&location) {
@@ -1065,6 +1097,18 @@ fn rollup(
     rolled
 }
 
+/// Counters of the listed repositories, read in one pass.
+async fn content_by_id(
+    api: &RepoApi,
+    rows: &[Repository],
+) -> Result<HashMap<RepositoryId, ContentStats>, ApiError> {
+    let Some(components) = api.components.as_ref() else {
+        return Ok(HashMap::new());
+    };
+    let ids: Vec<RepositoryId> = rows.iter().map(|repository| repository.id).collect();
+    Ok(components.repository_stats(&ids).await?)
+}
+
 async fn view(
     api: &RepoApi,
     principal: &Principal,
@@ -1072,6 +1116,7 @@ async fn view(
     origin: &str,
     with_stats: bool,
     health: Option<&RepositoryHealth>,
+    content: ContentStats,
 ) -> Result<RepositoryView, ApiError> {
     let store = api
         .blob_stores
@@ -1106,9 +1151,9 @@ async fn view(
         cleanup_policies: Vec::new(),
         routing_rule: None,
         stats: with_stats.then(|| Stats {
-            component_count: 0,
-            asset_count: 0,
-            size_bytes: 0,
+            component_count: content.components,
+            asset_count: content.assets,
+            size_bytes: content.size_bytes,
             as_of: api.clock.now(),
         }),
         health: with_stats.then(|| {
@@ -1368,11 +1413,14 @@ mod tests {
     }
 
     fn router() -> axum::Router {
-        let store = MemStore::with_builtin_roles().with_default_blob_store();
+        router_over(&MemStore::with_builtin_roles().with_default_blob_store())
+    }
+
+    fn router_over(store: &MemStore) -> axum::Router {
         let gate = Arc::new(Gate);
         let module = RepositoriesModule::new(
             Arc::new(store.clone()),
-            Arc::new(store),
+            Arc::new(store.clone()),
             gate.clone(),
             Arc::new(rustryx_core::ports::SystemClock),
             super::RepoHttp {
@@ -1381,7 +1429,8 @@ mod tests {
                 anonymous_enabled: false,
                 upstream: UpstreamUrlPolicy::any_public(),
             },
-        );
+        )
+        .with_components(Arc::new(store.clone()));
         let mut settings = rustryx_api::ApiSettings::default();
         settings.require_https = false;
         let state = AppState::unwired()
@@ -1422,6 +1471,55 @@ mod tests {
             .as_str()
             .expect("store id")
             .to_owned()
+    }
+
+    #[tokio::test]
+    async fn the_list_counts_what_a_repository_holds() {
+        use rustryx_core::ids::{BlobId, RepositoryId};
+        use rustryx_core::model::{NewAsset, NewComponent, RepoFormat};
+        use rustryx_core::ports::{AssetRepo, ComponentRepo};
+        use rustryx_testkit::fixtures::blob_record;
+
+        let store = MemStore::with_builtin_roles().with_default_blob_store();
+        let app = router_over(&store);
+        let (_, stores) = call(&app, "GET", "/api/v1/blob-stores", None, true).await;
+        let id = store_id(&stores);
+        let body = format!(
+            r#"{{"name":"raw-files","format":"raw","repo_type":"hosted","blob_store_id":"{id}"}}"#
+        );
+        let (status, created) = call(&app, "POST", "/api/v1/repositories", Some(&body), true).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let repository: RepositoryId = created["id"].as_str().expect("id").parse().expect("uuid");
+        let component = ComponentRepo::find_or_create(
+            &store,
+            &NewComponent::new(repository, RepoFormat::Raw, "bundle"),
+        )
+        .await
+        .expect("component");
+        for (path, size) in [("bundle/a", 100_usize), ("bundle/b", 20)] {
+            let mut asset = NewAsset::new(
+                repository,
+                path,
+                "application/octet-stream",
+                blob_record(&format!("k-{path}-{}", BlobId::generate()), &vec![0; size]),
+            );
+            asset.component_id = Some(component.id);
+            AssetRepo::publish(&store, &asset).await.expect("publish");
+        }
+
+        let (status, page) = call(
+            &app,
+            "GET",
+            "/api/v1/repositories?include=stats",
+            None,
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let stats = &page["items"][0]["stats"];
+        assert_eq!(stats["component_count"], 1);
+        assert_eq!(stats["asset_count"], 2);
+        assert_eq!(stats["size_bytes"], 120);
     }
 
     #[tokio::test]

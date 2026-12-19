@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use axum::routing::{delete, get};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
 use http::{HeaderMap, StatusCode};
 use rustryx_api::{ApiError, ApiPath, ApiQuery, RequestPrincipal, Requires, RouteModule, RouteSet};
 use rustryx_core::error::StoreError;
@@ -18,8 +19,8 @@ use rustryx_core::ids::ComponentId;
 use rustryx_core::model::{Asset, Component, RepoFormat, RepoType, Repository};
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AssetRepo, ComponentFilter, ComponentRepo, Decision, PageRequest, RbacChecker, RepositoryRepo,
-    ResourceRef,
+    AssetRepo, ComponentFilter, ComponentRepo, ContentStats, Decision, PageRequest, RbacChecker,
+    RepositoryRepo, ResourceRef,
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -74,8 +75,10 @@ impl RouteModule for BrowseModule {
             )
             .route(
                 "/api/v1/components/{component_id}",
-                Requires::Admin,
-                delete(delete_component).with_state(state.clone()),
+                Requires::Public,
+                get(component)
+                    .delete(delete_component)
+                    .with_state(state.clone()),
             )
             .route(
                 "/api/v1/client-setup",
@@ -175,6 +178,103 @@ struct ComponentView {
     attributes_summary: serde_json::Value,
 }
 
+/// A component with its files, the answer of `GET /api/v1/components/{id}`.
+#[derive(Serialize)]
+struct ComponentDetail {
+    #[serde(flatten)]
+    component: ComponentView,
+    assets: Vec<AssetItem>,
+    assets_truncated: bool,
+    attributes: serde_json::Value,
+}
+
+#[derive(Serialize)]
+struct AssetItem {
+    id: rustryx_core::ids::AssetId,
+    repository_id: rustryx_core::ids::RepositoryId,
+    component_id: Option<ComponentId>,
+    path: String,
+    blob_id: rustryx_core::ids::BlobId,
+    content_type: String,
+    size_bytes: u64,
+    checksums: rustryx_core::model::Checksums,
+    #[serde(with = "rustryx_core::rfc3339::option")]
+    last_downloaded_at: Option<OffsetDateTime>,
+    #[serde(with = "rustryx_core::rfc3339")]
+    created_at: OffsetDateTime,
+    #[serde(with = "rustryx_core::rfc3339")]
+    updated_at: OffsetDateTime,
+    repository: String,
+    download_url: String,
+}
+
+/// The files `GET /api/v1/components/{id}` lists; the rest comes from `GET /assets`.
+const DETAIL_ASSET_CAP: usize = 200;
+
+async fn component(
+    State(api): State<BrowseApi>,
+    RequestPrincipal(principal): RequestPrincipal,
+    ApiPath(path): ApiPath<ComponentPath>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Some(found) = api.components.get(path.component_id).await? else {
+        return Err(ApiError::route_not_found());
+    };
+    let Some(repository) = api.repositories.get(found.repository_id).await? else {
+        return Err(ApiError::route_not_found());
+    };
+    // The same visibility rule as the list: a hidden repository answers 404, not 403.
+    let repository = visible(&api, &principal, &repository.name).await?;
+    let origin = super::public_url::origin(
+        api.http.base_url.as_ref(),
+        api.http.fallback_scheme,
+        &headers,
+    )?;
+    let assets = api.assets.list_by_component(found.id).await?;
+    let counted = api
+        .components
+        .component_stats(&[found.id])
+        .await?
+        .remove(&found.id)
+        .unwrap_or_default();
+    let etag = format!("\"{}\"", found.updated_at.unix_timestamp());
+    let assets_truncated = assets.len() > DETAIL_ASSET_CAP;
+    let items = assets
+        .into_iter()
+        .take(DETAIL_ASSET_CAP)
+        .map(|asset| asset_item(&repository, &origin, asset))
+        .collect();
+    let body = ComponentDetail {
+        component: component_view(&repository, found, counted),
+        assets: items,
+        assets_truncated,
+        attributes: serde_json::json!({}),
+    };
+    let mut response = Json(body).into_response();
+    if let Ok(value) = http::HeaderValue::from_str(&etag) {
+        response.headers_mut().insert(http::header::ETAG, value);
+    }
+    Ok(response)
+}
+
+fn asset_item(repository: &Repository, origin: &str, asset: Asset) -> AssetItem {
+    AssetItem {
+        download_url: format!("{origin}/repository/{}/{}", repository.name, asset.path),
+        id: asset.id,
+        repository_id: asset.repository_id,
+        component_id: asset.component_id,
+        path: asset.path,
+        blob_id: asset.blob_id,
+        content_type: asset.content_type,
+        size_bytes: asset.size_bytes,
+        checksums: asset.checksums,
+        last_downloaded_at: asset.last_downloaded_at,
+        created_at: asset.created_at,
+        updated_at: asset.updated_at,
+        repository: repository.name.to_string(),
+    }
+}
+
 async fn tree(
     State(api): State<BrowseApi>,
     RequestPrincipal(principal): RequestPrincipal,
@@ -245,10 +345,25 @@ struct ComponentPath {
     component_id: ComponentId,
 }
 
+/// The route is `Public` because `GET` is, so the check `Requires::Admin` used to make for
+/// `DELETE` lives here: an anonymous caller gets 401, any other non-admin 403.
 async fn delete_component(
     State(api): State<BrowseApi>,
+    RequestPrincipal(principal): RequestPrincipal,
     ApiPath(path): ApiPath<ComponentPath>,
 ) -> Result<StatusCode, ApiError> {
+    if !api
+        .rbac
+        .is_admin(&principal)
+        .await
+        .map_err(ApiError::from)?
+    {
+        return Err(if principal.is_anonymous() {
+            ApiError::unauthenticated()
+        } else {
+            ApiError::forbidden()
+        });
+    }
     let Some(component) = api.components.get(path.component_id).await? else {
         return Err(ApiError::route_not_found());
     };
@@ -316,10 +431,15 @@ async fn components(
             },
         )
         .await?;
+    let ids: Vec<ComponentId> = page.items.iter().map(|component| component.id).collect();
+    let stats = api.components.component_stats(&ids).await?;
     let items = page
         .items
         .into_iter()
-        .map(|component| component_view(&repository, component))
+        .map(|component| {
+            let counted = stats.get(&component.id).copied().unwrap_or_default();
+            component_view(&repository, component, counted)
+        })
         .collect();
     Ok(Json(ComponentPage {
         items,
@@ -511,7 +631,11 @@ fn prefix_match(name: &str, needle: Option<&str>) -> bool {
     needle.is_none_or(|needle| name.to_ascii_lowercase().starts_with(needle))
 }
 
-fn component_view(repository: &Repository, component: Component) -> ComponentView {
+fn component_view(
+    repository: &Repository,
+    component: Component,
+    stats: ContentStats,
+) -> ComponentView {
     ComponentView {
         id: component.id,
         repository_id: component.repository_id,
@@ -522,8 +646,8 @@ fn component_view(repository: &Repository, component: Component) -> ComponentVie
         created_at: component.created_at,
         updated_at: component.updated_at,
         repository: repository.name.to_string(),
-        asset_count: 0,
-        size_bytes: 0,
+        asset_count: stats.assets,
+        size_bytes: stats.size_bytes,
         attributes_summary: serde_json::json!({}),
     }
 }
@@ -565,11 +689,13 @@ mod tests {
     use rustryx_core::identity::{
         AuthContext, AuthMethod, Credentials, Principal, RoleRef, UserSource,
     };
-    use rustryx_core::ids::RoleId;
-    use rustryx_core::model::{RepoFormat, RepoType};
-    use rustryx_core::ports::{Authenticator, Decision, RbacChecker, RepositoryRepo};
+    use rustryx_core::ids::{ComponentId, RoleId};
+    use rustryx_core::model::{NewAsset, NewComponent, RepoFormat, RepoType};
+    use rustryx_core::ports::{
+        AssetRepo, Authenticator, ComponentRepo, Decision, RbacChecker, RepositoryRepo,
+    };
     use rustryx_testkit::MemStore;
-    use rustryx_testkit::fixtures::repository;
+    use rustryx_testkit::fixtures::{blob_record, repository};
     use serde_json::Value;
     use tower::ServiceExt;
 
@@ -631,7 +757,10 @@ mod tests {
     }
 
     async fn app() -> axum::Router {
-        let store = MemStore::with_builtin_roles().with_default_blob_store();
+        app_over(MemStore::with_builtin_roles().with_default_blob_store()).await
+    }
+
+    async fn app_over(store: MemStore) -> axum::Router {
         RepositoryRepo::create(
             &store,
             &repository("pub.dev", RepoFormat::Pub, RepoType::Proxy),
@@ -666,11 +795,15 @@ mod tests {
     }
 
     async fn get(router: &axum::Router, uri: &str) -> (StatusCode, Value) {
-        let request = http::Request::builder()
-            .uri(uri)
-            .header("authorization", "Basic YWRtaW46eA==")
-            .body(Body::empty())
-            .expect("request");
+        send(router, uri, true).await
+    }
+
+    async fn send(router: &axum::Router, uri: &str, signed_in: bool) -> (StatusCode, Value) {
+        let mut request = http::Request::builder().uri(uri);
+        if signed_in {
+            request = request.header("authorization", "Basic YWRtaW46eA==");
+        }
+        let request = request.body(Body::empty()).expect("request");
         let response = router.clone().oneshot(request).await.expect("response");
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 64 * 1024)
@@ -693,6 +826,108 @@ mod tests {
         let (status, page) = get(&router, "/api/v1/components?repository=pub.dev").await;
         assert_eq!(status, StatusCode::OK, "{page}");
         assert_eq!(page["items"].as_array().map(Vec::len), Some(0));
+    }
+
+    /// A hosted raw repository with one component of two files: 100 and 20 bytes.
+    async fn with_content() -> (axum::Router, ComponentId) {
+        let store = MemStore::with_builtin_roles().with_default_blob_store();
+        let repo = repository("raw-hosted", RepoFormat::Raw, RepoType::Hosted);
+        RepositoryRepo::create(&store, &repo).await.expect("repo");
+        let component = ComponentRepo::find_or_create(
+            &store,
+            &NewComponent::new(repo.id, RepoFormat::Raw, "bundle"),
+        )
+        .await
+        .expect("component");
+        for (path, size) in [("bundle/a.bin", 100_usize), ("bundle/b.bin", 20)] {
+            let mut asset = NewAsset::new(
+                repo.id,
+                path,
+                "application/octet-stream",
+                blob_record(&format!("k-{path}"), &vec![0; size]),
+            );
+            asset.component_id = Some(component.id);
+            AssetRepo::publish(&store, &asset).await.expect("publish");
+        }
+        (app_over(store).await, component.id)
+    }
+
+    #[tokio::test]
+    async fn the_component_list_reports_files_and_size() {
+        let (router, _) = with_content().await;
+        let (status, page) = get(&router, "/api/v1/components?repository=raw-hosted").await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["items"][0]["asset_count"], 2);
+        assert_eq!(page["items"][0]["size_bytes"], 120);
+    }
+
+    #[tokio::test]
+    async fn a_component_opens_by_id_with_its_files() {
+        let (router, id) = with_content().await;
+        let (status, body) = get(&router, &format!("/api/v1/components/{id}")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["name"], "bundle");
+        assert_eq!(body["repository"], "raw-hosted");
+        assert_eq!(body["asset_count"], 2);
+        assert_eq!(body["size_bytes"], 120);
+        assert_eq!(body["assets_truncated"], false);
+        let assets = body["assets"].as_array().expect("assets");
+        assert_eq!(assets.len(), 2);
+        let first = &assets[0];
+        assert_eq!(first["repository"], "raw-hosted");
+        assert_eq!(first["component_id"], id.to_string());
+        assert_eq!(
+            first["download_url"],
+            format!(
+                "http://localhost/repository/raw-hosted/{}",
+                first["path"].as_str().unwrap_or_default()
+            )
+        );
+        assert!(first["checksums"]["sha256"].is_string());
+        assert!(body["attributes"].is_object());
+    }
+
+    #[tokio::test]
+    async fn a_component_the_caller_may_not_browse_is_not_found() {
+        let (router, id) = with_content().await;
+        let (status, body) = send(&router, &format!("/api/v1/components/{id}"), false).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        let (status, _) = get(
+            &router,
+            &format!("/api/v1/components/{}", ComponentId::generate()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn only_an_administrator_deletes_a_component() {
+        let (router, id) = with_content().await;
+        let uri = format!("/api/v1/components/{id}");
+        let anonymous = http::Request::builder()
+            .method("DELETE")
+            .uri(&uri)
+            .body(Body::empty())
+            .expect("request");
+        let response = router.clone().oneshot(anonymous).await.expect("response");
+        assert!(
+            matches!(
+                response.status(),
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+            ),
+            "{}",
+            response.status()
+        );
+        let (status, _) = get(&router, &uri).await;
+        assert_eq!(status, StatusCode::OK);
+        let admin = http::Request::builder()
+            .method("DELETE")
+            .uri(&uri)
+            .header("authorization", "Basic YWRtaW46eA==")
+            .body(Body::empty())
+            .expect("request");
+        let response = router.clone().oneshot(admin).await.expect("response");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
     }
 
     #[tokio::test]

@@ -54,9 +54,10 @@ pub use projects::{
     ProjectSummary, RobotFilter, RobotState, RobotTokenRepo,
 };
 pub use repos::{
-    AssetRepo, BlobRepo, BlobStoreRepo, ComponentFilter, ComponentRepo, IdpMappingRepo,
-    LoginAttemptRepo, LoginKey, LoginState, Page, PageRequest, PrivilegeRepo, RepositoryRepo,
-    RoleRepo, SelectorRepo, TokenRepo, UnreferencedBlob, UnreferencedCursor, UserRepo,
+    AssetRepo, BlobRepo, BlobStoreRepo, ComponentFilter, ComponentRepo, ContentStats,
+    IdpMappingRepo, LoginAttemptRepo, LoginKey, LoginState, Page, PageRequest, PrivilegeRepo,
+    RepositoryRepo, RoleRepo, SelectorRepo, TokenRepo, UnreferencedBlob, UnreferencedCursor,
+    UserRepo,
 };
 pub use scans::{
     CveAllowlistRepo, ExportJob, ExportRepo, FindingFilter, HubFilter, HubRow, ScanRepo,

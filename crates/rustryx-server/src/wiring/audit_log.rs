@@ -9,7 +9,7 @@ use axum::Json;
 use axum::extract::State;
 use rustryx_api::{AdminGrant, ApiError, ApiQuery, Authorized, Requires, RouteModule, RouteSet};
 use rustryx_core::names::RepoName;
-use rustryx_core::ports::{AuditQuery, AuditReadRepo, PageRequest};
+use rustryx_core::ports::{AuditQuery, AuditReadRepo, PageRequest, StoredAuditEvent};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -72,16 +72,15 @@ async fn list_events(
             },
         )
         .await?;
-    let items = page
-        .items
-        .into_iter()
-        .map(|stored| {
-            let mut value = serde_json::to_value(&stored.event).unwrap_or_else(|_| json!({}));
-            if let Some(object) = value.as_object_mut() {
-                object.insert("id".into(), json!(stored.id.to_string()));
-            }
-            value
-        })
-        .collect::<Vec<_>>();
+    let items = page.items.into_iter().map(event_view).collect::<Vec<_>>();
     Ok(Json(json!({ "items": items, "next": page.next })))
+}
+
+/// One event as the audit viewer and the dashboard show it.
+pub(super) fn event_view(stored: StoredAuditEvent) -> Value {
+    let mut value = serde_json::to_value(&stored.event).unwrap_or_else(|_| json!({}));
+    if let Some(object) = value.as_object_mut() {
+        object.insert("id".into(), json!(stored.id.to_string()));
+    }
+    value
 }

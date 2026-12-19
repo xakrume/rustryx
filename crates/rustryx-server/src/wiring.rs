@@ -31,10 +31,12 @@ mod authorizer;
 mod blobs;
 pub mod bootstrap;
 mod browse;
+mod build_info;
 mod bus;
 mod catalog;
 mod client_setup;
 mod compat;
+mod dashboard;
 mod database;
 mod dedup;
 mod formats;
@@ -52,6 +54,8 @@ mod scheduler;
 mod sso;
 mod store;
 
+#[cfg(test)]
+mod catalog_search_tests;
 #[cfg(test)]
 mod chain_tests;
 #[cfg(test)]
@@ -369,7 +373,8 @@ fn repository_module(
                 upstream: formats::url_policy(&config.upstream)?,
             },
         )
-        .with_blobs(Arc::clone(&repos.blobs)),
+        .with_blobs(Arc::clone(&repos.blobs))
+        .with_components(Arc::clone(&repos.components)),
     ))
 }
 
@@ -406,7 +411,15 @@ fn management_modules(
             routing_rules: Arc::clone(&repos.routing_rules),
             components: Arc::clone(&repos.components),
             clock: Arc::clone(&repos.clock),
+            rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
             anonymous_enabled: config.auth.anonymous_enabled,
+        })),
+        Arc::new(dashboard::DashboardModule::new(dashboard::DashboardDeps {
+            repositories: Arc::clone(&repos.repositories),
+            blob_stores: Arc::clone(&repos.blob_stores),
+            blobs: Arc::clone(&repos.blobs),
+            audit: Arc::clone(&repos.audit_read),
+            rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
         })),
         Arc::new(projects::ProjectsModule::new(projects::ProjectsDeps {
             projects: Arc::new(PgProjectRepo::new(pool.clone())),
@@ -775,6 +788,7 @@ mod tests {
                 "compat-v1",
                 "browse",
                 "catalog",
+                "dashboard",
                 "projects",
                 "ops",
             ]
