@@ -4310,6 +4310,7 @@ dependencies = [
  "http",
  "hyper-util",
  "include_dir",
+ "multer",
  "rand 0.10.3",
  "reqwest 0.13.5",
  "rustryx-api",

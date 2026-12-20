@@ -37,6 +37,28 @@ async fn api_body_over_the_limit_is_refused_from_the_declared_length() {
 }
 
 #[tokio::test]
+async fn an_api_route_that_asks_for_the_large_limit_takes_the_artifact_limit_and_no_more() {
+    let router = small_limits();
+    let within = call(&router, post_with_length("/api/body-large", 500, true)).await;
+    assert_eq!(within.status, StatusCode::OK, "{}", within.json());
+    // The blob limit (1000) plus the 128 KiB multipart envelope.
+    let edge = 1000 + 128 * 1024;
+    let at_edge = call(&router, post_with_length("/api/body-large", edge, true)).await;
+    assert_eq!(at_edge.status, StatusCode::OK, "{}", at_edge.json());
+    let over = call(&router, post_with_length("/api/body-large", edge + 1, true)).await;
+    assert_eq!(over.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let chunked = call(
+        &router,
+        post_with_length("/api/body-large", edge + 1, false),
+    )
+    .await;
+    assert_eq!(chunked.status, StatusCode::PAYLOAD_TOO_LARGE);
+    // Neighbouring routes keep the API limit.
+    let other = call(&router, post_with_length("/api/body", 500, true)).await;
+    assert_eq!(other.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
 async fn api_body_over_the_limit_is_cut_off_when_no_length_is_declared() {
     let reply = call(&small_limits(), post_with_length("/api/body", 200, false)).await;
     assert_eq!(

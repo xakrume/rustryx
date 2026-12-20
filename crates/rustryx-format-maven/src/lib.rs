@@ -26,6 +26,7 @@ pub mod metrics;
 mod proxy;
 mod request;
 mod response;
+mod upload;
 pub mod version;
 
 pub use config::{MavenConfig, VersionPolicy};

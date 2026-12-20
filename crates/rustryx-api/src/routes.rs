@@ -23,6 +23,7 @@ use axum::extract::{Request, State};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::MethodRouter;
+use http::Method;
 use rustryx_core::identity::Principal;
 
 use crate::auth::unauthenticated_for;
@@ -55,11 +56,19 @@ impl RouteCatalog {
     }
 }
 
+/// A request, by method and exact path, that takes the blob body limit in the API group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LargeBody {
+    pub method: Method,
+    pub path: String,
+}
+
 /// The routes of one group while modules add to them.
 pub struct RouteSet {
     router: Router<AppState>,
     state: AppState,
     declared: Vec<RouteDecl>,
+    large_bodies: Vec<LargeBody>,
 }
 
 impl RouteSet {
@@ -68,6 +77,7 @@ impl RouteSet {
             router: Router::new(),
             state,
             declared: Vec::new(),
+            large_bodies: Vec::new(),
         }
     }
 
@@ -115,10 +125,31 @@ impl RouteSet {
         self
     }
 
+    /// Lets `method` on the exact `path` carry a body up to the artifact limit
+    /// (`max_blob_bytes`, plus 128 KiB for a multipart envelope) instead of the small API limit.
+    /// `path` is compared as a whole, so a route with a `{param}` cannot use it; the router
+    /// asserts in debug builds that the path was declared.
+    ///
+    /// For a route that shares its path with other methods of the API group, which cannot be
+    /// mounted with the artifact routes: the two groups cannot both answer one path. Declare
+    /// the route first with [`RouteSet::route`]; this only changes its body limit.
+    #[must_use]
+    pub fn large_body(mut self, method: Method, path: &str) -> Self {
+        self.large_bodies.push(LargeBody {
+            method,
+            path: path.to_owned(),
+        });
+        self
+    }
+
     /// What was declared so far.
     #[must_use]
     pub fn declared(&self) -> &[RouteDecl] {
         &self.declared
+    }
+
+    pub(crate) fn take_large_bodies(&mut self) -> Vec<LargeBody> {
+        std::mem::take(&mut self.large_bodies)
     }
 
     pub(crate) fn into_parts(self) -> (Router<AppState>, Vec<RouteDecl>) {

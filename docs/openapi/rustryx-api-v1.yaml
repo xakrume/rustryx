@@ -2971,11 +2971,13 @@ paths:
       tags: [Upload]
       summary: Upload a component
       description: |-
-        `multipart/form-data`: part `attributes` (`application/json`, built from `GET /formats/{format}/upload-schema`) and one or more `file` parts. Streamed, never buffered whole. Runs the same publish path as the native client protocols, so write policy, content selectors, immutability, quota, audit and webhooks apply exactly once. Hosted repositories only.
+        `multipart/form-data`: part `attributes` (`application/json`, built from `GET /formats/{format}/upload-schema`) first, then `file` parts, as many as the schema's `max_files` allows. Streamed, never buffered whole. Runs the same publish path as the native client protocols, so write policy, content selectors, immutability, quota, audit and webhooks apply exactly once. Hosted repositories only.
 
-        Needs `repo.write(R)` on the repository named by the query parameter. Idempotency: with `Idempotency-Key` a retry within 24 hours returns the first result; without it a retry of identical bytes is safe under write policy `allow`, and under `allow_once` it answers 409 `write_policy_violation`.
+        Needs `repo.write(R)` on the repository named by the query parameter; a repository the caller may not browse answers 404 `repository_not_found`. Idempotency: with `Idempotency-Key` a retry within 24 hours returns the first result; without it a retry of identical bytes is safe under write policy `allow`, and under `allow_once` it answers 409 `write_policy_violation`.
 
-        Errors: 400 `invalid_input` (field errors, wrong extension), `digest_mismatch`; 409 `repository_not_hosted`, `write_policy_violation` (`details.policy`), `immutable_tag` (UI-M2); 413 `payload_too_large`; 507 `quota_exceeded` (`details.limit_bytes`, `details.used_bytes`). A client that disconnects mid upload leaves nothing behind: the staged blob is aborted.
+        Implementation status (the schema's `uploadable` and `max_files` are the truth for a format): only `maven2` is uploadable today, with one file per request (`max_files: 1`; a second `file` part answers 400 `invalid_input` after the first was published, and the message names it). A declared `assets[].sha256` is refused with 400 `invalid_input` until the digest can be checked. `Idempotency-Key` is not honoured yet. `details` of 409 and 507 are not filled in yet; the engine's message is in `error.message`.
+
+        Errors: 400 `invalid_input` (field errors, wrong extension, attributes not first), `digest_mismatch`; 409 `repository_not_hosted`, `unsupported_for_format` (no browser form for the format), `write_policy_violation` (`details.policy`), `immutable_tag` (UI-M2); 413 `payload_too_large`; 415 `unsupported_media_type`; 507 `quota_exceeded` (`details.limit_bytes`, `details.used_bytes`). A client that disconnects mid upload leaves nothing behind: the staged blob is aborted.
       x-milestone: UI-M1
       x-required-privilege: repo.write(R)
       x-audit:
@@ -14323,7 +14325,7 @@ components:
             type: string
             format: binary
           minItems: 1
-          description: One or more files, streamed. Multi-file formats (Maven, raw) accept several.
+          description: The files, streamed, up to the schema's `max_files` (one for every uploadable format today).
       required: [attributes, file]
       example:
         attributes:

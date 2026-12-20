@@ -56,6 +56,7 @@ pub mod routing;
 pub mod standard;
 pub mod stream;
 pub mod testing;
+pub mod upload;
 
 pub use checksum::{ChecksumSource, ExpectedChecksum, HashAlgo, StandardChecksumHeaders};
 pub use context::{
@@ -85,3 +86,4 @@ pub use registry::{FormatRegistry, RegistryError};
 pub use request::{ArtifactRequest, ClientInfo, ContentKind, RequestHead, action_for_method};
 pub use routing::RuleRoutingGate;
 pub use standard::classify_path_addressed;
+pub use upload::{FieldKind, FieldScope, UploadField, UploadForm, UploadInput};

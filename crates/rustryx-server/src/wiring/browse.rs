@@ -161,7 +161,7 @@ struct ComponentPage {
 }
 
 #[derive(Serialize)]
-struct ComponentView {
+pub(super) struct ComponentView {
     id: rustryx_core::ids::ComponentId,
     repository_id: rustryx_core::ids::RepositoryId,
     format: RepoFormat,
@@ -189,7 +189,7 @@ struct ComponentDetail {
 }
 
 #[derive(Serialize)]
-struct AssetItem {
+pub(super) struct AssetItem {
     id: rustryx_core::ids::AssetId,
     repository_id: rustryx_core::ids::RepositoryId,
     component_id: Option<ComponentId>,
@@ -257,7 +257,7 @@ async fn component(
     Ok(response)
 }
 
-fn asset_item(repository: &Repository, origin: &str, asset: Asset) -> AssetItem {
+pub(super) fn asset_item(repository: &Repository, origin: &str, asset: Asset) -> AssetItem {
     AssetItem {
         download_url: format!("{origin}/repository/{}/{}", repository.name, asset.path),
         id: asset.id,
@@ -631,7 +631,7 @@ fn prefix_match(name: &str, needle: Option<&str>) -> bool {
     needle.is_none_or(|needle| name.to_ascii_lowercase().starts_with(needle))
 }
 
-fn component_view(
+pub(super) fn component_view(
     repository: &Repository,
     component: Component,
     stats: ContentStats,
