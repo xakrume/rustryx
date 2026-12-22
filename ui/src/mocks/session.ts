@@ -112,7 +112,12 @@ export function meBody(session: MockSession | null): MeView {
   const user = userOf(session)
   const base = {
     token_policy: { default_ttl_days: 90, max_ttl_days: 365, require_expiry: true },
-    system: { read_only: false, anonymous_enabled: true, base_url_configured: true },
+    system: {
+      read_only: false,
+      read_only_reason: null,
+      anonymous_enabled: true,
+      base_url_configured: true,
+    },
     token: null,
     groups: [] as string[],
     groups_confirmed_at: null,

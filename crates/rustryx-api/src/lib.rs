@@ -45,6 +45,7 @@ mod layers;
 mod native;
 mod ports;
 mod rate_limit;
+mod read_only;
 mod readiness;
 mod request_id;
 mod router;
@@ -78,6 +79,7 @@ pub use ports::{
     OidcStart, SessionIssuer, SessionRequest, SsoRefreshRequest, SsoRefreshed, SsoSessionRefresher,
 };
 pub use rate_limit::{ClientKey, RateLimiter};
+pub use read_only::{READ_ONLY_KEY, read_only_state};
 pub use readiness::{
     Advisory, NotWiredProbe, Outcome, ProbeReport, ReadinessCache, ReadinessProbe, SchemaStatus,
 };

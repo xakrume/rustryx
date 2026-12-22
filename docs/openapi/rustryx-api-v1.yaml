@@ -11200,7 +11200,10 @@ components:
           properties:
             read_only:
               type: boolean
-              description: Writes are refused (UI-M2 setting; false until then).
+              description: Writes are refused while this is true.
+            read_only_reason:
+              type: [string, 'null']
+              description: Why writes are refused, when read only mode is on and a reason was stored. Always null for an anonymous caller: the reason is the operator's free text.
             anonymous_enabled:
               type: boolean
             base_url_configured:
@@ -11260,6 +11263,7 @@ components:
           require_expiry: true
         system:
           read_only: false
+          read_only_reason: null
           anonymous_enabled: false
           base_url_configured: true
     PasswordChangeRequest:
@@ -15677,7 +15681,10 @@ components:
           type: [string, 'null']
           maxLength: 500
           description: Plain text banner (no markup). UI-M3.
-      required: [name, version, license, build, supply_chain, third_party_licenses_url, banner]
+        banner_dismissible:
+          type: boolean
+          description: When true, the reader may hide this banner until the text changes.
+      required: [name, version, license, build, supply_chain, third_party_licenses_url, banner, banner_dismissible]
       example:
         name: rustryx
         version: 0.1.0
@@ -15691,6 +15698,7 @@ components:
           signature_hint: cosign verify ghcr.io/example/rustryx:0.1.0
         third_party_licenses_url: /THIRD-PARTY-LICENSES.txt
         banner: null
+        banner_dismissible: false
     MetricsSummary:
       type: object
       description: 'Selected counters of the answering node since process start. Per node on purpose: for fleet wide numbers

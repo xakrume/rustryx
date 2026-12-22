@@ -21,7 +21,7 @@ use rustryx_core::identity::{
 };
 use rustryx_core::ids::{ApiTokenId, RoleId, UserId};
 use rustryx_core::ports::{
-    AuditSink, Authenticator, Clock, RbacChecker, RoleRepo, TokenRepo, UserRepo,
+    AuditSink, Authenticator, Clock, RbacChecker, RoleRepo, SystemConfigRepo, TokenRepo, UserRepo,
 };
 use rustryx_core::secret::Secret;
 use rustryx_testkit::{FixedClock, MemAuditSink, MemStore};
@@ -562,6 +562,7 @@ impl EnvBuilder {
         );
         deps.oidc = oidc.clone().map(|o| o as Arc<dyn OidcLoginPort>);
         deps.settings = self.api_settings;
+        deps.config = Some(store.clone() as Arc<dyn SystemConfigRepo>);
         let (router, catalog) = RouterBuilder::new(state.clone())
             .module(Arc::new(NativeAuthModule::new(deps)))
             .module(crate::test_support::TestModule::new())
@@ -760,6 +761,7 @@ impl Env {
             Arc::new(self.clock.clone()),
         );
         deps.oidc = self.oidc.clone().map(|o| o as Arc<dyn OidcLoginPort>);
+        deps.config = Some(self.store.clone() as Arc<dyn SystemConfigRepo>);
         deps
     }
 

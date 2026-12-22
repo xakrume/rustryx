@@ -145,6 +145,7 @@ fn a_serialized_me_view_carries_rfc3339_timestamps_and_no_credential() {
         },
         system: MeSystem {
             read_only: false,
+            read_only_reason: None,
             anonymous_enabled: false,
             base_url_configured: true,
         },

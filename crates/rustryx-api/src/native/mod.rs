@@ -30,7 +30,7 @@ mod session_endpoints;
 use std::sync::Arc;
 
 use axum::routing::{get, post};
-use rustryx_core::ports::{AuditSink, Clock, RoleRepo, TokenRepo, UserRepo};
+use rustryx_core::ports::{AuditSink, Clock, RoleRepo, SystemConfigRepo, TokenRepo, UserRepo};
 
 use crate::authz::Requires;
 use crate::ports::OidcLoginPort;
@@ -91,6 +91,9 @@ pub struct AuthApiDeps {
     pub oidc: Option<Arc<dyn OidcLoginPort>>,
     /// Settings.
     pub settings: AuthApiSettings,
+    /// Runtime configuration. Absent only in a harness that has not mounted the store yet:
+    /// `/me` then reports writes as open.
+    pub config: Option<Arc<dyn SystemConfigRepo>>,
 }
 
 impl AuthApiDeps {
@@ -111,6 +114,7 @@ impl AuthApiDeps {
             clock,
             oidc: None,
             settings: AuthApiSettings::default(),
+            config: None,
         }
     }
 }
@@ -126,6 +130,7 @@ pub(crate) struct AuthApi {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) oidc: Option<Arc<dyn OidcLoginPort>>,
     pub(crate) settings: Arc<AuthApiSettings>,
+    pub(crate) config: Option<Arc<dyn SystemConfigRepo>>,
 }
 
 /// The module that mounts the endpoints.
@@ -156,6 +161,7 @@ impl RouteModule for NativeAuthModule {
             clock: self.deps.clock.clone(),
             oidc: self.deps.oidc.clone(),
             settings: Arc::new(self.deps.settings.clone()),
+            config: self.deps.config.clone(),
         };
         routes
             .route(

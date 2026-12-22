@@ -69,11 +69,10 @@ describe('about page', () => {
     renderApp('/about', {
       overrides: [http.get('/api/v1/system/info', () => info({ banner: 'Maintenance on Friday' }))],
     })
-    const alert = await screen.findByText('Maintenance on Friday')
+    // The shell strip shows the same notice, so the text is on the page twice.
+    const title = await screen.findByText('Message from the administrators')
     expect(
-      within(alert.closest('[role="status"]') as HTMLElement).getByText(
-        'Message from the administrators',
-      ),
+      within(title.closest('[role="status"]') as HTMLElement).getByText('Maintenance on Friday'),
     ).toBeInTheDocument()
   })
 

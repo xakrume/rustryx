@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { api } from '@/api/client'
@@ -6,11 +7,21 @@ import { unwrap } from '@/api/request'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { useMe, usePermissions } from '@/features/auth/use-permissions'
+import { systemInfoQuery } from '@/features/system/api'
 import { useCountdown } from '@/hooks/use-countdown'
 import { useOnlineStatus } from '@/hooks/use-online-status'
 import { t } from '@/i18n'
 
 const stripClass = 'rounded-none border-x-0 border-t-0'
+const BANNER_KEY = 'rustryx.banner.dismissed'
+
+function dismissedBanner(): string | null {
+  try {
+    return sessionStorage.getItem(BANNER_KEY)
+  } catch {
+    return null
+  }
+}
 
 /**
  * Persistent banners above the page content (docs/ui-page-inventory.md, section 5):
@@ -26,6 +37,11 @@ export function Banners() {
   const secondsLeft = useCountdown(service.retryUntil)
 
   // Administrators only: the check list needs nx-admin, so nobody else even asks.
+  const info = useQuery(systemInfoQuery)
+  const [hidden, setHidden] = useState<string | null>(() => dismissedBanner())
+  const notice = info.data?.banner ?? null
+  const showNotice = notice !== null && notice !== hidden
+
   const status = useQuery({
     queryKey: ['system', 'status', 'banner'],
     queryFn: ({ signal }) => unwrap(api.GET('/api/v1/system/status', { signal })),
@@ -63,9 +79,32 @@ export function Banners() {
           </Button>
         </Alert>
       ) : null}
+      {showNotice && notice ? (
+        <Alert variant="info" className={stripClass}>
+          <span>{notice}</span>
+          {info.data?.banner_dismissible ? (
+            <Button
+              variant="link"
+              size="sm"
+              className="h-auto p-0"
+              onClick={() => {
+                try {
+                  sessionStorage.setItem(BANNER_KEY, notice)
+                } catch {
+                  // A private window can refuse storage. Hiding it for this view is enough.
+                }
+                setHidden(notice)
+              }}
+            >
+              {t('shell.banners.dismiss')}
+            </Button>
+          ) : null}
+        </Alert>
+      ) : null}
       {me?.system.read_only ? (
         <Alert variant="warning" className={stripClass}>
           {t('shell.banners.readOnly')}
+          {me.system.read_only_reason ? ` ${me.system.read_only_reason}` : null}
         </Alert>
       ) : null}
       {status.data && status.data.status !== 'ok' ? (

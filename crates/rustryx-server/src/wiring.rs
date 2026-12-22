@@ -208,6 +208,7 @@ fn native_auth_module(
     settings.ldap_enabled = identity.ldap_enabled;
     settings.base_url_configured = config.server.base_url.is_some();
     deps.settings = settings;
+    deps.config = Some(Arc::clone(&repos.config));
     Arc::new(NativeAuthModule::new(deps))
 }
 
@@ -431,6 +432,7 @@ fn management_modules(
             components: Arc::clone(&repos.components),
             clock: Arc::clone(&repos.clock),
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
+            config: Arc::clone(&repos.config),
             anonymous_enabled: config.auth.anonymous_enabled,
         })),
         Arc::new(dashboard::DashboardModule::new(dashboard::DashboardDeps {

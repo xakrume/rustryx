@@ -94,8 +94,31 @@ async fn a_signed_in_user_sees_account_roles_and_permissions() {
     assert_eq!(json["token_policy"]["require_expiry"], false);
     assert_eq!(
         json["system"],
-        serde_json::json!({"read_only": false, "anonymous_enabled": false, "base_url_configured": true})
+        serde_json::json!({"read_only": false, "read_only_reason": null, "anonymous_enabled": false, "base_url_configured": true})
     );
+}
+
+#[tokio::test]
+async fn a_write_freeze_is_visible_and_a_saved_read_still_describes_the_caller() {
+    let env = env_with_policy().await;
+    env.store.set_read_only(true, "backup").expect("freeze");
+    let browser = Browser::new(&env);
+    browser.login_alice().await;
+    let json = browser.get("/api/v1/me").await.json();
+    assert_eq!(json["authenticated"], true);
+    assert_eq!(json["user"]["username"], "alice");
+    assert_eq!(json["system"]["read_only"], true);
+    assert_eq!(json["system"]["read_only_reason"], "backup");
+}
+
+#[tokio::test]
+async fn an_anonymous_caller_sees_the_write_freeze_and_not_its_reason() {
+    let env = env_with_policy().await;
+    env.store.set_read_only(true, "backup").expect("freeze");
+    let json = Browser::new(&env).get("/api/v1/me").await.json();
+    assert_eq!(json["authenticated"], false);
+    assert_eq!(json["system"]["read_only"], true);
+    assert_eq!(json["system"]["read_only_reason"], serde_json::Value::Null);
 }
 
 #[tokio::test]
