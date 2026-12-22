@@ -21,8 +21,8 @@ use rustryx_core::identity::{Action, IdpProvider, User, UserSource};
 use rustryx_core::model::RepoFormat;
 use rustryx_core::ports::{
     BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, Decision, IdpMappingRepo, PageRequest,
-    PrivilegeRepo, RbacChecker, RepositoryRepo, ResourceRef, RoleRepo, RoutingRuleRepo,
-    SecretView, SelectorRepo, SystemConfigRepo, TokenRepo, UserRepo,
+    PrivilegeRepo, RbacChecker, RepositoryRepo, ResourceRef, RoleRepo, RoutingRuleRepo, SecretView,
+    SelectorRepo, SystemConfigRepo, TokenRepo, UserRepo,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -312,11 +312,10 @@ async fn system_status(
         .config
         .get("system.usage_thresholds", SecretView::Mask)
         .await
+        && let Ok(limits) = serde_json::from_value::<UsageThresholds>(entry.value)
     {
-        if let Ok(limits) = serde_json::from_value::<UsageThresholds>(entry.value) {
-            usage.component_warn_at = limits.components;
-            usage.request_warn_at = limits.requests_per_day;
-        }
+        usage.component_warn_at = limits.components;
+        usage.request_warn_at = limits.requests_per_day;
     }
     let processors = std::thread::available_parallelism()
         .ok()

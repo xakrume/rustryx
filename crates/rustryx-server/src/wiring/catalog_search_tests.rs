@@ -110,6 +110,13 @@ async fn router() -> axum::Router {
         repositories: Arc::new(store.clone()),
         routing_rules: Arc::new(store.clone()),
         config: Arc::new(store.clone()),
+        blob_stores: Arc::new(store.clone()),
+        // The search routes never touch the pool. A lazy pool opens no connection.
+        pool: sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://app:pw@127.0.0.1:1/rustryx")
+            .expect("lazy pool"),
+        sealing_key_configured: false,
+        node: "test".to_owned(),
         components: Arc::new(store),
         clock: Arc::new(SystemClock),
         rbac: gate.clone(),

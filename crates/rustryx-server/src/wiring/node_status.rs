@@ -279,8 +279,7 @@ fn quota(stores: Option<&[StoreQuota]>) -> Value {
             let name = stores
                 .iter()
                 .find(|store| store.quota_bytes.is_some())
-                .map(|store| store.name.as_str())
-                .unwrap_or("A store");
+                .map_or("A store", |store| store.name.as_str());
             (
                 "unknown",
                 format!("{name} has a hard quota. Usage has not been measured."),
@@ -620,7 +619,7 @@ fn unknown_usage() -> UsageView {
 
 fn nonneg(row: &sqlx::postgres::PgRow, column: &str) -> Option<u64> {
     let value = row.try_get::<i64, _>(column).ok()?;
-    Some(value.max(0) as u64)
+    Some(value.max(0).cast_unsigned())
 }
 
 fn stamp(time: OffsetDateTime) -> String {
