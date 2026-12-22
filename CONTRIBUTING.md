@@ -4,9 +4,15 @@
 
 ```
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+make clippy
+make test
 ```
+
+With UI changes also run `make ui-check` and `make ui-build`. The `make` targets wrap
+the heavy commands in `heavy`, which gives them a machine-wide slot. Do not call
+`cargo test`, `cargo clippy` or the UI checks directly. `AGENTS.md` explains `heavy`
+and holds the rules for coding agents: taking an issue, review, shared files and
+migration numbers.
 
 Toolchain is pinned in `rust-toolchain.toml`. `Cargo.lock` is committed. New
 dependencies go into `[workspace.dependencies]` of the root `Cargo.toml` with
