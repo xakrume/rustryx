@@ -4690,8 +4690,10 @@ export interface components {
             permissions: components["schemas"]["PermissionSummary"];
             token_policy: components["schemas"]["TokenPolicy"];
             system: {
-                /** @description Writes are refused (UI-M2 setting; false until then). */
+                /** @description Writes are refused while this is true. */
                 read_only: boolean;
+                /** @description Why writes are refused, when read only mode is on and a reason was stored. */
+                read_only_reason: string | null;
                 anonymous_enabled: boolean;
                 base_url_configured: boolean;
             };
@@ -8621,6 +8623,8 @@ export interface components {
             third_party_licenses_url: string | null;
             /** @description Plain text banner (no markup). UI-M3. */
             banner: string | null;
+            /** @description When true, the reader may hide this banner until the text changes. */
+            banner_dismissible: boolean;
         };
         /**
          * @description Selected counters of the answering node since process start. Per node on purpose: for fleet wide numbers and trends use Prometheus (`/metrics`).

@@ -305,6 +305,30 @@ describe('app shell', () => {
       await waitFor(() => expect(screen.queryByText(/You are offline/)).not.toBeInTheDocument())
     })
 
+    it('shows a maintenance notice and lets the reader close it when that is allowed', async () => {
+      const user = userEvent.setup()
+      sessionStorage.removeItem('rustryx.banner.dismissed')
+      renderApp('/', {
+        overrides: [
+          http.get('/api/v1/system/info', () =>
+            HttpResponse.json({
+              name: 'rustryx',
+              version: '0.1.0',
+              license: 'MIT',
+              build: { commit: null, built_at: null, profile: 'release' },
+              supply_chain: { sbom_url: null, signature_hint: null },
+              third_party_licenses_url: null,
+              banner: 'Window on Friday',
+              banner_dismissible: true,
+            }),
+          ),
+        ],
+      })
+      expect(await screen.findByText('Window on Friday')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Close' }))
+      await waitFor(() => expect(screen.queryByText('Window on Friday')).not.toBeInTheDocument())
+    })
+
     it('shows the read-only banner when the system is in read-only mode', async () => {
       renderApp('/', {
         user: 'admin',
@@ -312,12 +336,18 @@ describe('app shell', () => {
           http.get('/api/v1/me', () =>
             HttpResponse.json({
               ...meBody(readSession()),
-              system: { read_only: true, anonymous_enabled: true, base_url_configured: true },
+              system: {
+                read_only: true,
+                read_only_reason: 'backup',
+                anonymous_enabled: true,
+                base_url_configured: true,
+              },
             }),
           ),
         ],
       })
       expect(await screen.findByText(/read-only mode/)).toBeInTheDocument()
+      expect(screen.getByText(/backup/)).toBeInTheDocument()
     })
 
     it('shows a degraded system to administrators only, with a link to the status page', async () => {

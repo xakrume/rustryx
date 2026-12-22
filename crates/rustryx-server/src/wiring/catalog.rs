@@ -21,8 +21,8 @@ use rustryx_core::identity::{Action, IdpProvider, User, UserSource};
 use rustryx_core::model::RepoFormat;
 use rustryx_core::ports::{
     Clock, ComponentFilter, ComponentRepo, Decision, IdpMappingRepo, PageRequest, PrivilegeRepo,
-    RbacChecker, RepositoryRepo, ResourceRef, RoleRepo, RoutingRuleRepo, SelectorRepo, TokenRepo,
-    UserRepo,
+    RbacChecker, RepositoryRepo, ResourceRef, RoleRepo, RoutingRuleRepo, SecretView, SelectorRepo,
+    SystemConfigRepo, TokenRepo, UserRepo,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -53,6 +53,8 @@ pub struct CatalogDeps {
     pub clock: Arc<dyn Clock>,
     /// Decides which repositories a search caller may browse.
     pub rbac: Arc<dyn RbacChecker>,
+    /// Runtime settings, including the write freeze.
+    pub config: Arc<dyn SystemConfigRepo>,
     /// `auth.anonymous_enabled`.
     pub anonymous_enabled: bool,
 }
@@ -79,6 +81,7 @@ impl CatalogModule {
                 components: deps.components,
                 clock: deps.clock,
                 rbac: deps.rbac,
+                config: deps.config,
                 anonymous_enabled: deps.anonymous_enabled,
             },
         }
@@ -93,7 +96,11 @@ impl RouteModule for CatalogModule {
     fn mount_api(&self, routes: RouteSet) -> RouteSet {
         let state = self.state.clone();
         routes
-            .route("/api/v1/system/info", Requires::Public, get(system_info))
+            .route(
+                "/api/v1/system/info",
+                Requires::Public,
+                get(system_info).with_state(state.clone()),
+            )
             .route(
                 "/api/v1/formats",
                 Requires::Public,
@@ -175,6 +182,7 @@ struct CatalogApi {
     components: Arc<dyn ComponentRepo>,
     clock: Arc<dyn Clock>,
     rbac: Arc<dyn RbacChecker>,
+    config: Arc<dyn SystemConfigRepo>,
     anonymous_enabled: bool,
 }
 
@@ -201,7 +209,11 @@ struct TokenBody {
     scopes: Vec<String>,
 }
 
-async fn system_info() -> Json<Value> {
+async fn system_info(State(api): State<CatalogApi>) -> Json<Value> {
+    let (banner, dismissible) = match api.config.get("system.banner", SecretView::Mask).await {
+        Ok(Some(entry)) => maintenance_notice(&entry.value),
+        _ => (None, false),
+    };
     Json(json!({
         "name": "rustryx",
         "version": env!("CARGO_PKG_VERSION"),
@@ -209,8 +221,31 @@ async fn system_info() -> Json<Value> {
         "build": super::build_info::build(),
         "supply_chain": { "sbom_url": null, "signature_hint": null },
         "third_party_licenses_url": null,
-        "banner": null
+        "banner": banner,
+        "banner_dismissible": dismissible
     }))
+}
+
+/// Plain text from `system.banner`. A string is not dismissible. An object may set
+/// `dismissible`. Empty text is no banner. Longer text is cut at 500 characters.
+fn maintenance_notice(value: &Value) -> (Option<String>, bool) {
+    let (text, dismissible) = if let Some(text) = value.as_str() {
+        (text, false)
+    } else {
+        (
+            value.get("text").and_then(Value::as_str).unwrap_or(""),
+            value
+                .get("dismissible")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        )
+    };
+    let text: String = text.trim().chars().take(500).collect();
+    if text.is_empty() {
+        (None, false)
+    } else {
+        (Some(text), dismissible)
+    }
 }
 
 async fn formats() -> Json<Value> {
@@ -678,4 +713,32 @@ fn stamp(time: OffsetDateTime) -> String {
 
 fn scope_ok(scope: &str) -> bool {
     scope == "*" || scope.starts_with("repo:")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_plain_banner_cannot_be_closed_and_an_empty_one_is_absent() {
+        assert_eq!(
+            maintenance_notice(&json!("  window on Friday  ")),
+            (Some("window on Friday".to_owned()), false)
+        );
+        assert_eq!(maintenance_notice(&json!("   ")), (None, false));
+        assert_eq!(maintenance_notice(&json!(null)), (None, false));
+    }
+
+    #[test]
+    fn a_notice_may_say_that_it_can_be_closed() {
+        assert_eq!(
+            maintenance_notice(&json!({"text": "window", "dismissible": true})),
+            (Some("window".to_owned()), true)
+        );
+        assert_eq!(
+            maintenance_notice(&json!({"text": "window"})),
+            (Some("window".to_owned()), false)
+        );
+    }
 }

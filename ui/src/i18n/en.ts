@@ -151,6 +151,7 @@ export const en = {
       backendDownRetry: 'Retry now',
       readOnly:
         'The system is in read-only mode. Writes are refused until an administrator turns it off.',
+      dismiss: 'Close',
       degraded: 'Some system checks are not healthy.',
       degradedLink: 'View status',
       retryIn: 'The server asked to wait. Retrying in {seconds} s.',

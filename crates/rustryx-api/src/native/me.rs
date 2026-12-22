@@ -171,9 +171,14 @@ pub(super) async fn me(State(api): State<AuthApi>, parts: Parts) -> Result<Json<
     let anonymous = Principal::anonymous();
     let principal = parts.extensions.get::<Principal>().unwrap_or(&anonymous);
     let policy = api.settings.token_policy;
+    let frozen = match &api.config {
+        Some(config) => crate::read_only_state(config.as_ref()).await?,
+        None => rustryx_core::settings::ReadOnlyState::default(),
+    };
+    let reason = frozen.reason.trim();
     let system = MeSystem {
-        // Read only mode is a UI-M2 setting.
-        read_only: false,
+        read_only: frozen.enabled,
+        read_only_reason: (frozen.enabled && !reason.is_empty()).then(|| reason.to_owned()),
         anonymous_enabled: api.app.settings().anonymous_enabled,
         base_url_configured: api.settings.base_url_configured,
     };

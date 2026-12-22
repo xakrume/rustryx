@@ -9,8 +9,8 @@ use std::sync::Arc;
 use rustryx_core::ports::{
     AssetRepo, AuditReadRepo, AuditSink, BlobRepo, BlobStoreRepo, Clock, ComponentRepo,
     IdpMappingRepo, LoginAttemptRepo, PrivilegeRepo, RepositoryRepo, RevokedTokenRepo,
-    RobotTokenRepo, RoleRepo, RoutingRuleRepo, SelectorRepo, SystemClock, TaskDefinitionRepo,
-    TaskRunRepo, TokenRepo, UserRepo,
+    RobotTokenRepo, RoleRepo, RoutingRuleRepo, SelectorRepo, SystemClock, SystemConfigRepo,
+    TaskDefinitionRepo, TaskRunRepo, TokenRepo, UserRepo,
 };
 use rustryx_db::PgStore;
 
@@ -51,6 +51,8 @@ pub struct Repos {
     pub assets: Arc<dyn AssetRepo>,
     /// Routing rules of proxy and group repositories.
     pub routing_rules: Arc<dyn RoutingRuleRepo>,
+    /// Runtime settings, including the write freeze.
+    pub config: Arc<dyn SystemConfigRepo>,
     /// Task definitions and their schedules.
     pub task_definitions: Arc<dyn TaskDefinitionRepo>,
     /// Task runs.
@@ -81,6 +83,7 @@ impl Repos {
             components: Arc::new(store.components.clone()),
             assets: Arc::new(store.assets.clone()),
             routing_rules: Arc::new(store.routing_rules.clone()),
+            config: Arc::new(store.system_config.clone()),
             task_definitions: Arc::new(store.task_definitions.clone()),
             task_runs: Arc::new(store.task_runs.clone()),
             clock: Arc::new(SystemClock),
@@ -111,6 +114,7 @@ impl Repos {
             components: Arc::new(store.clone()),
             assets: Arc::new(store.clone()),
             routing_rules: Arc::new(store.clone()),
+            config: Arc::new(store.clone()),
             task_definitions: Arc::new(store.clone()),
             task_runs: Arc::new(store.clone()),
             clock: Arc::new(SystemClock),

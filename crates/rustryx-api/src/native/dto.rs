@@ -156,9 +156,11 @@ pub(crate) struct TokenPolicyView {
 }
 
 /// The `system` object of `MeView`.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct MeSystem {
     pub read_only: bool,
+    /// Why writes are refused, when read only mode is on and a reason was stored.
+    pub read_only_reason: Option<String>,
     pub anonymous_enabled: bool,
     pub base_url_configured: bool,
 }

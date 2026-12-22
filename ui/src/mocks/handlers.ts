@@ -158,6 +158,19 @@ const dataHandlers: HttpHandler[] = [
     return json(repo, { headers: { ETag: `"repo-${repo.id}-${repo.updated_at}"` } })
   }),
 
+  http.get(`${API}/system/info`, () =>
+    json({
+      name: 'rustryx',
+      version: '0.1.0',
+      license: 'MIT',
+      build: { commit: null, built_at: null, profile: 'release' },
+      supply_chain: { sbom_url: null, signature_hint: null },
+      third_party_licenses_url: null,
+      banner: null,
+      banner_dismissible: false,
+    }),
+  ),
+
   http.get(`${API}/system/status`, ({ request }) => {
     const session = requireSession(request)
     if (session instanceof Response) return session
