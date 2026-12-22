@@ -90,6 +90,7 @@ async fn the_foundation_creates_its_tables_and_nothing_of_the_streams() {
         "gc_samples",
         "trust_material",
         "trust_policies",
+        "catalog_daily",
     ] {
         assert!(tables.iter().any(|t| t == expected), "missing {expected}");
     }
