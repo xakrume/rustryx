@@ -14,15 +14,15 @@ use axum::routing::get;
 use http::StatusCode;
 use rustryx_api::{
     AdminGrant, ApiError, ApiJson, ApiQuery, Authorized, InteractiveGrant, RequestPrincipal,
-    Requires, RouteModule, RouteSet,
+    Requires, RouteModule, RouteSet, read_only_state,
 };
 use rustryx_auth::tokens::{self, TokenSpec};
 use rustryx_core::identity::{Action, IdpProvider, User, UserSource};
 use rustryx_core::model::RepoFormat;
 use rustryx_core::ports::{
-    Clock, ComponentFilter, ComponentRepo, Decision, IdpMappingRepo, PageRequest, PrivilegeRepo,
-    RbacChecker, RepositoryRepo, ResourceRef, RoleRepo, RoutingRuleRepo, SecretView, SelectorRepo,
-    SystemConfigRepo, TokenRepo, UserRepo,
+    BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, Decision, IdpMappingRepo, PageRequest,
+    PrivilegeRepo, RbacChecker, RepositoryRepo, ResourceRef, RoleRepo, RoutingRuleRepo, SecretView,
+    SelectorRepo, SystemConfigRepo, TokenRepo, UserRepo,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -55,6 +55,14 @@ pub struct CatalogDeps {
     pub rbac: Arc<dyn RbacChecker>,
     /// Runtime settings, including the write freeze.
     pub config: Arc<dyn SystemConfigRepo>,
+    /// Blob store definitions.
+    pub blob_stores: Arc<dyn BlobStoreRepo>,
+    /// Metadata pool for the scheduler counts.
+    pub pool: sqlx::PgPool,
+    /// `database.sealing_key` is set. The key is not stored here.
+    pub sealing_key_configured: bool,
+    /// Host name, read once when the process starts.
+    pub node: String,
     /// `auth.anonymous_enabled`.
     pub anonymous_enabled: bool,
 }
@@ -82,6 +90,10 @@ impl CatalogModule {
                 clock: deps.clock,
                 rbac: deps.rbac,
                 config: deps.config,
+                blob_stores: deps.blob_stores,
+                pool: deps.pool,
+                sealing_key_configured: deps.sealing_key_configured,
+                node: deps.node,
                 anonymous_enabled: deps.anonymous_enabled,
             },
         }
@@ -183,6 +195,10 @@ struct CatalogApi {
     clock: Arc<dyn Clock>,
     rbac: Arc<dyn RbacChecker>,
     config: Arc<dyn SystemConfigRepo>,
+    blob_stores: Arc<dyn BlobStoreRepo>,
+    pool: sqlx::PgPool,
+    sealing_key_configured: bool,
+    node: String,
     anonymous_enabled: bool,
 }
 
@@ -271,27 +287,51 @@ async fn formats() -> Json<Value> {
 async fn system_status(
     _proof: Authorized<AdminGrant>,
     State(api): State<CatalogApi>,
-) -> Json<Value> {
-    Json(json!({
-        "status": "ok",
-        "generated_at": stamp(api.clock.now()),
-        "node": "local",
-        "checks": [{
-            "id": "database",
-            "title": "Database",
-            "status": "ok",
-            "severity": "info",
-            "message": "The metadata store answered.",
-            "fix_hint": null,
-            "since": null,
-            "link": null
-        }],
-        "readiness": {
-            "status": "ready",
-            "checks": [{ "name": "database", "status": "ok" }],
-            "advisories": []
-        }
-    }))
+) -> Result<Json<Value>, ApiError> {
+    let frozen = read_only_state(api.config.as_ref()).await?;
+    let mut stores = match api.blob_stores.list().await {
+        Ok(stores) => Some(
+            stores
+                .into_iter()
+                .map(|store| super::node_status::StoreQuota {
+                    name: store.name,
+                    quota_bytes: store.quota_bytes,
+                    blob_count: None,
+                    used_bytes: None,
+                })
+                .collect::<Vec<_>>(),
+        ),
+        Err(_) => None,
+    };
+    if let Some(stores) = stores.as_mut() {
+        super::node_status::measure_stores(&api.pool, stores).await;
+    }
+    let scheduler = super::node_status::scheduler(&api.pool).await;
+    let mut usage = super::node_status::usage(&api.pool).await;
+    if let Ok(Some(entry)) = api
+        .config
+        .get("system.usage_thresholds", SecretView::Mask)
+        .await
+        && let Ok(limits) = serde_json::from_value::<UsageThresholds>(entry.value)
+    {
+        usage.component_warn_at = limits.components;
+        usage.request_warn_at = limits.requests_per_day;
+    }
+    let processors = std::thread::available_parallelism()
+        .ok()
+        .map(std::num::NonZero::get);
+    Ok(Json(super::node_status::document(
+        super::node_status::Facts {
+            now: api.clock.now(),
+            node: &api.node,
+            processors,
+            sealing_key_configured: api.sealing_key_configured,
+            stores: stores.as_deref(),
+            scheduler,
+            frozen: &frozen,
+            usage,
+        },
+    )))
 }
 
 async fn users(
@@ -705,6 +745,14 @@ fn format_label(format: RepoFormat) -> &'static str {
         RepoFormat::Apk => "APK (Alpine)",
         _ => "Other",
     }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct UsageThresholds {
+    #[serde(default)]
+    components: Option<u64>,
+    #[serde(default)]
+    requests_per_day: Option<u64>,
 }
 
 fn stamp(time: OffsetDateTime) -> String {

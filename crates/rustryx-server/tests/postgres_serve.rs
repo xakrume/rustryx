@@ -195,6 +195,63 @@ async fn start_server(
     (node, stop, server)
 }
 
+/// Creates a hosted raw repository in the seeded default blob store; returns its row id.
+async fn raw_repository(database_url: &str, name: &str) -> sqlx::types::Uuid {
+    let pool = sqlx::PgPool::connect(database_url).await.unwrap();
+    let store_id: sqlx::types::Uuid =
+        sqlx::query_scalar("SELECT id FROM blob_stores WHERE name = 'default'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let key = rustryx_db::KeyEntry::from_bytes("test", [7; 32]).unwrap();
+    let sealer = std::sync::Arc::new(rustryx_db::AeadSealer::new(key, Vec::new()).unwrap());
+    let repositories = rustryx_db::PgStore::new(pool.clone(), sealer).repositories;
+    let hosted = Repository::new(
+        RepositoryId::generate(),
+        RepoName::parse(name).unwrap(),
+        RepoFormat::Raw,
+        RepoType::Hosted,
+        BlobStoreId::from_uuid(store_id),
+        time::OffsetDateTime::now_utc(),
+    );
+    RepositoryRepo::create(&repositories, &hosted)
+        .await
+        .expect("repository row");
+    sqlx::query_scalar("SELECT id FROM repositories WHERE name = $1")
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+}
+
+/// `GET /api/v1/system/status` as the administrator.
+async fn read_status(node: &Node, basic: &str) -> Value {
+    let reply = node
+        .get(
+            "/api/v1/system/status",
+            &[("authorization", basic.to_owned())],
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.json()
+}
+
+/// One check of the status document by its id.
+fn status_check<'a>(document: &'a Value, id: &str) -> &'a Value {
+    document["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|check| check["id"] == id))
+        .unwrap_or_else(|| panic!("no check {id} in {document}"))
+}
+
+/// Every row of `catalog_daily`, oldest first.
+async fn catalog_samples(pool: &sqlx::PgPool) -> Vec<(String, i64)> {
+    sqlx::query_as("SELECT day::text, components FROM catalog_daily ORDER BY day")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn serves_before_the_schema_exists_becomes_ready_after_migrate_and_signs_the_admin_in() {
     let postgres = Postgres::start().await;
@@ -334,26 +391,7 @@ async fn serves_before_the_schema_exists_becomes_ready_after_migrate_and_signs_t
         blob_dir.path().join("blobs").is_dir(),
         "a local store creates its root"
     );
-    let store_id: sqlx::types::Uuid =
-        sqlx::query_scalar("SELECT id FROM blob_stores WHERE name = 'default'")
-            .fetch_one(&mut conn)
-            .await
-            .unwrap();
-    let pool = sqlx::PgPool::connect(&postgres.url()).await.unwrap();
-    let key = rustryx_db::KeyEntry::from_bytes("test", [7; 32]).unwrap();
-    let sealer = std::sync::Arc::new(rustryx_db::AeadSealer::new(key, Vec::new()).unwrap());
-    let repositories = rustryx_db::PgStore::new(pool, sealer).repositories;
-    let hosted = Repository::new(
-        RepositoryId::generate(),
-        RepoName::parse("raw1").unwrap(),
-        RepoFormat::Raw,
-        RepoType::Hosted,
-        BlobStoreId::from_uuid(store_id),
-        time::OffsetDateTime::now_utc(),
-    );
-    RepositoryRepo::create(&repositories, &hosted)
-        .await
-        .expect("repository row");
+    raw_repository(&postgres.url(), "raw1").await;
     let upload = node
         .client
         .put(format!("{}/repository/raw1/a.txt", node.base))
@@ -509,5 +547,128 @@ async fn shutdown_revokes_the_replaced_session_token_that_was_still_waiting_out_
         revoked, 1,
         "must not lose the pending revocation of the replaced token at shutdown"
     );
+    postgres.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_status_page_records_the_days_catalog_size_and_reports_the_30_day_peak() {
+    let postgres = Postgres::start().await;
+    let blob_dir = tempfile::tempdir().unwrap();
+    let config = config(&postgres.url(), &blob_dir.path().join("blobs"));
+    config.validate().expect("the test configuration is valid");
+    wiring::migrator()
+        .migrate(&config)
+        .await
+        .expect("migrations apply");
+    let metrics = MetricsHandle::new().unwrap();
+    let (node, stop, server) = start_server(&config, &metrics).await;
+    let probe = sqlx::PgPool::connect(&postgres.url()).await.unwrap();
+    until(
+        "the bootstrap administrator and the default store",
+        || async {
+            let found: Option<i64> = sqlx::query_scalar(
+                "SELECT (SELECT count(*) FROM users WHERE username = 'admin') \
+                      + (SELECT count(*) FROM blob_stores WHERE name = 'default')",
+            )
+            .fetch_one(&probe)
+            .await
+            .ok();
+            (found == Some(2)).then_some(())
+        },
+    )
+    .await;
+    let basic = format!(
+        "Basic {}",
+        base64_encode(format!("admin:{ADMIN_PASSWORD}").as_bytes())
+    );
+
+    // 1. An anonymous caller gets no status, and the refused request records nothing.
+    let anonymous = node.get("/api/v1/system/status", &[]).await;
+    assert_ne!(
+        anonymous.status,
+        StatusCode::OK,
+        "must not show the node status to an anonymous caller: {}",
+        anonymous.body
+    );
+    assert!(
+        catalog_samples(&probe).await.is_empty(),
+        "must not record a catalog sample for a refused request"
+    );
+
+    // 2. Two components are in the catalog. The first read answers from the real tables and
+    //    records today's sample.
+    let repository = raw_repository(&postgres.url(), "raw1").await;
+    sqlx::query(
+        "INSERT INTO components (id, repository_id, format, name) \
+         SELECT gen_random_uuid(), $1, 'raw', name \
+         FROM unnest(ARRAY['a.txt', 'b.txt']) AS name",
+    )
+    .bind(repository)
+    .execute(&probe)
+    .await
+    .unwrap();
+    let today: String = sqlx::query_scalar("SELECT (now() AT TIME ZONE 'UTC')::date::text")
+        .fetch_one(&probe)
+        .await
+        .unwrap();
+    let first = read_status(&node, &basic).await;
+    assert_eq!(first["readiness"]["status"], "ready", "{first}");
+    assert_ne!(
+        status_check(&first, "background_jobs")["status"],
+        "unknown",
+        "the scheduler tables answer: {first}"
+    );
+    assert_eq!(
+        status_check(&first, "catalog_size")["message"],
+        "2 components. 30-day peak 2.",
+        "{first}"
+    );
+    let samples = catalog_samples(&probe).await;
+    assert_eq!(samples.len(), 1, "one sample after one read: {samples:?}");
+    let (day, recorded) = samples[0].clone();
+    assert!(day >= today, "the sample is dated {day}, today is {today}");
+    assert_eq!(recorded, 2, "the sample is the number of components");
+
+    // 3. A second read on the same day adds no row, and a smaller catalog does not lower the
+    //    day's sample.
+    sqlx::query("DELETE FROM components WHERE name = 'b.txt'")
+        .execute(&probe)
+        .await
+        .unwrap();
+    let second = read_status(&node, &basic).await;
+    assert_eq!(
+        status_check(&second, "catalog_size")["message"],
+        "1 components. 30-day peak 2.",
+        "{second}"
+    );
+    assert_eq!(
+        catalog_samples(&probe).await,
+        vec![(day.clone(), 2)],
+        "must not add a second row for the day or lower its sample"
+    );
+
+    // 4. The peak looks back 29 days and no further.
+    sqlx::query(
+        "INSERT INTO catalog_daily (day, components) \
+         VALUES ($1::date - 29, 7), ($1::date - 30, 100)",
+    )
+    .bind(&day)
+    .execute(&probe)
+    .await
+    .unwrap();
+    let third = read_status(&node, &basic).await;
+    assert_eq!(
+        status_check(&third, "catalog_size")["message"],
+        "1 components. 30-day peak 7.",
+        "must not count a sample older than 29 days: {third}"
+    );
+
+    stop.cancel();
+    let outcome = tokio::time::timeout(Duration::from_secs(30), server)
+        .await
+        .expect("the server stops in time")
+        .expect("no panic")
+        .expect("a clean outcome");
+    assert_eq!(outcome.background.aborted, 0);
     postgres.stop().await;
 }
