@@ -44,6 +44,7 @@ mod formats;
 mod gc;
 mod identity;
 pub mod maintenance;
+mod node_status;
 mod ops;
 mod project_view;
 mod projects;
@@ -433,6 +434,10 @@ fn management_modules(
             clock: Arc::clone(&repos.clock),
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
             config: Arc::clone(&repos.config),
+            blob_stores: Arc::clone(&repos.blob_stores),
+            pool: pool.clone(),
+            sealing_key_configured: config.database.sealing_key.is_some(),
+            node: node_status::node_name(),
             anonymous_enabled: config.auth.anonymous_enabled,
         })),
         Arc::new(dashboard::DashboardModule::new(dashboard::DashboardDeps {
