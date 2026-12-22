@@ -45,7 +45,7 @@ mod tests {
         let store = MemStore::new();
         let state = read_only_state(&store).await.expect("read");
         assert!(!state.enabled);
-        assert!(state.reason.is_empty());
+        assert_eq!(state.reason, "");
     }
 
     #[tokio::test]

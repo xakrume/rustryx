@@ -19,7 +19,7 @@ afterEach(() => uninstall())
 function Probe() {
   const info = useQuery({
     queryKey: ['probe'],
-    queryFn: ({ signal }) => unwrap(api.GET('/api/v1/system/info', { signal })),
+    queryFn: ({ signal }) => unwrap(api.GET('/api/v1/formats', { signal })),
   })
   return <p>{info.isSuccess ? 'loaded' : info.isError ? 'failed' : 'waiting'}</p>
 }
@@ -29,14 +29,18 @@ describe('Retry-After, end to end through the real query client', () => {
     let calls = 0
     server.use(
       http.get('http://localhost:3000/api/v1/me', () => HttpResponse.json(meBody(null))),
-      http.get('http://localhost:3000/api/v1/system/info', () => {
+      // The banner strip asks for the notice. It is not the request under test.
+      http.get('http://localhost:3000/api/v1/system/info', () =>
+        HttpResponse.json({ banner: null, banner_dismissible: false }),
+      ),
+      http.get('http://localhost:3000/api/v1/formats', () => {
         calls += 1
         return calls === 1
           ? HttpResponse.json(
               { error: { code: 'overloaded', message: 'busy', request_id: 'r1' } },
               { status: 503, headers: { 'Retry-After': '1' } },
             )
-          : HttpResponse.json({ name: 'rustryx' })
+          : HttpResponse.json({ items: [] })
       }),
     )
     render(
@@ -58,7 +62,7 @@ describe('Retry-After, end to end through the real query client', () => {
     let calls = 0
     server.use(
       http.get('http://localhost:3000/api/v1/me', () => HttpResponse.json(meBody(null))),
-      http.get('http://localhost:3000/api/v1/system/info', () => {
+      http.get('http://localhost:3000/api/v1/formats', () => {
         calls += 1
         return HttpResponse.json(
           { error: { code: 'forbidden', message: 'no', request_id: 'r' } },

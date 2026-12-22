@@ -109,6 +109,7 @@ async fn router() -> axum::Router {
         mappings: Arc::new(store.clone()),
         repositories: Arc::new(store.clone()),
         routing_rules: Arc::new(store.clone()),
+        config: Arc::new(store.clone()),
         components: Arc::new(store),
         clock: Arc::new(SystemClock),
         rbac: gate.clone(),

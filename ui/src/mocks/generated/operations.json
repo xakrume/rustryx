@@ -228,6 +228,7 @@
     },
     "system": {
      "read_only": false,
+     "read_only_reason": null,
      "anonymous_enabled": false,
      "base_url_configured": true
     }
@@ -3063,7 +3064,8 @@
      "signature_hint": "cosign verify ghcr.io/example/rustryx:0.1.0"
     },
     "third_party_licenses_url": "/THIRD-PARTY-LICENSES.txt",
-    "banner": null
+    "banner": null,
+    "banner_dismissible": false
    }
   },
   {

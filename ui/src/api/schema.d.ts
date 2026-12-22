@@ -4649,6 +4649,7 @@ export interface components {
          *       },
          *       "system": {
          *         "read_only": false,
+         *         "read_only_reason": null,
          *         "anonymous_enabled": false,
          *         "base_url_configured": true
          *       }
@@ -4693,7 +4694,7 @@ export interface components {
                 /** @description Writes are refused while this is true. */
                 read_only: boolean;
                 /** @description Why writes are refused, when read only mode is on and a reason was stored. */
-                read_only_reason: string | null;
+                read_only_reason?: string | null;
                 anonymous_enabled: boolean;
                 base_url_configured: boolean;
             };
@@ -8597,7 +8598,8 @@ export interface components {
          *         "signature_hint": "cosign verify ghcr.io/example/rustryx:0.1.0"
          *       },
          *       "third_party_licenses_url": "/THIRD-PARTY-LICENSES.txt",
-         *       "banner": null
+         *       "banner": null,
+         *       "banner_dismissible": false
          *     }
          */
         SystemInfo: {
