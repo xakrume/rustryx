@@ -4693,7 +4693,7 @@ export interface components {
             system: {
                 /** @description Writes are refused while this is true. */
                 read_only: boolean;
-                /** @description Why writes are refused, when read only mode is on and a reason was stored. */
+                /** @description Why writes are refused, when read only mode is on and a reason was stored. Always null for an anonymous caller: the reason is the operator's free text. */
                 read_only_reason?: string | null;
                 anonymous_enabled: boolean;
                 base_url_configured: boolean;
