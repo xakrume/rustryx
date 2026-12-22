@@ -112,6 +112,16 @@ async fn a_write_freeze_is_visible_and_a_saved_read_still_describes_the_caller()
 }
 
 #[tokio::test]
+async fn an_anonymous_caller_sees_the_write_freeze_and_not_its_reason() {
+    let env = env_with_policy().await;
+    env.store.set_read_only(true, "backup").expect("freeze");
+    let json = Browser::new(&env).get("/api/v1/me").await.json();
+    assert_eq!(json["authenticated"], false);
+    assert_eq!(json["system"]["read_only"], true);
+    assert_eq!(json["system"]["read_only_reason"], serde_json::Value::Null);
+}
+
+#[tokio::test]
 async fn an_administrator_sees_every_area_and_the_administration_flags() {
     let env = EnvBuilder::new().build().await;
     let browser = Browser::new(&env);

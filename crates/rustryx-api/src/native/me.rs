@@ -178,7 +178,10 @@ pub(super) async fn me(State(api): State<AuthApi>, parts: Parts) -> Result<Json<
     let reason = frozen.reason.trim();
     let system = MeSystem {
         read_only: frozen.enabled,
-        read_only_reason: (frozen.enabled && !reason.is_empty()).then(|| reason.to_owned()),
+        // The flag is public: an anonymous reader also has to know that writes are closed.
+        // The reason is an operator's free text, so only a signed-in caller gets it.
+        read_only_reason: (frozen.enabled && !reason.is_empty() && !principal.is_anonymous())
+            .then(|| reason.to_owned()),
         anonymous_enabled: api.app.settings().anonymous_enabled,
         base_url_configured: api.settings.base_url_configured,
     };
