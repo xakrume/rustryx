@@ -23,7 +23,7 @@ use tower::ServiceExt;
 
 use super::catalog::{CatalogDeps, CatalogModule};
 
-struct Gate;
+pub(super) struct Gate;
 
 #[async_trait]
 impl RbacChecker for Gate {
@@ -91,8 +91,10 @@ pub(super) fn module(store: &MemStore, audit: Arc<dyn AuditSink>) -> CatalogModu
         routing_rules: Arc::new(store.clone()),
         config: Arc::new(store.clone()),
         blob_stores: Arc::new(store.clone()),
-        // The routes under test never touch the pool. A lazy pool opens no connection.
+        // No database answers here. Only the system status asks the pool, and it must not
+        // wait out the default timeout for each of its questions.
         pool: sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
             .connect_lazy("postgres://app:pw@127.0.0.1:1/rustryx")
             .expect("lazy pool"),
         sealing_key_configured: false,

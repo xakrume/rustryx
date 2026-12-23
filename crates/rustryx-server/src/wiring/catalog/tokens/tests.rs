@@ -14,9 +14,9 @@ use rustryx_testkit::MemStore;
 use rustryx_testkit::fixtures::user;
 use serde_json::{Value, json};
 
-use super::catalog_search_tests::module;
-use super::if_match::test_client::{Answer, PEER, send};
-use super::mutation_audit::tests::{BrokenSink, unavailable};
+use crate::wiring::catalog_search_tests::module;
+use crate::wiring::if_match::test_client::{Answer, PEER, send};
+use crate::wiring::mutation_audit::tests::{BrokenSink, unavailable};
 
 /// Every credential signs in as one account with an interactive session.
 struct Session(Principal);

@@ -1,0 +1,120 @@
+//! The caller's own API tokens: `GET` and `POST /api/v1/me/tokens`.
+
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::State;
+use http::StatusCode;
+use rustryx_api::{ApiError, ApiJson, Authorized, InteractiveGrant, RequestPrincipal};
+use rustryx_auth::tokens::{self, TokenSpec};
+use rustryx_core::identity::User;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+
+use super::{CatalogApi, source_name, stamp};
+use crate::wiring::mutation_audit::{AuditedCaller, Change};
+
+#[derive(Debug, Deserialize)]
+pub(super) struct TokenBody {
+    name: String,
+    #[serde(default)]
+    expires_in_days: Option<u32>,
+    #[serde(default)]
+    scopes: Vec<String>,
+}
+
+pub(super) async fn my_tokens(
+    _proof: Authorized<InteractiveGrant>,
+    State(api): State<CatalogApi>,
+    RequestPrincipal(principal): RequestPrincipal,
+) -> Result<Json<Value>, ApiError> {
+    let Some(user_id) = principal.user_id else {
+        return Ok(Json(json!({ "items": [], "next": null })));
+    };
+    let user = api.users.get(user_id).await?;
+    let items = api
+        .tokens
+        .list_for_user(user_id)
+        .await?
+        .into_iter()
+        .map(|token| token_view(&token, user.as_ref()))
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "items": items, "next": null })))
+}
+
+pub(super) async fn create_token(
+    _proof: Authorized<InteractiveGrant>,
+    State(api): State<CatalogApi>,
+    caller: AuditedCaller,
+    ApiJson(body): ApiJson<TokenBody>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let Some(user_id) = caller.principal().user_id else {
+        return Err(ApiError::bad_request(
+            "invalid_input",
+            "The session has no account",
+        ));
+    };
+    for scope in &body.scopes {
+        if !scope_ok(scope) {
+            return Err(ApiError::bad_request(
+                "invalid_input",
+                "A scope is not valid",
+            ));
+        }
+    }
+    let days = body.expires_in_days.unwrap_or(90).clamp(1, 365);
+    let mut spec = TokenSpec::new(body.name);
+    spec.scopes = body.scopes;
+    spec.ttl = Duration::from_secs(u64::from(days) * 24 * 60 * 60);
+    let issued = tokens::create_token(api.tokens.as_ref(), api.clock.as_ref(), user_id, spec)
+        .await
+        .map_err(|_| ApiError::bad_request("invalid_input", "The token could not be created"))?;
+    let change = Change::token_created(&issued.record);
+    caller.record(&*api.audit, api.clock.now(), change).await?;
+    let user = api.users.get(user_id).await?;
+    let mut view = token_view(&issued.record, user.as_ref());
+    view["secret"] = json!(issued.secret.expose());
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+fn token_view(token: &rustryx_core::identity::ApiToken, user: Option<&User>) -> Value {
+    let state = if token.revoked_at.is_some() {
+        "revoked"
+    } else if token
+        .expires_at
+        .is_some_and(|expires| expires < OffsetDateTime::now_utc())
+    {
+        "expired"
+    } else {
+        "active"
+    };
+    json!({
+        "id": token.id.to_string(),
+        "user_id": token.user_id.to_string(),
+        "name": token.name,
+        "display_prefix": token.display_prefix,
+        "scopes": token.scopes,
+        "expires_at": token.expires_at.map(stamp),
+        "revoked_at": token.revoked_at.map(stamp),
+        "last_used_at": token.last_used_at.map(stamp),
+        "created_at": stamp(token.created_at),
+        "kind": "personal",
+        "state": state,
+        "owner": user.map(|user| json!({
+            "id": user.id.to_string(),
+            "username": user.username,
+            "display_name": user.display_name,
+            "source": source_name(user.source)
+        })),
+        "never_used": token.last_used_at.is_none(),
+        "project_id": null
+    })
+}
+
+fn scope_ok(scope: &str) -> bool {
+    scope == "*" || scope.starts_with("repo:")
+}
+
+#[cfg(test)]
+mod tests;

@@ -63,8 +63,6 @@ mod upload_schema;
 #[cfg(test)]
 mod catalog_search_tests;
 #[cfg(test)]
-mod catalog_token_tests;
-#[cfg(test)]
 mod chain_tests;
 #[cfg(test)]
 mod client_url_tests;
