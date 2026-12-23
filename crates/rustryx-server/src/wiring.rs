@@ -65,6 +65,8 @@ mod chain_tests;
 #[cfg(test)]
 mod client_url_tests;
 #[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
 mod projects_tests;
 
 use std::sync::Arc;
@@ -784,7 +786,7 @@ mod tests {
 
     /// A configuration that assembles without any service behind it: the database URL points at
     /// a port nobody listens on, and nothing connects at assembly.
-    fn offline_config() -> AppConfig {
+    pub(super) fn offline_config() -> AppConfig {
         let mut config = AppConfig::default();
         config.environment = rustryx_config::Environment::Development;
         config.database.url = Some(ConfigSecret::new("postgres://u:p@127.0.0.1:1/rustryx"));

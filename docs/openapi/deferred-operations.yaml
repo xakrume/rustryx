@@ -1,0 +1,260 @@
+# Operations of rustryx-api-v1.yaml that the node does not serve yet.
+#
+# Each group names the GitLab issue (rustryx/rustryx) that mounts its operations. An operation
+# leaves this list in the merge request that mounts it.
+#
+# The test `the_node_serves_every_operation_of_the_contract_or_an_issue_defers_it`
+# (crates/rustryx-server/src/wiring/contract_tests.rs) fails when
+#   - an operation of the contract is neither served by the node nor listed here;
+#   - a listed operation is served, or the contract no longer has it;
+#   - the node serves a route under /api/v1 that the contract does not describe.
+#
+# The mock of the web UI still answers these operations, so a page that works against the mock
+# may fail against a node.
+deferred:
+# TEN-04: project robots (4)
+- issue: 14
+  operations:
+  - createRobotToken
+  - setApiTokenEnabled
+  - listProjectRobots
+  - createProjectRobot
+# POL-03: immutable OCI tags (6)
+- issue: 18
+  operations:
+  - listImmutabilityRules
+  - createImmutabilityRule
+  - testImmutabilityRules
+  - getImmutabilityRule
+  - updateImmutabilityRule
+  - deleteImmutabilityRule
+# OCI-11: project quota (5)
+- issue: 30
+  operations:
+  - getProjectQuota
+  - listQuotas
+  - getQuota
+  - updateQuota
+  - recountQuota
+# POL-04: tag retention (7)
+- issue: 32
+  operations:
+  - listRetentionPolicies
+  - createRetentionPolicy
+  - getRetentionPolicy
+  - updateRetentionPolicy
+  - deleteRetentionPolicy
+  - dryRunRetentionPolicy
+  - runRetentionPolicy
+# OCI-03: vulnerability scans (20)
+- issue: 36
+  operations:
+  - listComponentVulnerabilities
+  - getComponentVulnerabilitySummary
+  - listScanners
+  - createScanner
+  - getScanner
+  - updateScanner
+  - deleteScanner
+  - testScanner
+  - listScans
+  - startScans
+  - scanAll
+  - stopAllScans
+  - getScan
+  - stopScan
+  - getScanLog
+  - searchVulnerabilities
+  - createVulnerabilityExport
+  - getVulnerabilityExport
+  - downloadVulnerabilityExport
+  - getSecurityOverview
+# OCI-05: SBOM (5)
+- issue: 38
+  operations:
+  - listComponentAccessories
+  - deleteAccessory
+  - getComponentSbom
+  - generateComponentSbom
+  - downloadComponentSbom
+# OCI-06: signed images (5)
+- issue: 39
+  operations:
+  - listTrustPolicies
+  - createTrustPolicy
+  - getTrustPolicy
+  - updateTrustPolicy
+  - deleteTrustPolicy
+# OCI-07: CVE exceptions (4)
+- issue: 40
+  operations:
+  - listCveAllowlist
+  - addCveAllowlistEntries
+  - copySystemCveAllowlist
+  - deleteCveAllowlistEntry
+# OCI-08: replication (16)
+- issue: 41
+  operations:
+  - listRegistries
+  - createRegistry
+  - getRegistry
+  - updateRegistry
+  - deleteRegistry
+  - testRegistry
+  - listReplicationExecutions
+  - getReplicationExecution
+  - stopReplicationExecution
+  - listReplicationTasks
+  - listReplicationRules
+  - createReplicationRule
+  - getReplicationRule
+  - updateReplicationRule
+  - deleteReplicationRule
+  - runReplicationRule
+# OCI-09: webhooks (9)
+- issue: 42
+  operations:
+  - listWebhookDeliveries
+  - redeliverWebhook
+  - listWebhooks
+  - createWebhook
+  - getWebhook
+  - updateWebhook
+  - deleteWebhook
+  - rotateWebhookSecret
+  - testWebhook
+# OBS-03: repository health check (1)
+- issue: 45
+  operations:
+  - getRepositoryHealth
+# TEN-05-CAT: LDAP and OIDC catalogue (3)
+- issue: 52
+  operations:
+  - updateLdapProvider
+  - verifyLdapProvider
+  - updateOidcProvider
+# API-02: repository changed and deleted (5)
+- issue: 59
+  operations:
+  - patchRepository
+  - deleteRepository
+  - invalidateRepositoryCache
+  - setRepositoryBlocked
+  - checkProxyUpstream
+# API-03: users, roles and privileges (16)
+- issue: 60
+  operations:
+  - createPrivilege
+  - getPrivilege
+  - updatePrivilege
+  - deletePrivilege
+  - createRole
+  - getRole
+  - updateRole
+  - deleteRole
+  - getRoleEffectivePrivileges
+  - createUser
+  - getUser
+  - patchUser
+  - deleteUser
+  - resetUserPassword
+  - signOutUser
+  - setUserRoles
+# API-04: tokens, password, sign out everywhere (6)
+- issue: 61
+  operations:
+  - listApiTokens
+  - getApiToken
+  - revokeApiToken
+  - signOutEverywhere
+  - changeMyPassword
+  - revokeMyToken
+# API-05: assets by id and asset search (3)
+- issue: 62
+  operations:
+  - listAssets
+  - getAsset
+  - deleteAsset
+# API-06: content selectors, routing rules, anonymous access, group mappings (21)
+- issue: 63
+  operations:
+  - updateAnonymousAccess
+  - setAnonymousRepositories
+  - createContentSelector
+  - getSelectorLanguage
+  - previewContentSelector
+  - testContentSelector
+  - validateContentSelector
+  - getContentSelector
+  - updateContentSelector
+  - deleteContentSelector
+  - createIdpGroupMapping
+  - testIdpGroupMappings
+  - updateIdpGroupMapping
+  - deleteIdpGroupMapping
+  - createRoutingRule
+  - testDraftRoutingRule
+  - validateRoutingPatterns
+  - getRoutingRule
+  - updateRoutingRule
+  - deleteRoutingRule
+  - testRoutingRule
+# RUN-01: task handlers and run now (1)
+- issue: 64
+  operations:
+  - runTask
+# API-07: project members (4)
+- issue: 90
+  operations:
+  - listProjectMembers
+  - addProjectMember
+  - updateProjectMember
+  - removeProjectMember
+# API-09: repositories of a project (decides summary and deletion too) (3)
+- issue: 94
+  operations:
+  - deleteProject
+  - listProjectRepositories
+  - getProjectSummary
+# API-10: audit export and event, metrics summary, OpenAPI document (4)
+- issue: 95
+  operations:
+  - exportAuditEvents
+  - getAuditEvent
+  - getOpenApiDocument
+  - getMetricsSummary
+# API-11: operations of phase 2 that no other issue covers yet (32)
+- issue: 97
+  operations:
+  - purgeExpiredApiTokens
+  - rotateApiToken
+  - convertBlobStoreToGroup
+  - listBlobStoreMembers
+  - setBlobStoreMembers
+  - removeBlobStoreMember
+  - listOciChildren
+  - getOciConfig
+  - listComponentLabels
+  - setComponentLabels
+  - listOciTags
+  - putOciTag
+  - deleteOciTag
+  - listLabels
+  - createLabel
+  - getLabel
+  - updateLabel
+  - deleteLabel
+  - listMySessions
+  - revokeMySession
+  - createPromotion
+  - getPromotion
+  - verifyEmailSettings
+  - getSystemInfoDetails
+  - listNodes
+  - createTask
+  - updateTask
+  - deleteTask
+  - stopTaskRun
+  - listTrustedCertificates
+  - createTrustedCertificate
+  - deleteTrustedCertificate
