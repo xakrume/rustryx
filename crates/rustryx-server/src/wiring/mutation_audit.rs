@@ -37,10 +37,6 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use url::Url;
 
-/// Scopes of a token its record lists. A request may carry any number of them, and the size of an
-/// audit row must not be the caller's choice.
-const RECORDED_SCOPES: usize = 20;
-
 /// Who sent this request, from where, and under which request id.
 pub(super) struct AuditedCaller {
     principal: Principal,
@@ -215,11 +211,13 @@ impl Change {
 
     /// `token.create`. The target is the id, because names are not unique. The hash and the
     /// display prefix (the first characters of the token) stay out.
+    ///
+    /// Every scope is written: a list cut short could hide a wildcard behind the scopes that are
+    /// kept. The route bounds the row by refusing more scopes than the contract allows.
     pub(super) fn token_created(token: &ApiToken) -> Self {
         Self::new(AuditKind::TokenChange, "token.create", token.id.to_string()).with_detail(json!({
             "name": token.name,
-            "scope_count": token.scopes.len(),
-            "scopes": token.scopes.iter().take(RECORDED_SCOPES).collect::<Vec<_>>(),
+            "scopes": token.scopes,
             "expires_at": token.expires_at.map(rfc3339),
         }))
     }

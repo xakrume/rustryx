@@ -201,17 +201,18 @@ fn must_not_put_a_secret_of_the_object_into_the_detail() {
     assert!(!detail.contains(&token.display_prefix), "{detail}");
 }
 
-/// The route takes any number of scopes; the row must not grow with them.
+/// The route limits the number of scopes, so the record can name every right of the token. A
+/// list cut short could hide the wildcard behind the scopes that are kept.
 #[test]
-fn the_record_of_a_token_holds_the_number_of_scopes_and_the_first_twenty() {
-    let scopes: Vec<_> = (0..5000).map(|n| format!("repo:raw-{n}:read")).collect();
-    for count in [0, 1, 20, 21, 5000] {
-        let mut token = token();
-        token.scopes = scopes[..count].to_vec();
-        let detail = Change::token_created(&token).detail;
-        assert_eq!(detail["scope_count"], count);
-        assert_eq!(detail["scopes"], json!(scopes[..count.min(20)]));
-    }
+fn the_record_of_a_token_lists_every_scope() {
+    let mut token = token();
+    token.scopes = (1..64)
+        .map(|n| format!("repo:raw-{n}:read"))
+        .chain(["*".to_owned()])
+        .collect();
+    let detail = Change::token_created(&token).detail;
+    assert_eq!(detail["scopes"], json!(token.scopes));
+    assert!(detail.get("scope_count").is_none(), "{detail}");
 }
 
 /// The sink of the composition root scrubs what the helper writes, and keeps the fields the

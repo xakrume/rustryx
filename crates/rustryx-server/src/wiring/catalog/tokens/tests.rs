@@ -41,6 +41,16 @@ async fn create(store: &MemStore, audit: Arc<dyn AuditSink>) -> (User, Answer) {
 }
 
 async fn create_as(account: &User, store: &MemStore, audit: Arc<dyn AuditSink>) -> Answer {
+    let body = json!({ "name": "ci", "scopes": ["repo:raw-files:read"], "expires_in_days": 30 });
+    create_with(account, store, audit, &body).await
+}
+
+async fn create_with(
+    account: &User,
+    store: &MemStore,
+    audit: Arc<dyn AuditSink>,
+    body: &Value,
+) -> Answer {
     let mut principal = Principal::new("alice", UserSource::Local, AuthMethod::InternalJwt);
     principal.user_id = Some(account.id);
     let mut settings = ApiSettings::default();
@@ -51,8 +61,15 @@ async fn create_as(account: &User, store: &MemStore, audit: Arc<dyn AuditSink>) 
     let app = RouterBuilder::new(state)
         .module(Arc::new(module(store, audit)))
         .build();
-    let body = json!({ "name": "ci", "scopes": ["repo:raw-files:read"], "expires_in_days": 30 });
-    send(&app, "POST", "/api/v1/me/tokens", None, Some(&body)).await
+    send(&app, "POST", "/api/v1/me/tokens", None, Some(body)).await
+}
+
+/// `count` scopes of which the last is the wildcard, the one a cut list would hide.
+fn scopes_ending_in_a_wildcard(count: usize) -> Vec<String> {
+    (1..count)
+        .map(|n| format!("repo:raw-{n}:read"))
+        .chain(["*".to_owned()])
+        .collect()
 }
 
 #[tokio::test]
@@ -75,8 +92,44 @@ async fn creating_a_token_is_recorded_with_its_caller_and_request() {
     assert_eq!(event.request_id, created.request_id);
     assert_eq!(event.detail["name"], "ci");
     assert_eq!(event.detail["scopes"], json!(["repo:raw-files:read"]));
-    assert_eq!(event.detail["scope_count"], 1);
     assert_eq!(event.detail["expires_at"], created.body["expires_at"]);
+}
+
+/// The record names every right of the token: a list cut short could hide the wildcard.
+#[tokio::test]
+async fn the_record_lists_every_scope_up_to_the_limit_of_the_contract() {
+    let store = MemStore::with_builtin_roles();
+    let account = UserRepo::create(&store, &user("alice", UserSource::Local))
+        .await
+        .expect("account");
+    let scopes = scopes_ending_in_a_wildcard(64);
+    let body = json!({ "name": "ci", "scopes": scopes });
+    let created = create_with(&account, &store, Arc::new(store.audit_sink()), &body).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+
+    let events = store.audit_sink().events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].detail["scopes"], json!(scopes));
+}
+
+/// `maxItems: 64` of `ApiTokenCreate`. Nothing is stored and nothing is recorded.
+#[tokio::test]
+async fn must_not_create_a_token_with_more_scopes_than_the_contract_allows() {
+    let store = MemStore::with_builtin_roles();
+    let account = UserRepo::create(&store, &user("alice", UserSource::Local))
+        .await
+        .expect("account");
+    let body = json!({ "name": "ci", "scopes": scopes_ending_in_a_wildcard(65) });
+    let refused = create_with(&account, &store, Arc::new(store.audit_sink()), &body).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(refused.body["error"]["code"], "invalid_input");
+    assert!(refused.body.to_string().contains("64"), "{}", refused.body);
+
+    let stored = TokenRepo::list_for_user(&store, account.id)
+        .await
+        .expect("tokens");
+    assert!(stored.is_empty(), "{stored:?}");
+    assert!(store.audit_sink().events().is_empty());
 }
 
 /// The sink here does not scrub: the handler itself must leave the secret out.

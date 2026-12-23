@@ -15,6 +15,10 @@ use time::OffsetDateTime;
 use super::{CatalogApi, source_name, stamp};
 use crate::wiring::mutation_audit::{AuditedCaller, Change, Unrecorded};
 
+/// `maxItems` of `scopes` in `ApiTokenCreate`. It also bounds the audit record, which lists
+/// every scope.
+const MAX_TOKEN_SCOPES: usize = 64;
+
 #[derive(Debug, Deserialize)]
 pub(super) struct TokenBody {
     name: String,
@@ -55,6 +59,12 @@ pub(super) async fn create_token(
             "The session has no account",
         ));
     };
+    if body.scopes.len() > MAX_TOKEN_SCOPES {
+        return Err(ApiError::bad_request(
+            "invalid_input",
+            "A token may hold at most 64 scopes",
+        ));
+    }
     for scope in &body.scopes {
         if !scope_ok(scope) {
             return Err(ApiError::bad_request(
