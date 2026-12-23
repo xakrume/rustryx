@@ -6,6 +6,10 @@
 //! enqueue of the same kind and scope is refused, including after a restart puts the same
 //! row back in the queue.
 //!
+//! After the enqueue, the same pass claims queued runs of known kinds and records a terminal
+//! result. No handler is wired for those kinds yet, so the result is `skipped` with the reason
+//! `no handler`. That is the last result of the task. It is not a successful garbage collection.
+//!
 //! Five-field cron stays due. The parser lives in `rustryx-tasks`, and this crate does not
 //! depend on that crate. `Manual`, `Once` and `Every` are decided here.
 
@@ -14,7 +18,7 @@ use std::time::Duration;
 
 use rustryx_core::error::StoreError;
 use rustryx_core::ports::{Clock, TaskDefinitionRepo, TaskRunRepo};
-use rustryx_core::tasks::{NewTaskRun, Schedule, TaskTrigger};
+use rustryx_core::tasks::{NewTaskRun, Schedule, TaskOutcome, TaskRunStatus, TaskTrigger};
 use rustryx_observability::{JobMetrics, JobResult, MetricsHandle};
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -27,6 +31,13 @@ use crate::supervisor::BackgroundTask;
 const TASK: &str = "task_scheduler";
 /// Pause between passes. Short enough that a one-minute schedule is not late by a minute.
 const INTERVAL: Duration = Duration::from_secs(15);
+/// Node name stored on a run this process claimed.
+const NODE: &str = "task-scheduler";
+/// How long a claim is held. The result is written in the same pass, so the lease only covers
+/// that write.
+const LEASE: Duration = Duration::from_secs(30);
+/// Runs recorded in one pass. The next pass continues.
+const RECORD_LIMIT: u32 = 32;
 
 /// What the schedule tick needs.
 pub struct TaskScheduler {
@@ -69,13 +80,18 @@ impl TaskScheduler {
 
     async fn pass(&self, job: &JobMetrics) {
         job.started();
-        match fire_due(
-            self.definitions.as_ref(),
-            self.runs.as_ref(),
-            self.clock.now(),
-        )
-        .await
-        {
+        let now = self.clock.now();
+        let result = async {
+            fire_due(self.definitions.as_ref(), self.runs.as_ref(), now).await?;
+            let catalog = self.definitions.list(None).await?;
+            let kinds: Vec<&str> = catalog
+                .iter()
+                .map(|definition| definition.kind.as_str())
+                .collect();
+            record_without_handler(self.runs.as_ref(), NODE, &kinds).await
+        }
+        .await;
+        match result {
             Ok(_) => job.finished(JobResult::Ok),
             Err(error) => {
                 tracing::warn!(error = %error, "task schedule tick failed");
@@ -126,6 +142,34 @@ pub(crate) async fn fire_due(
     Ok(started)
 }
 
+/// Claims queued runs of `kinds` and records each as skipped. A kind with no handler still has
+/// a last result. Returns how many results were written.
+pub(crate) async fn record_without_handler(
+    runs: &dyn TaskRunRepo,
+    node_id: &str,
+    kinds: &[&str],
+) -> Result<u32, StoreError> {
+    if kinds.is_empty() {
+        return Ok(0);
+    }
+    let mut recorded = 0u32;
+    while recorded < RECORD_LIMIT {
+        let Some(run) = runs.claim(node_id, kinds, LEASE).await? else {
+            break;
+        };
+        let outcome = TaskOutcome {
+            status: TaskRunStatus::Skipped,
+            summary: serde_json::json!({"reason": "no handler"}),
+            error: None,
+        };
+        if !runs.finish(run.id, node_id, &outcome).await? {
+            break;
+        }
+        recorded += 1;
+    }
+    Ok(recorded)
+}
+
 /// The time of the following fire. `Once` and `Manual` have none after they fire. `Cron` is
 /// left to the parser.
 fn next_after(schedule: &Schedule, now: OffsetDateTime) -> Option<OffsetDateTime> {
@@ -142,10 +186,10 @@ fn next_after(schedule: &Schedule, now: OffsetDateTime) -> Option<OffsetDateTime
 mod tests {
     use rustryx_core::ids::TaskDefinitionId;
     use rustryx_core::ports::{Clock, PageRequest, TaskDefinitionRepo, TaskRunRepo};
-    use rustryx_core::tasks::{Schedule, TaskDefinition};
+    use rustryx_core::tasks::{Schedule, TaskDefinition, TaskRunStatus};
     use rustryx_testkit::{FixedClock, MemStore};
 
-    use super::fire_due;
+    use super::{fire_due, record_without_handler};
 
     #[tokio::test]
     async fn a_due_interval_starts_once_and_the_next_tick_does_not() {
@@ -174,6 +218,18 @@ mod tests {
         );
 
         assert_eq!(fire_due(&store, &store, now).await.unwrap(), 0);
+        assert_eq!(
+            record_without_handler(&store, "node-a", &["blob_gc"])
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            record_without_handler(&store, "node-b", &["blob_gc"])
+                .await
+                .unwrap(),
+            0
+        );
         let page = TaskRunRepo::list(
             &store,
             Some(definition.id),
@@ -185,5 +241,9 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].status, TaskRunStatus::Skipped);
+        assert_eq!(page.items[0].summary["reason"], "no handler");
+        assert_eq!(page.items[0].id, stored.last_run_id.unwrap());
+        assert!(page.items[0].finished_at.is_some());
     }
 }
