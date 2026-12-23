@@ -17,6 +17,11 @@
  * "system" preference is resolved in JS (public/theme-init.js before first paint, then
  * ThemeProvider), so the dark palette exists once and cannot drift from a media query copy.
  *
+ * The navigation sidebar is an inverse surface: it carries its own data-theme="dark", so it
+ * shows the dark palette inside the light theme too. That is why the dark block below also
+ * matches a nested element. The sidebar gets no tokens of its own, so every pair on it is
+ * one the contrast check already proves for the dark theme.
+ *
  * Trap: `--color-border` is a decorative separator and is below 3:1 on purpose (as MASTER
  * defines it). Anything that marks the edge of a control uses `--color-input`.
  */
@@ -157,7 +162,10 @@
   }
 }
 
-/* ---- Dark theme: deep navy ground, raised slate surfaces ---- */
+/* ---- Dark theme: deep navy ground, raised slate surfaces ----
+   Also the palette of an inverse surface (the sidebar) inside the light theme. The
+   `:root[data-theme='dark']` selector stays last: scripts/contrast-lib.mjs finds the block by it. */
+[data-theme='dark'],
 :root[data-theme='dark'] {
   --color-background: #0c1322;
   --color-foreground: #e7ebf2;
@@ -198,6 +206,9 @@
   --color-chart-4: #ff7fb0;
   --color-chart-5: #b99bff;
   --color-chart-6: #4fd1e0;
+
+  /* An inverse surface sets its own text color: the inherited one belongs to the light page. */
+  color: var(--color-foreground);
   color-scheme: dark;
 }
 
