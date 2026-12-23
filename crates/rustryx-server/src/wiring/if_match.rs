@@ -4,8 +4,13 @@
 //! | Header | Answer |
 //! |---|---|
 //! | absent | 428 `precondition_required`; a DELETE passes ([`check_if_present`]) |
-//! | names the current tag, alone or in a list | passes |
-//! | anything else: another tag, a weak tag, `*`, an unquoted or malformed value | 412 `precondition_failed` |
+//! | only well-formed entity tags, and one of them is the current one | passes |
+//! | anything else: other tags, `*`, or any malformed list member | 412 `precondition_failed` |
+//!
+//! One malformed member or line refuses the whole header, also when another one names the current
+//! tag: a caller whose header is broken is not known to mean this version. A weak tag (`W/"7"`)
+//! is well-formed, so it may stand in a list, but it never matches.
+//! Empty list members are ignored, as RFC 9110 (section 5.6.1.2) tells a recipient to do.
 //!
 //! The comparison is strong (RFC 9110, section 13.1.1): the text of a tag is compared as a
 //! whole and no version is ever read out of it, so there is no second parser that could accept
@@ -36,18 +41,49 @@ pub(super) fn require(headers: &HeaderMap, current: &str, resource: &str) -> Res
             "Send If-Match with the ETag you read",
         ));
     }
-    // No tag of this API holds a comma, so splitting cannot cut one in two.
-    let matches = headers
-        .get_all(IF_MATCH)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .any(|tag| tag.trim() == current);
-    if matches {
+    if names(headers, current) {
         Ok(())
     } else {
         Err(stale(resource))
     }
+}
+
+/// True when every member of every line is an entity tag and one of them is `current`.
+fn names(headers: &HeaderMap, current: &str) -> bool {
+    let mut found = false;
+    for value in headers.get_all(IF_MATCH) {
+        let Ok(line) = value.to_str() else {
+            return false;
+        };
+        // An entity tag may hold a comma, but no tag of this API does. Splitting cuts such a
+        // foreign tag into malformed parts, which refuses the header and never lets it pass.
+        for member in line.split(',') {
+            let member = member.trim_matches([' ', '\t']);
+            // RFC 9110, section 5.6.1.2: a recipient ignores empty list members.
+            if member.is_empty() {
+                continue;
+            }
+            if !is_entity_tag(member) {
+                return false;
+            }
+            found |= member == current;
+        }
+    }
+    found
+}
+
+/// The syntax of RFC 9110, section 8.8.3, for a value that is known to be ASCII.
+fn is_entity_tag(member: &str) -> bool {
+    member
+        .strip_prefix("W/")
+        .unwrap_or(member)
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .is_some_and(|opaque| {
+            opaque
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && byte != b'"')
+        })
 }
 
 /// [`require`] for an object with a version counter. Returns the version the caller read, for

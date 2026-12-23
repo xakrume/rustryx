@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -8,6 +9,7 @@ use rustryx_core::error::StoreError;
 use rustryx_core::identity::ROLE_NX_ADMIN;
 use rustryx_core::ids::{ApiTokenId, UserId};
 use rustryx_core::model::{ProxyConfig, RepoFormat, RepoType, UpstreamAuth};
+use rustryx_observability::{ObservabilityOptions, build_subscriber};
 use rustryx_testkit::MemAuditSink;
 use rustryx_testkit::fixtures::{principal_with_roles, repository};
 
@@ -26,6 +28,43 @@ impl AuditSink for BrokenSink {
 
 pub(in crate::wiring) fn unavailable() -> StoreError {
     StoreError::Unavailable("pool-detail".to_owned())
+}
+
+/// The error lines of this thread, as the node writes them.
+#[derive(Clone, Default)]
+pub(in crate::wiring) struct ErrorLog(Arc<Mutex<Vec<u8>>>);
+
+impl Write for ErrorLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("lock").write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl ErrorLog {
+    pub(in crate::wiring) fn lines(&self) -> Vec<Value> {
+        let bytes = self.0.lock().expect("lock").clone();
+        String::from_utf8(bytes)
+            .expect("text")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("json"))
+            .collect()
+    }
+}
+
+/// Collects the error lines of this thread until the guard drops.
+pub(in crate::wiring) fn capture_errors() -> (ErrorLog, tracing::subscriber::DefaultGuard) {
+    let log = ErrorLog::default();
+    let options = ObservabilityOptions {
+        log_filter: "error".to_owned(),
+        ..ObservabilityOptions::default()
+    };
+    let writer = log.clone();
+    let subscriber = build_subscriber(&options, move || writer.clone(), None).expect("subscriber");
+    (log, tracing::subscriber::set_default(subscriber))
 }
 
 fn caller() -> AuditedCaller {
@@ -141,10 +180,12 @@ async fn must_not_succeed_when_the_record_cannot_be_written() {
             .record(&BrokenSink(failure), OffsetDateTime::UNIX_EPOCH, change)
             .await
             .expect_err("the sink failed");
+        let error = ApiError::from(error);
         assert_eq!(
             (error.status(), error.code()),
             (StatusCode::SERVICE_UNAVAILABLE, "store_unavailable")
         );
+        assert_eq!(error.retry_after(), Some(DEFAULT_RETRY_AFTER));
     }
 }
 
@@ -158,6 +199,19 @@ fn must_not_put_a_secret_of_the_object_into_the_detail() {
     let detail = Change::token_created(&token).detail.to_string();
     assert!(!detail.contains(&token.token_hash), "{detail}");
     assert!(!detail.contains(&token.display_prefix), "{detail}");
+}
+
+/// The route takes any number of scopes; the row must not grow with them.
+#[test]
+fn the_record_of_a_token_holds_the_number_of_scopes_and_the_first_twenty() {
+    let scopes: Vec<_> = (0..5000).map(|n| format!("repo:raw-{n}:read")).collect();
+    for count in [0, 1, 20, 21, 5000] {
+        let mut token = token();
+        token.scopes = scopes[..count].to_vec();
+        let detail = Change::token_created(&token).detail;
+        assert_eq!(detail["scope_count"], count);
+        assert_eq!(detail["scopes"], json!(scopes[..count.min(20)]));
+    }
 }
 
 /// The sink of the composition root scrubs what the helper writes, and keeps the fields the

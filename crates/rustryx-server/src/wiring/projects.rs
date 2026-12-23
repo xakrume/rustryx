@@ -637,4 +637,5 @@ async fn record(
     caller
         .record(api.0.audit.as_ref(), api.0.clock.now(), change)
         .await
+        .map_err(ApiError::from)
 }

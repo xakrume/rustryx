@@ -498,10 +498,9 @@ async fn update_policy(
     let mut policy = build_policy(body, id, current.created_at)?;
     policy.version = current.version;
     policy.created_at = current.created_at;
-    api.cleanup
-        .update(&policy, expected)
-        .await
-        .map_err(conflict)?;
+    if let Err(error) = api.cleanup.update(&policy, expected).await {
+        return Err(update_refusal(&api, id, expected, error).await);
+    }
     let stored = api
         .cleanup
         .get(id)
@@ -538,6 +537,25 @@ async fn delete_policy(
 struct ForceQuery {
     #[serde(default)]
     force: Option<bool>,
+}
+
+/// Why the store refused to update a policy. The port has one `Conflict` for a taken name and for
+/// a row that moved after it was read, so the row is read again to tell them apart.
+async fn update_refusal(
+    api: &OpsApi,
+    id: CleanupPolicyId,
+    expected: i64,
+    error: rustryx_core::error::StoreError,
+) -> ApiError {
+    if !matches!(error, rustryx_core::error::StoreError::Conflict(_)) {
+        return error.into();
+    }
+    match api.cleanup.get(id).await {
+        Ok(Some(now)) if now.version == expected => conflict(error),
+        Ok(Some(_)) => if_match::stale("cleanup policy"),
+        Ok(None) => ApiError::route_not_found(),
+        Err(error) => error.into(),
+    }
 }
 
 fn conflict(error: rustryx_core::error::StoreError) -> ApiError {

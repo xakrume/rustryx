@@ -1,5 +1,8 @@
 //! `If-Match` on `PUT` and `DELETE /api/v1/cleanup-policies/{policy_id}`.
 
+use async_trait::async_trait;
+use rustryx_core::error::StoreError;
+use rustryx_core::ids::RepositoryId;
 use rustryx_core::ports::SystemClock;
 use rustryx_testkit::MemStore;
 
@@ -38,11 +41,15 @@ impl RouteModule for Policies {
 
 fn app() -> axum::Router {
     let store = MemStore::with_builtin_roles();
+    app_over(&store, Arc::new(store.clone()))
+}
+
+fn app_over(store: &MemStore, cleanup: Arc<dyn CleanupPolicyRepo>) -> axum::Router {
     router_with(Arc::new(Policies(OpsApi {
-        cleanup: Arc::new(store.clone()),
+        cleanup,
         runs: Arc::new(store.clone()),
         gc: Arc::new(store.clone()),
-        repositories: Arc::new(store),
+        repositories: Arc::new(store.clone()),
         clock: Arc::new(SystemClock),
         // Only a DELETE with `force=true` touches the pool. A lazy pool opens no connection.
         pool: sqlx::postgres::PgPoolOptions::new()
@@ -116,4 +123,78 @@ async fn deleting_a_cleanup_policy_checks_the_version_only_when_it_is_sent() {
     assert_eq!(again.refusal(), (StatusCode::NOT_FOUND, "not_found"));
     let unread = send(&app, "DELETE", &created[1].0, None, None).await;
     assert_eq!(unread.status, StatusCode::NO_CONTENT);
+}
+
+/// A store in which another writer changes the policy between the read and the write of a
+/// request. The conflict is reported with the text of the caller's choice.
+struct Raced {
+    store: MemStore,
+    text: &'static str,
+}
+
+#[async_trait]
+impl CleanupPolicyRepo for Raced {
+    async fn create(&self, policy: &CleanupPolicy) -> Result<(), StoreError> {
+        CleanupPolicyRepo::create(&self.store, policy).await
+    }
+
+    async fn get(&self, id: CleanupPolicyId) -> Result<Option<CleanupPolicy>, StoreError> {
+        CleanupPolicyRepo::get(&self.store, id).await
+    }
+
+    async fn list(&self) -> Result<Vec<CleanupPolicy>, StoreError> {
+        CleanupPolicyRepo::list(&self.store).await
+    }
+
+    async fn update(&self, policy: &CleanupPolicy, expected: i64) -> Result<(), StoreError> {
+        let mut other = policy.clone();
+        other.name = "theirs".to_owned();
+        CleanupPolicyRepo::update(&self.store, &other, expected).await?;
+        Err(StoreError::Conflict(self.text.to_owned()))
+    }
+
+    async fn delete(&self, id: CleanupPolicyId) -> Result<(), StoreError> {
+        CleanupPolicyRepo::delete(&self.store, id).await
+    }
+
+    async fn repositories_using(
+        &self,
+        id: CleanupPolicyId,
+    ) -> Result<Vec<RepositoryId>, StoreError> {
+        self.store.repositories_using(id).await
+    }
+}
+
+#[tokio::test]
+async fn an_update_that_lost_the_race_is_412_whatever_the_store_says() {
+    for text in ["it was changed by someone else", "it already moved"] {
+        let store = MemStore::with_builtin_roles();
+        let cleanup = Raced {
+            store: store.clone(),
+            text,
+        };
+        let app = app_over(&store, Arc::new(cleanup));
+        let uri = "/api/v1/cleanup-policies";
+        let created = send(&app, "POST", uri, None, Some(&policy("old"))).await;
+        let uri = format!("{uri}/{}", created.body["id"].as_str().expect("id"));
+
+        let mine = policy("mine");
+        let lost = send(&app, "PUT", &uri, created.etag.as_deref(), Some(&mine)).await;
+        assert_eq!(lost.refusal(), FAILED, "{text}");
+        assert!(!lost.body.to_string().contains(text), "{}", lost.body);
+        let kept = send(&app, "GET", &uri, None, None).await;
+        assert_eq!(kept.body["name"], "theirs");
+    }
+}
+
+#[tokio::test]
+async fn a_taken_name_is_still_409() {
+    let app = app();
+    let uri = "/api/v1/cleanup-policies";
+    send(&app, "POST", uri, None, Some(&policy("taken"))).await;
+    let created = send(&app, "POST", uri, None, Some(&policy("old"))).await;
+    let uri = format!("{uri}/{}", created.body["id"].as_str().expect("id"));
+    let tag = created.etag.as_deref();
+    let refused = send(&app, "PUT", &uri, tag, Some(&policy("taken"))).await;
+    assert_eq!(refused.refusal(), (StatusCode::CONFLICT, "already_exists"));
 }

@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use http::StatusCode;
 use rustryx_api::{ApiSettings, AppState, RouterBuilder};
 use rustryx_auth::tokens::hash_token;
-use rustryx_core::audit::AuditKind;
-use rustryx_core::error::AuthError;
+use rustryx_core::audit::{AuditEvent, AuditKind};
+use rustryx_core::error::{AuthError, StoreError};
 use rustryx_core::identity::{AuthContext, AuthMethod, Credentials, Principal, User, UserSource};
 use rustryx_core::ports::{AuditSink, Authenticator, TokenRepo, UserRepo};
 use rustryx_testkit::MemStore;
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::wiring::catalog_search_tests::module;
 use crate::wiring::if_match::test_client::{Answer, PEER, send};
-use crate::wiring::mutation_audit::tests::{BrokenSink, unavailable};
+use crate::wiring::mutation_audit::tests::{BrokenSink, capture_errors, unavailable};
 
 /// Every credential signs in as one account with an interactive session.
 struct Session(Principal);
@@ -36,6 +36,11 @@ async fn create(store: &MemStore, audit: Arc<dyn AuditSink>) -> (User, Answer) {
     let account = UserRepo::create(store, &user("alice", UserSource::Local))
         .await
         .expect("account");
+    let answer = create_as(&account, store, audit).await;
+    (account, answer)
+}
+
+async fn create_as(account: &User, store: &MemStore, audit: Arc<dyn AuditSink>) -> Answer {
     let mut principal = Principal::new("alice", UserSource::Local, AuthMethod::InternalJwt);
     principal.user_id = Some(account.id);
     let mut settings = ApiSettings::default();
@@ -47,8 +52,7 @@ async fn create(store: &MemStore, audit: Arc<dyn AuditSink>) -> (User, Answer) {
         .module(Arc::new(module(store, audit)))
         .build();
     let body = json!({ "name": "ci", "scopes": ["repo:raw-files:read"], "expires_in_days": 30 });
-    let answer = send(&app, "POST", "/api/v1/me/tokens", None, Some(&body)).await;
-    (account, answer)
+    send(&app, "POST", "/api/v1/me/tokens", None, Some(&body)).await
 }
 
 #[tokio::test]
@@ -71,6 +75,7 @@ async fn creating_a_token_is_recorded_with_its_caller_and_request() {
     assert_eq!(event.request_id, created.request_id);
     assert_eq!(event.detail["name"], "ci");
     assert_eq!(event.detail["scopes"], json!(["repo:raw-files:read"]));
+    assert_eq!(event.detail["scope_count"], 1);
     assert_eq!(event.detail["expires_at"], created.body["expires_at"]);
 }
 
@@ -90,17 +95,86 @@ async fn must_not_record_the_token_or_its_hash() {
     }
 }
 
-#[tokio::test]
-async fn must_not_show_a_token_whose_record_cannot_be_written() {
-    let store = MemStore::with_builtin_roles();
-    let (account, answer) = create(&store, Arc::new(BrokenSink(unavailable))).await;
+/// The 503 of a create whose record was not written, without any trace of the secret.
+fn assert_refused(answer: &Answer, message: &str) {
     assert_eq!(
         answer.refusal(),
         (StatusCode::SERVICE_UNAVAILABLE, "store_unavailable")
     );
+    let said = answer.body["error"]["message"].as_str().expect("message");
+    assert!(said.starts_with(message), "{said}");
     assert_eq!(answer.body["secret"], Value::Null);
     assert!(!answer.body.to_string().contains("ryx_"));
-    // The ports have no shared transaction: the row stays, but nobody has ever seen its secret.
-    let stored = TokenRepo::list_for_user(&store, account.id).await;
-    assert_eq!(stored.expect("tokens").len(), 1);
+}
+
+#[tokio::test]
+async fn must_not_leave_a_usable_token_when_its_record_cannot_be_written() {
+    let store = MemStore::with_builtin_roles();
+    let (account, answer) = create(&store, Arc::new(BrokenSink(unavailable))).await;
+    assert_refused(&answer, "The token was not created");
+    let stored = TokenRepo::list_for_user(&store, account.id)
+        .await
+        .expect("tokens");
+    assert!(
+        stored.iter().all(|token| token.revoked_at.is_some()),
+        "{stored:?}"
+    );
+}
+
+/// Token names are not unique, so the repeat that `Retry-After` invites makes a new token.
+#[tokio::test]
+async fn a_repeat_after_an_unrecorded_create_makes_one_usable_token() {
+    let store = MemStore::with_builtin_roles();
+    let (account, _) = create(&store, Arc::new(BrokenSink(unavailable))).await;
+    let again = create_as(&account, &store, Arc::new(store.audit_sink())).await;
+    assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
+
+    let stored = TokenRepo::list_for_user(&store, account.id)
+        .await
+        .expect("tokens");
+    assert_eq!(stored.len(), 2);
+    let usable: Vec<_> = stored
+        .iter()
+        .filter(|token| token.revoked_at.is_none())
+        .map(|token| token.id.to_string())
+        .collect();
+    assert_eq!(usable, [again.body["id"].as_str().expect("id")]);
+    let events = store.audit_sink().events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].target.as_deref(), again.body["id"].as_str());
+}
+
+/// The database goes away with the write of the record, so the token cannot be revoked either.
+struct Outage(MemStore);
+
+#[async_trait]
+impl AuditSink for Outage {
+    async fn record(&self, _event: AuditEvent) -> Result<(), StoreError> {
+        self.0.set_unavailable(true);
+        Err(unavailable())
+    }
+}
+
+#[tokio::test]
+async fn a_token_that_cannot_be_revoked_is_reported_as_stored() {
+    let (logs, _guard) = capture_errors();
+    let store = MemStore::with_builtin_roles();
+    let (account, answer) = create(&store, Arc::new(Outage(store.clone()))).await;
+    assert_refused(&answer, "The change was stored");
+
+    store.set_unavailable(false);
+    let stored = TokenRepo::list_for_user(&store, account.id)
+        .await
+        .expect("tokens");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].revoked_at, None);
+
+    // One line for the record, one for the revocation, which names the token to look for.
+    let lines = logs.lines();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["token_id"], stored[0].id.to_string());
+    assert!(lines[1]["error"].to_string().contains("pool-detail"));
+    for line in &lines {
+        assert_eq!(line["request_id"].as_str(), answer.request_id.as_deref());
+    }
 }

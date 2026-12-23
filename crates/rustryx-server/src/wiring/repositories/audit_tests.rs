@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::tests::{router_auditing, router_over};
 use crate::wiring::if_match::test_client::{PEER, send};
-use crate::wiring::mutation_audit::tests::{BrokenSink, unavailable};
+use crate::wiring::mutation_audit::tests::{BrokenSink, capture_errors, unavailable};
 
 const URI: &str = "/api/v1/repositories";
 
@@ -106,4 +106,23 @@ async fn must_not_answer_201_when_the_record_cannot_be_written() {
         (StatusCode::SERVICE_UNAVAILABLE, "store_unavailable")
     );
     assert!(!created.body.to_string().contains("pool-detail"));
+}
+
+/// One line, with what an operator needs to find the request and the change.
+#[tokio::test]
+async fn a_failed_record_is_logged_once_with_its_request_and_action() {
+    let (logs, _guard) = capture_errors();
+    let app = router_auditing(&store(), Arc::new(BrokenSink(unavailable)));
+    let created = send(&app, "POST", URI, None, Some(&hosted("raw-files"))).await;
+
+    let lines = logs.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(created.request_id.is_some());
+    assert_eq!(
+        lines[0]["request_id"].as_str(),
+        created.request_id.as_deref()
+    );
+    let error = lines[0]["error"].as_str().expect("error");
+    assert!(error.contains("repository.create"), "{error}");
+    assert!(error.contains("pool-detail"), "{error}");
 }

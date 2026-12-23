@@ -20,7 +20,7 @@ fn refusal<T: std::fmt::Debug>(result: Result<T, ApiError>) -> (StatusCode, Stri
 }
 
 /// Everything that is present and does not name version 7.
-const MISMATCHES: [&[u8]; 14] = [
+const MISMATCHES: [&[u8]; 22] = [
     b"",
     b"\"6\"",
     // Weak tags never match: `If-Match` compares strongly.
@@ -38,6 +38,16 @@ const MISMATCHES: [&[u8]; 14] = [
     b"\" 7 \"",
     b"\"\"7\"\"",
     b"\"7\"\xff",
+    // One malformed member refuses the whole list, whatever the others name.
+    b"junk, \"7\"",
+    b"\"7\", junk",
+    b"\"a,\"7\"",
+    b"\"7\", *",
+    b"\"7\", w/\"7\"",
+    b"\"7\", W/7",
+    b"\"7\", \"6 \"",
+    // Empty members are ignored, and a header of nothing else names nothing.
+    b",",
 ];
 
 #[test]
@@ -58,7 +68,13 @@ fn the_current_tag_passes_alone_or_in_a_list() {
         b"  \"7\"  ",
         b"\"6\", \"7\"",
         b"\"7\",\"8\"",
+        // A weak tag is a valid member that never matches (RFC 9110, sections 8.8.3 and 13.1.1).
         b"W/\"7\", \"7\"",
+        // Empty list members are ignored (RFC 9110, section 5.6.1.2).
+        b"\"7\",",
+        b",\"7\"",
+        b"\"6\",,\"7\"",
+        b"\"7\"\t, \"\"",
     ] {
         let headers = headers(&[value]);
         assert!(require(&headers, CURRENT, "project").is_ok(), "{value:?}");
@@ -97,6 +113,33 @@ fn must_not_accept_a_header_that_does_not_name_the_current_tag() {
             "{shown}"
         );
     }
+}
+
+#[test]
+fn must_not_accept_the_current_tag_next_to_a_malformed_line() {
+    let expected = (
+        StatusCode::PRECONDITION_FAILED,
+        "precondition_failed".to_owned(),
+    );
+    for lines in [
+        [&b"\"7\""[..], b"\"6\xff\""],
+        [b"\"6\xff\"", b"\"7\""],
+        [b"\"7\"", b"junk"],
+    ] {
+        let headers = headers(&lines);
+        assert_eq!(
+            refusal(require(&headers, CURRENT, "project")),
+            expected,
+            "{lines:?}"
+        );
+    }
+}
+
+/// An empty line is an empty list member, which a recipient ignores (RFC 9110, section 5.6.1.2).
+#[test]
+fn an_empty_line_next_to_the_current_tag_is_ignored() {
+    let headers = headers(&[b"\"7\"", b""]);
+    assert!(require(&headers, CURRENT, "project").is_ok());
 }
 
 #[test]

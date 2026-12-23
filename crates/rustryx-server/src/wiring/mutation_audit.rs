@@ -13,10 +13,12 @@
 //! request body or a stored object as a whole.
 //!
 //! **Failure.** A `config_change` or `token_change` must not pass without its record (decision 27
-//! of the conventions), so [`AuditedCaller::record`] returns the 503 the handler answers with.
-//! The ports have no transaction that spans a change and its record: the change stays stored, and
-//! the message of the 503 says so.
+//! of the conventions), so [`AuditedCaller::record`] returns [`Unrecorded`], which `?` turns into
+//! the 503 the handler answers with. The ports have no transaction that spans a change and its
+//! record: the change stays stored, and the message of the 503 says so. Only token creation takes
+//! its change back (`catalog/tokens.rs`), because nobody ever saw the secret of that token.
 
+use std::fmt;
 use std::net::IpAddr;
 
 use axum::extract::FromRequestParts;
@@ -26,6 +28,7 @@ use rustryx_api::{
     ApiError, DEFAULT_RETRY_AFTER, RequestClientIp, RequestPrincipal, current_request_id,
 };
 use rustryx_core::audit::{AuditEvent, AuditKind};
+use rustryx_core::error::StoreError;
 use rustryx_core::identity::{ApiToken, Principal};
 use rustryx_core::ids::ProjectId;
 use rustryx_core::model::Repository;
@@ -33,6 +36,10 @@ use rustryx_core::ports::AuditSink;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use url::Url;
+
+/// Scopes of a token its record lists. A request may carry any number of them, and the size of an
+/// audit row must not be the caller's choice.
+const RECORDED_SCOPES: usize = 20;
 
 /// Who sent this request, from where, and under which request id.
 pub(super) struct AuditedCaller {
@@ -67,25 +74,17 @@ impl AuditedCaller {
     /// composition root and `at` the clock of the module.
     ///
     /// # Errors
-    /// 503 `store_unavailable` for every failure of the sink.
+    /// [`Unrecorded`] for every failure of the sink.
     pub(super) async fn record(
         &self,
         sink: &dyn AuditSink,
         at: OffsetDateTime,
         change: Change,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), Unrecorded> {
         let action = change.action;
-        sink.record(self.event(at, change)).await.map_err(|error| {
-            tracing::error!(%error, action, "the audit record of a stored change failed");
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_unavailable",
-                "The change was stored, but its audit record could not be written. \
-                 Check the current state before you repeat the request",
-            )
-            .with_retry_after(DEFAULT_RETRY_AFTER)
-            .with_source(Box::new(error))
-        })
+        sink.record(self.event(at, change))
+            .await
+            .map_err(|source| Unrecorded { action, source })
     }
 
     fn event(&self, at: OffsetDateTime, change: Change) -> AuditEvent {
@@ -104,6 +103,50 @@ impl AuditedCaller {
         event.project_id = change.project;
         event.detail = change.detail;
         event
+    }
+}
+
+/// The record of a stored change could not be written.
+///
+/// It is not logged here: it is the source of the 503, and the API boundary logs that once, with
+/// the request id. The text names the action for that line.
+#[derive(Debug)]
+pub(super) struct Unrecorded {
+    action: &'static str,
+    source: StoreError,
+}
+
+impl Unrecorded {
+    /// The 503 `store_unavailable` with a message that tells the caller what became of the change.
+    pub(super) fn answer(self, message: &'static str) -> ApiError {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            message,
+        )
+        .with_retry_after(DEFAULT_RETRY_AFTER)
+        .with_source(Box::new(self))
+    }
+}
+
+impl fmt::Display for Unrecorded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the audit record of {} was not written", self.action)
+    }
+}
+
+impl std::error::Error for Unrecorded {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+impl From<Unrecorded> for ApiError {
+    fn from(error: Unrecorded) -> Self {
+        error.answer(
+            "The change was stored, but its audit record could not be written. \
+             Check the current state before you repeat the request",
+        )
     }
 }
 
@@ -175,7 +218,8 @@ impl Change {
     pub(super) fn token_created(token: &ApiToken) -> Self {
         Self::new(AuditKind::TokenChange, "token.create", token.id.to_string()).with_detail(json!({
             "name": token.name,
-            "scopes": token.scopes,
+            "scope_count": token.scopes.len(),
+            "scopes": token.scopes.iter().take(RECORDED_SCOPES).collect::<Vec<_>>(),
             "expires_at": token.expires_at.map(rfc3339),
         }))
     }

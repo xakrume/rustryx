@@ -3,6 +3,7 @@
 //! without a role; a public one is pulled anonymously. One router carries the project routes,
 //! the repository routes and the artifact routes over the node's own authorizer.
 
+mod audit_failure_tests;
 mod node;
 
 use http::StatusCode;

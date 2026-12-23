@@ -7,13 +7,13 @@ use axum::extract::State;
 use http::StatusCode;
 use rustryx_api::{ApiError, ApiJson, Authorized, InteractiveGrant, RequestPrincipal};
 use rustryx_auth::tokens::{self, TokenSpec};
-use rustryx_core::identity::User;
+use rustryx_core::identity::{ApiToken, User};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use super::{CatalogApi, source_name, stamp};
-use crate::wiring::mutation_audit::{AuditedCaller, Change};
+use crate::wiring::mutation_audit::{AuditedCaller, Change, Unrecorded};
 
 #[derive(Debug, Deserialize)]
 pub(super) struct TokenBody {
@@ -71,14 +71,34 @@ pub(super) async fn create_token(
         .await
         .map_err(|_| ApiError::bad_request("invalid_input", "The token could not be created"))?;
     let change = Change::token_created(&issued.record);
-    caller.record(&*api.audit, api.clock.now(), change).await?;
+    if let Err(unrecorded) = caller.record(&*api.audit, api.clock.now(), change).await {
+        return Err(withdraw(&api, &issued.record, unrecorded).await);
+    }
     let user = api.users.get(user_id).await?;
     let mut view = token_view(&issued.record, user.as_ref());
     view["secret"] = json!(issued.secret.expose());
     Ok((StatusCode::CREATED, Json(view)))
 }
 
-fn token_view(token: &rustryx_core::identity::ApiToken, user: Option<&User>) -> Value {
+/// Makes a token without an audit record unusable, and returns the answer to its request.
+///
+/// The secret is never shown, so nobody could use or miss the token, and `Retry-After` invites a
+/// repeat that would add one more. The port has no delete: revoking is what makes the
+/// authenticator refuse the token, and the row stays in the list as `revoked`.
+async fn withdraw(api: &CatalogApi, token: &ApiToken, unrecorded: Unrecorded) -> ApiError {
+    match api.tokens.revoke(token.id, api.clock.now()).await {
+        Ok(()) => unrecorded.answer(
+            "The token was not created, because its audit record could not be written. \
+             Try again later",
+        ),
+        Err(error) => {
+            tracing::error!(%error, token_id = %token.id, "a token without an audit record could not be revoked");
+            unrecorded.into()
+        }
+    }
+}
+
+fn token_view(token: &ApiToken, user: Option<&User>) -> Value {
     let state = if token.revoked_at.is_some() {
         "revoked"
     } else if token
