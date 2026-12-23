@@ -37,6 +37,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::gc::start::{GcStarter, start_gc};
+use super::if_match;
 
 /// Ports the operations pages share.
 pub struct OpsDeps {
@@ -170,9 +171,9 @@ impl RouteModule for OpsModule {
 
 #[derive(Clone)]
 struct OpsApi {
-    cleanup: Arc<PgCleanupPolicyRepo>,
-    runs: Arc<PgLifecycleRunRepo>,
-    gc: Arc<PgGcRunRepo>,
+    cleanup: Arc<dyn CleanupPolicyRepo>,
+    runs: Arc<dyn LifecycleRunRepo>,
+    gc: Arc<dyn GcRunRepo>,
     repositories: Arc<dyn RepositoryRepo>,
     clock: Arc<dyn Clock>,
     pool: sqlx::PgPool,
@@ -254,29 +255,9 @@ fn opt_stamp(value: Option<OffsetDateTime>) -> Value {
         .map_or(Value::Null, Value::String)
 }
 
-fn etag(version: i64) -> String {
-    format!("\"{version}\"")
-}
-
-fn if_match(headers: &HeaderMap) -> Result<i64, ApiError> {
-    let raw = headers
-        .get("if-match")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
-        .trim()
-        .trim_matches('"');
-    raw.parse::<i64>().map_err(|_| {
-        ApiError::new(
-            StatusCode::PRECONDITION_FAILED,
-            "precondition_failed",
-            "The resource changed. Reload it and try again",
-        )
-    })
-}
-
 fn with_etag(body: Value, version: i64) -> Response {
     let mut response = Json(body).into_response();
-    if let Ok(value) = http::HeaderValue::from_str(&etag(version)) {
+    if let Ok(value) = http::HeaderValue::from_str(&if_match::version_tag(version)) {
         response.headers_mut().insert(ETAG, value);
     }
     response
@@ -494,7 +475,7 @@ async fn create_policy(
     api.cleanup.create(&policy).await.map_err(conflict)?;
     let mut response =
         (StatusCode::CREATED, Json(policy_view(&api, &policy).await?)).into_response();
-    if let Ok(value) = http::HeaderValue::from_str(&etag(policy.version)) {
+    if let Ok(value) = http::HeaderValue::from_str(&if_match::version_tag(policy.version)) {
         response.headers_mut().insert(ETAG, value);
     }
     Ok(response)
@@ -513,14 +494,7 @@ async fn update_policy(
         .get(id)
         .await?
         .ok_or_else(ApiError::route_not_found)?;
-    let expected = if_match(&headers)?;
-    if expected != current.version {
-        return Err(ApiError::new(
-            StatusCode::PRECONDITION_FAILED,
-            "precondition_failed",
-            "The resource changed. Reload it and try again",
-        ));
-    }
+    let expected = if_match::require_version(&headers, current.version, "cleanup policy")?;
     let mut policy = build_policy(body, id, current.created_at)?;
     policy.version = current.version;
     policy.created_at = current.created_at;
@@ -1096,6 +1070,8 @@ async fn task_log(
     })))
 }
 
+#[cfg(test)]
+mod if_match_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

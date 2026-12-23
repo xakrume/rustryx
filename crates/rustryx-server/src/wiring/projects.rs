@@ -48,6 +48,7 @@ use rustryx_core::quota::{DEFAULT_WARN_PERCENT, QuotaScope};
 use serde::Deserialize;
 use serde_json::json;
 
+use super::if_match;
 use super::project_view::{ProjectView, view};
 
 /// Most repositories a create may attach (`ProjectCreate.repository_names`).
@@ -293,7 +294,7 @@ async fn render_knowing(
 
 fn with_etag(body: ProjectView, status: StatusCode, version: i64) -> Response {
     let mut response = (status, Json(body)).into_response();
-    if let Ok(value) = http::HeaderValue::from_str(&format!("\"{version}\"")) {
+    if let Ok(value) = http::HeaderValue::from_str(&if_match::version_tag(version)) {
         response.headers_mut().insert(ETAG, value);
     }
     response
@@ -470,34 +471,6 @@ async fn create(
     Ok(response)
 }
 
-fn precondition(status: StatusCode, code: &'static str, message: &'static str) -> ApiError {
-    ApiError::new(status, code, message)
-}
-
-/// The version the caller read, from `If-Match`. Missing is 428, unreadable is 412.
-fn expected_version(headers: &HeaderMap) -> Result<i64, ApiError> {
-    let Some(raw) = headers.get(http::header::IF_MATCH) else {
-        return Err(precondition(
-            StatusCode::PRECONDITION_REQUIRED,
-            "precondition_required",
-            "Send If-Match with the ETag you read",
-        ));
-    };
-    raw.to_str()
-        .ok()
-        .map(|text| text.trim().trim_start_matches("W/").trim_matches('"'))
-        .and_then(|text| text.parse::<i64>().ok())
-        .ok_or_else(stale)
-}
-
-fn stale() -> ApiError {
-    precondition(
-        StatusCode::PRECONDITION_FAILED,
-        "precondition_failed",
-        "The project changed. Reload it and try again",
-    )
-}
-
 async fn patch_one(
     State(api): State<ProjectsApi>,
     RequestPrincipal(principal): RequestPrincipal,
@@ -521,10 +494,7 @@ async fn patch_one(
     if decision != Decision::Allow {
         return Err(ApiError::forbidden());
     }
-    let expected = expected_version(&headers)?;
-    if expected != summary.project.version {
-        return Err(stale());
-    }
+    let expected = if_match::require_version(&headers, summary.project.version, "project")?;
     let mut next = summary.project.clone();
     if let Some(description) = body.description {
         next.description = description;
@@ -539,7 +509,7 @@ async fn patch_one(
         .update(&next, expected)
         .await
         .map_err(|error| match error {
-            StoreError::Conflict(_) => stale(),
+            StoreError::Conflict(_) => if_match::stale("project"),
             other => other.into(),
         })?;
     record(

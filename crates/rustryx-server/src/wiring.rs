@@ -43,6 +43,7 @@ mod dedup;
 mod formats;
 mod gc;
 mod identity;
+mod if_match;
 pub mod maintenance;
 mod node_status;
 mod ops;

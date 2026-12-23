@@ -316,8 +316,10 @@ async fn only_the_admin_of_the_project_or_nx_admin_changes_its_settings() {
     )
     .await;
     assert_eq!(missing.status, StatusCode::PRECONDITION_REQUIRED);
-    let stale = patch(&node, &secret, Some("padmin"), "\"7\"", &body).await;
-    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED);
+    for wrong in ["\"7\"", "W/\"1\"", "1", "*", "\"+1\""] {
+        let stale = patch(&node, &secret, Some("padmin"), wrong, &body).await;
+        assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED, "{wrong}");
+    }
     let unknown = patch(
         &node,
         &secret,
@@ -328,7 +330,7 @@ async fn only_the_admin_of_the_project_or_nx_admin_changes_its_settings() {
     .await;
     assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "the name is fixed");
 
-    let changed = patch(&node, &secret, Some("padmin"), "\"1\"", &body).await;
+    let changed = patch(&node, &secret, Some("padmin"), "\"0\", \"1\"", &body).await;
     assert_eq!(changed.status, StatusCode::OK, "{}", changed.text());
     assert_eq!(changed.json()["description"], "changed");
     let by_admin = patch(

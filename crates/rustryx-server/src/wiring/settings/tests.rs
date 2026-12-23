@@ -414,7 +414,11 @@ async fn the_version_is_compared_strongly_and_a_list_of_tags_may_name_it() {
     assert_eq!(found.status, StatusCode::OK, "{}", found.body);
 
     let any = put(&router, "general", Some(ADMIN), Some("*"), body.clone()).await;
-    assert_eq!(any.status, StatusCode::OK, "{}", any.body);
+    assert_eq!(
+        any.status,
+        StatusCode::PRECONDITION_FAILED,
+        "the contract does not support it"
+    );
 
     let unquoted = put(&router, "general", Some(ADMIN), Some("garbage"), body).await;
     assert_eq!(unquoted.status, StatusCode::PRECONDITION_FAILED);

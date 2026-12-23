@@ -36,6 +36,8 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use url::Url;
 
+use super::if_match;
+
 /// Public URL and upstream rules the repository routes need.
 pub struct RepoHttp {
     /// `server.base_url`.
@@ -563,8 +565,7 @@ async fn get_store(
     let repos = api.repositories.list().await?;
     let body = store_view(&api, &store, &repos, api.clock.now()).await;
     let mut response = Json(body).into_response();
-    let etag = format!("\"{}\"", store.created_at.unix_timestamp());
-    if let Ok(value) = http::HeaderValue::from_str(&etag) {
+    if let Ok(value) = http::HeaderValue::from_str(&store_tag(&store)) {
         response.headers_mut().insert(ETAG, value);
     }
     Ok(response)
@@ -593,24 +594,6 @@ struct StoreCreate {
 
 fn store_tag(store: &BlobStoreDef) -> String {
     format!("\"{}\"", store.created_at.unix_timestamp())
-}
-
-fn require_store_match(headers: &HeaderMap, store: &BlobStoreDef) -> Result<(), ApiError> {
-    let raw = headers
-        .get("if-match")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
-        .trim()
-        .trim_matches('"');
-    if raw == store.created_at.unix_timestamp().to_string() {
-        Ok(())
-    } else {
-        Err(ApiError::new(
-            http::StatusCode::PRECONDITION_FAILED,
-            "precondition_failed",
-            "The blob store changed. Reload it and try again",
-        ))
-    }
 }
 
 fn check_store_config(kind: BlobStoreKind, config: &serde_json::Value) -> Result<(), ApiError> {
@@ -716,7 +699,7 @@ async fn patch_store(
     ApiJson(body): ApiJson<serde_json::Value>,
 ) -> Result<Response, ApiError> {
     let mut store = load_store(&api, &path.name).await?;
-    require_store_match(&headers, &store)?;
+    if_match::require(&headers, &store_tag(&store), "blob store")?;
     let repos = api.repositories.list().await?;
     let used = repos.iter().any(|repo| repo.blob_store_id == store.id);
     if let Some(config) = body.get("config") {
@@ -769,9 +752,7 @@ async fn delete_store(
     ApiPath(path): ApiPath<StorePath>,
 ) -> Result<http::StatusCode, ApiError> {
     let store = load_store(&api, &path.name).await?;
-    if headers.get("if-match").is_some() {
-        require_store_match(&headers, &store)?;
-    }
+    if_match::check_if_present(&headers, &store_tag(&store), "blob store")?;
     match api.blob_stores.delete(store.id).await {
         Ok(()) => Ok(http::StatusCode::NO_CONTENT),
         Err(StoreError::Conflict(_)) => Err(ApiError::new(
@@ -1337,13 +1318,15 @@ fn rejected() -> ApiError {
 }
 
 #[cfg(test)]
-mod tests {
+mod if_match_tests;
+#[cfg(test)]
+pub(super) mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
     use axum::body::{Body, to_bytes};
     use http::StatusCode;
-    use rustryx_api::{AppState, RouterBuilder};
+    use rustryx_api::{AppState, RouteModule, RouterBuilder};
     use rustryx_core::error::AuthError;
     use rustryx_core::identity::{
         AuthContext, AuthMethod, Credentials, Principal, RoleRef, UserSource,
@@ -1416,12 +1399,11 @@ mod tests {
         router_over(&MemStore::with_builtin_roles().with_default_blob_store())
     }
 
-    fn router_over(store: &MemStore) -> axum::Router {
-        let gate = Arc::new(Gate);
+    pub(super) fn router_over(store: &MemStore) -> axum::Router {
         let module = RepositoriesModule::new(
             Arc::new(store.clone()),
             Arc::new(store.clone()),
-            gate.clone(),
+            Arc::new(Gate),
             Arc::new(rustryx_core::ports::SystemClock),
             super::RepoHttp {
                 base_url: None,
@@ -1431,13 +1413,17 @@ mod tests {
             },
         )
         .with_components(Arc::new(store.clone()));
+        router_with(Arc::new(module))
+    }
+
+    pub(in crate::wiring) fn router_with(module: Arc<dyn RouteModule>) -> axum::Router {
         let mut settings = rustryx_api::ApiSettings::default();
         settings.require_https = false;
         let state = AppState::unwired()
             .with_settings(settings)
             .with_authenticator(Arc::new(AdminPassword))
-            .with_rbac(gate);
-        RouterBuilder::new(state).module(Arc::new(module)).build()
+            .with_rbac(Arc::new(Gate));
+        RouterBuilder::new(state).module(module).build()
     }
 
     async fn call(

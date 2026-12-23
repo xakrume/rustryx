@@ -15,7 +15,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use http::header::{ETAG, IF_MATCH};
+use http::header::ETAG;
 use http::{HeaderMap, HeaderValue, StatusCode};
 use rustryx_api::{
     AdminGrant, ApiError, ApiJson, ApiPath, Authorized, Requires, RouteModule, RouteSet,
@@ -24,6 +24,7 @@ use rustryx_config::AppConfig;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::if_match;
 use sections::Section;
 
 mod sections;
@@ -126,35 +127,6 @@ async fn read(
     Ok(versioned(find(&sections, &path.section)?))
 }
 
-/// Checks `If-Match` against the version of `section`. Missing is 428. The comparison is
-/// strong (RFC 9110): a weak tag never matches, `*` matches any version, and a list matches
-/// when one of its tags does. Anything else, including a malformed header, is 412.
-fn check_version(headers: &HeaderMap, section: &Section) -> Result<(), ApiError> {
-    if !headers.contains_key(IF_MATCH) {
-        return Err(ApiError::new(
-            StatusCode::PRECONDITION_REQUIRED,
-            "precondition_required",
-            "Send If-Match with the ETag you read",
-        ));
-    }
-    let current = section.etag();
-    let matches = headers
-        .get_all(IF_MATCH)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(str::trim)
-        .any(|tag| tag == "*" || tag == current);
-    if matches {
-        return Ok(());
-    }
-    Err(ApiError::new(
-        StatusCode::PRECONDITION_FAILED,
-        "precondition_failed",
-        "If-Match does not name the current version of the section. Reload it and try again",
-    ))
-}
-
 async fn update(
     _proof: Authorized<AdminGrant>,
     State(sections): State<Arc<Vec<Section>>>,
@@ -163,7 +135,7 @@ async fn update(
     ApiJson(body): ApiJson<Update>,
 ) -> Result<Response, ApiError> {
     let section = find(&sections, &path.section)?;
-    check_version(&headers, section)?;
+    if_match::require(&headers, &section.etag(), "settings section")?;
     let unknown: Vec<&str> = body
         .values
         .keys()
