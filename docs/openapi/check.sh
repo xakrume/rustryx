@@ -101,6 +101,7 @@ NO_IF_MATCH = {
     "setAnonymousRepositories": "bulk set of flags, idempotent, all or nothing",
     "setComponentLabels": "replaces a label set, idempotent",
     "putOciTag": "moves a tag pointer, idempotent",
+    "setRepositorySyncFilter": "replaces two pattern lists, idempotent; the handler takes no If-Match",
 }
 
 

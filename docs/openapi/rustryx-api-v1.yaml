@@ -2592,6 +2592,166 @@ paths:
         '429': {$ref: '#/components/responses/TooManyRequests'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/v1/repositories/{name}/actions/sync:
+    get:
+      operationId: getRepositorySync
+      tags: [Repositories]
+      summary: Progress of a proxy synchronization
+      description: Progress of the last synchronization of the repository on this node. The state is kept in the memory of
+        the node that runs it, so it is lost on restart, and a repository that never ran a synchronization on this node, or
+        that does not exist, answers `idle` with zero counters.
+      x-milestone: UI-M2
+      x-required-privilege: nx-admin
+      x-future-privilege: repo.admin(R)
+      parameters:
+      - {$ref: '#/components/parameters/RepositoryName'}
+      security:
+      - {sessionCookie: []}
+      - {apiToken: []}
+      - {keycloakToken: []}
+      responses:
+        '200':
+          description: Progress of the last run, or `idle`.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RepositorySync'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+    post:
+      operationId: startRepositorySync
+      tags: [Repositories]
+      summary: Synchronize a proxy with its upstream
+      description: Reads the upstream metadata of an RPM, APT or APK proxy and fetches every package that is not cached yet
+        and that the synchronization filter keeps. Packages already stored are skipped. Answers 202 when the run starts and
+        200 with the current progress when a run of this repository is already in progress. Poll with `getRepositorySync`.
+        Another repository answers 400 `format_not_syncable`. The start and the result of a run are recorded in the audit
+        log.
+      x-milestone: UI-M2
+      x-required-privilege: nx-admin
+      x-future-privilege: repo.admin(R)
+      x-audit:
+        kind: content_change
+        action: repository.sync
+      parameters:
+      - {$ref: '#/components/parameters/RepositoryName'}
+      security:
+      - {sessionCookie: [], csrfToken: []}
+      - {apiToken: []}
+      - {keycloakToken: []}
+      responses:
+        '200':
+          description: A run is already in progress; this is its progress.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RepositorySync'}
+        '202':
+          description: Run started.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RepositorySync'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+    delete:
+      operationId: stopRepositorySync
+      tags: [Repositories]
+      summary: Stop a proxy synchronization
+      description: Asks the running synchronization to stop after the current batch; packages already fetched are kept. The
+        answer is the progress, with status `stopping` while the run winds down. Without a running synchronization nothing
+        changes and the last state is returned.
+      x-milestone: UI-M2
+      x-required-privilege: nx-admin
+      x-future-privilege: repo.admin(R)
+      parameters:
+      - {$ref: '#/components/parameters/RepositoryName'}
+      security:
+      - {sessionCookie: [], csrfToken: []}
+      - {apiToken: []}
+      - {keycloakToken: []}
+      responses:
+        '200':
+          description: Progress after the request.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RepositorySync'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/v1/repositories/{name}/actions/sync-filter:
+    get:
+      operationId: getRepositorySyncFilter
+      tags: [Repositories]
+      summary: Get the synchronization filter
+      description: The include and exclude patterns that decide which upstream paths a synchronization fetches. Only an
+        RPM, APT or APK proxy has a filter; another repository answers 400 `format_not_syncable`.
+      x-milestone: UI-M2
+      x-required-privilege: nx-admin
+      x-future-privilege: repo.admin(R)
+      parameters:
+      - {$ref: '#/components/parameters/RepositoryName'}
+      security:
+      - {sessionCookie: []}
+      - {apiToken: []}
+      - {keycloakToken: []}
+      responses:
+        '200':
+          description: The filter.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RepositorySyncFilter'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+    put:
+      operationId: setRepositorySyncFilter
+      tags: [Repositories]
+      summary: Replace the synchronization filter
+      description: Replaces both pattern lists; the next synchronization uses them. Patterns are trimmed and duplicates are
+        dropped, and the answer is the stored filter. More than 200 patterns in a list, an empty pattern, a pattern longer
+        than 256 characters or one with a control character answers 400 `invalid_input`. A list left out of the body is
+        stored empty. No `If-Match`. Deleting a cached file of the proxy also adds its path to the exclude list.
+      x-milestone: UI-M2
+      x-required-privilege: nx-admin
+      x-future-privilege: repo.admin(R)
+      parameters:
+      - {$ref: '#/components/parameters/RepositoryName'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RepositorySyncFilter'}
+      security:
+      - {sessionCookie: [], csrfToken: []}
+      - {apiToken: []}
+      - {keycloakToken: []}
+      responses:
+        '200':
+          description: The stored filter.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RepositorySyncFilter'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
   /api/v1/blob-stores:
     get:
       operationId: listBlobStores
@@ -2849,6 +3009,68 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/BlobStoreTestResult'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/v1/blob-stores/{blob_store_name}/actions/dedup:
+    get:
+      operationId: getBlobStoreDedup
+      tags: [Blob stores]
+      summary: Progress of a hardlink deduplication
+      description: Result of the last deduplication of the blob store on this node. The state is kept in the memory of the
+        node that runs it, so it is lost on restart, and a blob store that never ran a deduplication on this node, or that
+        does not exist, answers `idle` with zero counters.
+      x-milestone: UI-M2
+      x-required-privilege: nx-admin
+      x-future-privilege: app.blobstores.read
+      parameters:
+      - {$ref: '#/components/parameters/BlobStoreName'}
+      security:
+      - {sessionCookie: []}
+      - {apiToken: []}
+      - {keycloakToken: []}
+      responses:
+        '200':
+          description: Result of the last run, or `idle`.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BlobStoreDedup'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+    post:
+      operationId: startBlobStoreDedup
+      tags: [Blob stores]
+      summary: Deduplicate a local blob store with hardlinks
+      description: Hashes the files of a local blob store and replaces files with equal content by hardlinks to one copy.
+        Answers 202 when the run starts and 200 with the current state when a run of this blob store is already in
+        progress. Poll with `getBlobStoreDedup`. A blob store that is not local answers 400 `kind_not_local`.
+      x-milestone: UI-M2
+      x-required-privilege: nx-admin
+      x-future-privilege: app.blobstores.write
+      parameters:
+      - {$ref: '#/components/parameters/BlobStoreName'}
+      security:
+      - {sessionCookie: [], csrfToken: []}
+      - {apiToken: []}
+      - {keycloakToken: []}
+      responses:
+        '200':
+          description: A run is already in progress; this is its state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BlobStoreDedup'}
+        '202':
+          description: Run started.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BlobStoreDedup'}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -10310,6 +10532,10 @@ components:
         status: 400
       - code: unsupported_sort
         status: 400
+      - code: format_not_syncable
+        status: 400
+      - code: kind_not_local
+        status: 400
       - code: query_too_short
         status: 400
       - code: range_too_large
@@ -13217,6 +13443,126 @@ components:
       additionalProperties: false
       example:
         blocked: true
+    RepositorySync:
+      type: object
+      description: Progress of a proxy synchronization on the node that answered. Not durable.
+      properties:
+        status:
+          type: string
+          enum: [idle, running, stopping, succeeded, failed, cancelled]
+          description: '`idle` means no run on this node since it started. `failed` also covers a run in which some packages
+            could not be fetched.'
+        packages_total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Packages the upstream metadata lists.
+        packages_skipped:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Packages that were already stored.
+        packages_fetched:
+          type: integer
+          format: int64
+          minimum: 0
+        packages_failed:
+          type: integer
+          format: int64
+          minimum: 0
+        packages_excluded:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Paths left out by an include or an exclude pattern.
+        bytes_stored:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Bytes written while this run read package and metadata bodies.
+        error:
+          type: [string, 'null']
+          description: Why the run failed. Null otherwise.
+      required: [status, packages_total, packages_skipped, packages_fetched, packages_failed, packages_excluded, bytes_stored,
+        error]
+      example:
+        status: succeeded
+        packages_total: 1840
+        packages_skipped: 1612
+        packages_fetched: 216
+        packages_failed: 0
+        packages_excluded: 12
+        bytes_stored: 1634729984
+        error: null
+    RepositorySyncFilter:
+      type: object
+      description: 'Which upstream paths a synchronization fetches. A path is fetched when the include list is empty or one
+        of its patterns matches, and no exclude pattern matches. In a pattern `*` matches within one path segment, `**`
+        also crosses `/`, and `?` matches one character other than `/`. A pattern without `/` is also tried against the
+        file name alone.'
+      properties:
+        include:
+          type: array
+          maxItems: 200
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+        exclude:
+          type: array
+          maxItems: 200
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+      required: [include, exclude]
+      example:
+        include: ['*.x86_64.rpm', '*.noarch.rpm']
+        exclude: ['debug/**']
+    BlobStoreDedup:
+      type: object
+      description: State of a hardlink deduplication on the node that answered. Not durable.
+      properties:
+        status:
+          type: string
+          enum: [idle, running, succeeded, failed]
+          description: '`idle` means no run on this node since it started. The counters are filled when the run ends.'
+        files:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Files the run looked at.
+        hashed:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Files whose content was hashed.
+        links:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Files replaced by a hardlink.
+        bytes_saved:
+          type: integer
+          format: int64
+          minimum: 0
+        errors:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Files the run could not process.
+        error:
+          type: [string, 'null']
+          description: Why the run failed. Null otherwise.
+      required: [status, files, hashed, links, bytes_saved, errors, error]
+      example:
+        status: succeeded
+        files: 52310
+        hashed: 4120
+        links: 1873
+        bytes_saved: 9126805504
+        errors: 0
+        error: null
     BlobStoreDef:
       type: object
       description: A blob store (rustryx-core `BlobStoreDef`). Secrets are not part of it.

@@ -78,6 +78,11 @@ Every operation of the YAML, generated from the file itself (the YAML is about 2
 | Repositories | DELETE | `/api/v1/repositories/{name}` | `deleteRepository` | `nx-admin` | M1 |
 | Repositories | POST | `/api/v1/repositories/{name}/actions/invalidate-cache` | `invalidateRepositoryCache` | `nx-admin` | M1 |
 | Repositories | POST | `/api/v1/repositories/{name}/actions/set-blocked` | `setRepositoryBlocked` | `nx-admin` | M1 |
+| Repositories | GET | `/api/v1/repositories/{name}/actions/sync` | `getRepositorySync` | `nx-admin` | M2 |
+| Repositories | POST | `/api/v1/repositories/{name}/actions/sync` | `startRepositorySync` | `nx-admin` | M2 |
+| Repositories | DELETE | `/api/v1/repositories/{name}/actions/sync` | `stopRepositorySync` | `nx-admin` | M2 |
+| Repositories | GET | `/api/v1/repositories/{name}/actions/sync-filter` | `getRepositorySyncFilter` | `nx-admin` | M2 |
+| Repositories | PUT | `/api/v1/repositories/{name}/actions/sync-filter` | `setRepositorySyncFilter` | `nx-admin` | M2 |
 | Repositories | POST | `/api/v1/upstream-checks` | `checkProxyUpstream` | `nx-admin` | M1 |
 | Repositories | GET | `/api/v1/repositories/{name}/health` | `getRepositoryHealth` | `repo.browse(R)` | M2 |
 | Blob stores | GET | `/api/v1/blob-stores` | `listBlobStores` | `nx-admin` | M1 |
@@ -87,6 +92,8 @@ Every operation of the YAML, generated from the file itself (the YAML is about 2
 | Blob stores | DELETE | `/api/v1/blob-stores/{blob_store_name}` | `deleteBlobStore` | `nx-admin` | M1 |
 | Blob stores | GET | `/api/v1/blob-stores/{blob_store_name}/usage` | `getBlobStoreUsage` | `nx-admin` | M1 |
 | Blob stores | POST | `/api/v1/blob-stores/{blob_store_name}/actions/test-connection` | `testBlobStoreConnection` | `nx-admin` | M1 |
+| Blob stores | GET | `/api/v1/blob-stores/{blob_store_name}/actions/dedup` | `getBlobStoreDedup` | `nx-admin` | M2 |
+| Blob stores | POST | `/api/v1/blob-stores/{blob_store_name}/actions/dedup` | `startBlobStoreDedup` | `nx-admin` | M2 |
 | Blob stores | GET | `/api/v1/blob-stores/{blob_store_name}/members` | `listBlobStoreMembers` | `nx-admin` | M2 |
 | Blob stores | PUT | `/api/v1/blob-stores/{blob_store_name}/members` | `setBlobStoreMembers` | `nx-admin` | M2 |
 | Blob stores | DELETE | `/api/v1/blob-stores/{blob_store_name}/members/{member_name}` | `removeBlobStoreMember` | `nx-admin` | M2 |
@@ -336,11 +343,12 @@ Every error response, from every layer (router, authentication, extractors, hand
 
 ### 5.2 Error code catalogue
 
-`origin` says where the code lives: `api` is implemented in `rustryx-api` today, `format-core` is used by the format engine, `contract` is new in this contract and must be added to `rustryx-api` (section 19). The same list is in the YAML as `x-known-codes` of `ErrorBody`.
+`origin` says where the code lives: `api` is implemented in `rustryx-api` today, `format-core` is used by the format engine, `contract` is new in this contract and must be added to `rustryx-api` (section 19), `server` is answered by a route module of `rustryx-server`. The same list is in the YAML as `x-known-codes` of `ErrorBody`.
 
 | `code` | Status | Origin | Meaning |
 |---|---|---|---|
 | `digest_mismatch` | 400 | format-core | A declared checksum does not match the received bytes. |
+| `format_not_syncable` | 400 | server | The repository is not an RPM, APT or APK proxy, so it has no synchronization. |
 | `immutable_field` | 400 | contract | The request tries to change a field that cannot change after creation (`details.fields`). |
 | `invalid_body` | 400 | api | The request body could not be read. |
 | `invalid_input` | 400 | api | A domain rule rejected the input. `details.fields` lists the offending fields when known. |
@@ -350,6 +358,7 @@ Every error response, from every layer (router, authentication, extractors, hand
 | `invalid_pattern` | 400 | contract | A routing rule or retention pattern is rejected by the linear-time regex engine (`details.fields`). |
 | `invalid_query` | 400 | api | A query parameter is malformed, out of range, or unknown. |
 | `invalid_selector` | 400 | contract | A content selector expression does not compile (`details.compile_errors`). |
+| `kind_not_local` | 400 | server | Hardlink deduplication was asked for a blob store that is not local. |
 | `oidc_callback_invalid` | 400 | contract | The OIDC callback cookie, state or ID token is invalid or expired. |
 | `query_too_short` | 400 | contract | A search term is shorter than the minimum prefix (`details.min_prefix`). |
 | `range_too_large` | 400 | contract | A time range exceeds the maximum the endpoint serves (`details.max_days`). |
@@ -708,6 +717,7 @@ Audit actions written by the operations of this contract (generated from `x-audi
 | `content_change` | `oci.tag_delete` | `deleteOciTag` | M2 |
 | `content_change` | `oci.tag_put` | `putOciTag` | M2 |
 | `content_change` | `promotion.create` | `createPromotion` | M2 |
+| `content_change` | `repository.sync` | `startRepositorySync` | M2 |
 | `content_change` | `retention_policy.run` | `runRetentionPolicy` | M2 |
 | `content_change` | `sbom.generate` | `generateComponentSbom` | M2 |
 | `content_change` | `scan.start` | `startScans` | M2 |
@@ -775,6 +785,10 @@ Operations that answer 202 (generated):
 | `startGcRun` | `POST /api/v1/gc/runs` | `GcRun` | M2 |
 | `removeBlobStoreMember` | `DELETE /api/v1/blob-stores/{blob_store_name}/members/{member_name}` | `TaskRun` | M2 |
 | `runTask` | `POST /api/v1/tasks/{task_id}/actions/run` | `TaskRun` | M2 |
+| `startRepositorySync` | `POST /api/v1/repositories/{name}/actions/sync` | `RepositorySync` | M2 |
+| `startBlobStoreDedup` | `POST /api/v1/blob-stores/{blob_store_name}/actions/dedup` | `BlobStoreDedup` | M2 |
+
+`startRepositorySync` and `startBlobStoreDedup` do not follow the pattern yet. They send no `Location`: the progress is read with `GET` on the same path. A second start answers 200 with the running state instead of 409, and the state lives in the memory of one node, so item 6 does not hold for them.
 
 ## 15. Exports: NDJSON and CSV
 
@@ -822,7 +836,7 @@ Pages and routes come from [ui-page-inventory.md](ui-page-inventory.md). `M1`, `
 | Repository overview | `/repositories/:name` | M1 | `getRepository`, `listComponents`, `listAuditEvents`, `getClientSetup`, `patchRepository` | online switch is a merge patch |
 | Browse | `/repositories/:name/browse` | M1 | `getRepositoryTree`, `getComponent`, `getAsset`, `deleteComponent`, `deleteAsset` | one folder per call, folders first |
 | Components | `/repositories/:name/components` | M1 | `listComponents`, `searchComponents` |  |
-| Repository settings | `/repositories/:name/settings` | M1 | `getRepository`, `patchRepository`, `listCleanupPolicies`, `listRoutingRules`, `invalidateRepositoryCache`, `setRepositoryBlocked`, `checkProxyUpstream`, `deleteRepository` | If-Match on every patch, 409 lists group members |
+| Repository settings | `/repositories/:name/settings` | M1 | `getRepository`, `patchRepository`, `listCleanupPolicies`, `listRoutingRules`, `invalidateRepositoryCache`, `setRepositoryBlocked`, `checkProxyUpstream`, `deleteRepository`, `getRepositorySync`, `startRepositorySync`, `stopRepositorySync`, `getRepositorySyncFilter`, `setRepositorySyncFilter` | If-Match on every patch, 409 lists group members; the synchronization block shows for an RPM, APT or APK proxy |
 | Repository activity | `/repositories/:name/activity` | M1 | `listAuditEvents` | `repository=` filter |
 | Repository health | `/repositories/:name/health` | M2 | `getRepositoryHealth`, `listScans`, `searchVulnerabilities`, `startScans` |  |
 | Component detail | `/components/:id` | M1 | `getComponent`, `deleteComponent` |  |
@@ -861,7 +875,7 @@ Pages and routes come from [ui-page-inventory.md](ui-page-inventory.md). `M1`, `
 | Cleanup policies | `/admin/cleanup-policies` | M1 | `listCleanupPolicies`, `createCleanupPolicy`, `getCleanupPolicy`, `updateCleanupPolicy`, `deleteCleanupPolicy`, `previewCleanupPolicy`, `listLifecycleRuns`, `getLifecycleRun`, `listLifecycleCandidates`, `listFormats` | preview is a stored dry run, CSV export of the plan |
 | Routing rules | `/admin/routing-rules` | M1 | `listRoutingRules`, `createRoutingRule`, `getRoutingRule`, `updateRoutingRule`, `deleteRoutingRule`, `validateRoutingPatterns`, `testDraftRoutingRule`, `testRoutingRule` |  |
 | Content selectors | `/admin/content-selectors` | M1 | `listContentSelectors`, `createContentSelector`, `getContentSelector`, `updateContentSelector`, `deleteContentSelector`, `validateContentSelector`, `testContentSelector`, `previewContentSelector`, `getSelectorLanguage` |  |
-| Blob stores | `/admin/blob-stores`, `/admin/blob-stores/:name` | M1 | `listBlobStores`, `createBlobStore`, `getBlobStore`, `patchBlobStore`, `deleteBlobStore`, `getBlobStoreUsage`, `testBlobStoreConnection` |  |
+| Blob stores | `/admin/blob-stores`, `/admin/blob-stores/:name` | M1 | `listBlobStores`, `createBlobStore`, `getBlobStore`, `patchBlobStore`, `deleteBlobStore`, `getBlobStoreUsage`, `testBlobStoreConnection`, `getBlobStoreDedup`, `startBlobStoreDedup` | deduplication shows for a local store |
 | Blob store groups | `/admin/blob-stores/:name` | M2 | `listBlobStoreMembers`, `setBlobStoreMembers`, `removeBlobStoreMember`, `convertBlobStoreToGroup` |  |
 | Garbage collection | `/admin/gc` | M2 | `listGcRuns`, `getGcRun`, `startGcRun`, `stopGcRun`, `listGcCandidates`, `listTasks`, `updateTask` | schedule is a system task |
 | Users | `/admin/users`, `/admin/users/:id` | M1 | `listUsers`, `getUser`, `createUser`, `patchUser`, `deleteUser`, `setUserRoles`, `resetUserPassword`, `signOutUser`, `listApiTokens`, `listRoles` |  |
@@ -895,7 +909,7 @@ Pages and routes come from [ui-page-inventory.md](ui-page-inventory.md). `M1`, `
 
 ## 17. Operation inventory
 
-The YAML holds 251 operations (115 for UI-M1, 136 for UI-M2), 285 component schemas and 13 shared error responses. Counts per tag (the first tag of each operation):
+The YAML holds 258 operations (115 for UI-M1, 143 for UI-M2), 288 component schemas and 13 shared error responses. Counts per tag (the first tag of each operation):
 
 | Tag | UI-M1 | UI-M2 | Total |
 |---|---|---|---|
@@ -904,7 +918,7 @@ The YAML holds 251 operations (115 for UI-M1, 136 for UI-M2), 285 component sche
 | Assets | 3 | 0 | 3 |
 | Audit | 3 | 0 | 3 |
 | Auth | 9 | 3 | 12 |
-| Blob stores | 7 | 4 | 11 |
+| Blob stores | 7 | 6 | 13 |
 | Browse | 1 | 0 | 1 |
 | CVE allowlists | 0 | 4 | 4 |
 | Certificates | 0 | 3 | 3 |
@@ -929,7 +943,7 @@ The YAML holds 251 operations (115 for UI-M1, 136 for UI-M2), 285 component sche
 | Quotas | 0 | 5 | 5 |
 | Registries | 0 | 6 | 6 |
 | Replication | 0 | 10 | 10 |
-| Repositories | 8 | 1 | 9 |
+| Repositories | 8 | 6 | 14 |
 | Retention | 0 | 7 | 7 |
 | Robot tokens | 0 | 6 | 6 |
 | Roles | 6 | 0 | 6 |
@@ -946,7 +960,7 @@ The YAML holds 251 operations (115 for UI-M1, 136 for UI-M2), 285 component sche
 | Users | 8 | 0 | 8 |
 | Vulnerabilities | 0 | 7 | 7 |
 | Webhooks | 0 | 9 | 9 |
-| **All** | **115** | **136** | **251** |
+| **All** | **115** | **143** | **258** |
 
 ## 18. Decisions where the documents were silent
 
