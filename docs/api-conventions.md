@@ -329,7 +329,7 @@ Every error response, from every layer (router, authentication, extractors, hand
 - `code` is stable and machine readable (`^[a-z][a-z0-9_]*$`). Clients switch on `code`, never on `message`.
 - `message` is written per code, safe to show, at most 240 characters; it never repeats backend error text (no SQL, paths, upstream addresses, LDAP details). The detail goes to the server log under the `request_id`.
 - `request_id` equals the `X-Request-Id` response header. Clients may send their own `X-Request-Id` (1 to 64 characters of `[A-Za-z0-9._-]`); it is echoed. The UI shows `code` and `request_id` with copy buttons on every failure.
-- `details` is an optional, additive extension (not implemented today, see section 19): an object that may hold `fields` (field level errors), `dependents` (objects blocking a change), `compile_errors`, `policy`, `rule`, `min_prefix`, `max_days`, `component_count`, `limit_bytes`, `used_bytes`. Clients ignore unknown keys. It never holds secrets.
+- `details` is an optional, additive extension, absent when there is nothing to add: an object that may hold `fields` (field level errors), `dependents` (objects blocking a change), `compile_errors`, `policy`, `rule`, `min_prefix`, `max_days`, `component_count`, `limit_bytes`, `used_bytes`. Clients ignore unknown keys. It never holds secrets. `ApiError` in `rustryx-api` can carry it (every key except `compile_errors`), but no operation returns it yet (section 19).
 - Field errors: `details.fields[]` is `{field, code, message}` where `field` is a JSON pointer into the request body (`/proxy/remote_url`) or the query parameter name. The UI maps them to form fields and focuses the first.
 - Status class rules: 4xx the caller can fix, 5xx the server or a dependency; 429 and 503 always carry `Retry-After` (whole seconds, at least 1). 401 carries `WWW-Authenticate`.
 - Domain validation is **400 `invalid_input`**, not 422 (the UI inventory says 422; `DomainError::Invalid` maps to 400 in `rustryx-api`, and the contract follows the implementation). 422 is not used by the native API.
@@ -386,17 +386,17 @@ Every error response, from every layer (router, authentication, extractors, hand
 | `method_not_allowed` | 405 | api | The path exists but not for this method (`Allow` header). |
 | `request_body_timeout` | 408 | api | The client stopped sending the body. |
 | `already_exists` | 409 | api | An entity with that natural key (name) exists. |
-| `builtin_read_only` | 409 | contract | Built-in roles and privileges cannot be edited or deleted. |
-| `cannot_modify_self` | 409 | contract | An administrator cannot disable, delete or demote the account in use. |
+| `builtin_read_only` | 409 | api | Built-in roles and privileges cannot be edited or deleted. |
+| `cannot_modify_self` | 409 | api | An administrator cannot disable, delete or demote the account in use. |
 | `conflict` | 409 | api | The request conflicts with the current state (generic). |
-| `external_identity` | 409 | contract | The field belongs to the identity provider (password, e-mail, display name of LDAP and OIDC accounts). |
+| `external_identity` | 409 | api | The field belongs to the identity provider (password, e-mail, display name of LDAP and OIDC accounts). |
 | `idempotency_conflict` | 409 | contract | The `Idempotency-Key` was used with a different request. |
 | `immutable_tag` | 409 | contract | An immutability rule protects the item (`details.rule`). UI-M2. |
-| `last_admin` | 409 | contract | The change would remove the last local `nx-admin`. |
+| `last_admin` | 409 | api | The change would remove the last local `nx-admin`. |
 | `not_ready` | 409 | contract | The target of the call is not in a state that allows it yet (export not finished, scan still running). UI-M2. |
 | `repository_not_empty` | 409 | contract | Deleting needs `include_content=true` because the repository still holds components (`details.component_count`). |
 | `repository_not_hosted` | 409 | contract | Upload, delete or write needs a hosted repository. |
-| `resource_in_use` | 409 | contract | The object is referenced by others (`details.dependents`). Nothing was changed. |
+| `resource_in_use` | 409 | api | The object is referenced by others (`details.dependents`). Nothing was changed. |
 | `role_cycle` | 409 | contract | The nesting of roles would form a cycle. |
 | `run_in_progress` | 409 | contract | A run of this kind is already active (one active run per task, rule or store). |
 | `setting_managed_by_config` | 409 | contract | The value comes from the configuration file or environment and cannot change at runtime. |
@@ -990,7 +990,7 @@ Nothing in core or `rustryx-api` was changed. These are the places where the con
 |---|---|---|---|
 | 1 | core `model.rs`, `identity.rs`, `audit.rs` (`time` crate) | `time` is built with `serde` only, so `OffsetDateTime` serializes as the crate's tuple form, not RFC 3339. | Serialize through DTOs or add `#[serde(with = "time::serde::rfc3339")]` (feature `serde-well-known`) before any core entity is returned directly. |
 | 2 | core `Secret`, `ApiToken.token_hash`, `ProxyConfig.auth.password` | These serialize real values (core-gaps 34). The contract returns redacted views (`UpstreamAuth.password_set`, no `token_hash`). | A test in `rustryx-api` that no response DTO embeds `Secret` or `token_hash`. |
-| 3 | `rustryx-api` `ApiError` and `DomainError` | No `details`; `Conflict` and `AlreadyExists` always render `conflict` and `already_exists`; the codes of section 5.2 with origin `contract` do not exist. `Invalid` is 400 (the UI inventory expects 422). | Add `details` to the envelope and typed domain errors (in use, builtin, cycle, policy, ...) that carry a code and details. |
+| 3 | `rustryx-api` `ApiError` and `DomainError` | `ApiError` can carry `details` and has constructors for `resource_in_use` (with `details.dependents`), `last_admin`, `builtin_read_only`, `external_identity` and `cannot_modify_self`, but no operation returns them yet. `DomainError` has no variant for them: `Conflict` and `AlreadyExists` always render `conflict` and `already_exists`, without `details`. `Invalid` is 400 (the UI inventory expects 422). | The mutating operations (issues #59 to #63 and #90) return these codes with their details. Codes of section 5.2 that `rustryx-api` still lacks (`role_cycle`, `repository_not_empty`, ...) are added with the operations that need them. |
 | 4 | core `StoreError` | No invalid-input variant: a malformed page token is `Conflict` (409) (core-gaps 1 and 18). The contract says 400 `invalid_page_token`. | Add `StoreError::Invalid`. |
 | 5 | `rustryx-api` `auth.rs` | Credentials are read from the `Authorization` header only, by design. There is no cookie extractor, no CSRF token or `Origin` check, no session reissue and no `interactive` gate. | A cookie credential path, the CSRF layer of section 11.3 and an `AuthMethod` check for `interactive` operations. |
 | 6 | `rustryx-api` `layers.rs` CORS | Allows no credentials and only `Authorization`, `Content-Type`, `X-Request-Id`; exposes only `X-Request-Id` and `Retry-After`. | Nothing while the SPA is same origin; for a cross origin dev server add `If-Match`, `Idempotency-Key`, `X-CSRF-Token`, `ETag`, `Location`. |
