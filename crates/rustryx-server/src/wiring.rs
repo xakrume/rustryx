@@ -53,6 +53,7 @@ mod projects;
 mod public_url;
 mod registry_login;
 mod repositories;
+mod robots;
 mod rpm_sync;
 mod scheduler;
 mod settings;
@@ -466,6 +467,14 @@ fn management_modules(
             clock: Arc::clone(&repos.clock),
             anonymous_enabled: config.auth.anonymous_enabled,
         })),
+        Arc::new(robots::RobotsModule::new(robots::RobotsDeps {
+            projects: Arc::new(PgProjectRepo::new(pool.clone())),
+            robots: Arc::clone(&repos.robots),
+            users: Arc::clone(&repos.users),
+            rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
+            audit: Arc::clone(&repos.audit),
+            clock: Arc::clone(&repos.clock),
+        })),
         Arc::new(ops::OpsModule::new(ops::OpsDeps {
             pool,
             repositories: Arc::clone(&repos.repositories),
@@ -827,6 +836,7 @@ mod tests {
                 "dashboard",
                 "settings",
                 "projects",
+                "robots",
                 "ops",
                 "upload-schema",
                 "component-upload",
