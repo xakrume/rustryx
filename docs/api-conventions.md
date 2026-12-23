@@ -830,7 +830,7 @@ Pages and routes come from [ui-page-inventory.md](ui-page-inventory.md). `M1`, `
 
 | Page | Route | M | Operations | Note |
 |---|---|---|---|---|
-| Repository list | `/repositories` | M1 | `listRepositories`, `getClientSetup`, `patchRepository`, `deleteRepository` | `include=stats` for size and counts |
+| Repository list | `/repositories` | M1 | `listRepositories`, `getClientSetup`, `patchRepository`, `deleteRepository` | `include=stats` for size, counts and the `health` totals |
 | Create repository | `/repositories/new` | M1 | `listFormats`, `listBlobStores`, `listCleanupPolicies`, `listRoutingRules`, `listRepositories`, `checkProxyUpstream`, `createRepository` | name check by `q`, proxy probe is a warning only |
 | Create repository, registry endpoint | `/repositories/new` | M2 | `listRegistries` | proxy bound to a registry endpoint |
 | Repository overview | `/repositories/:name` | M1 | `getRepository`, `listComponents`, `listAuditEvents`, `getClientSetup`, `patchRepository` | online switch is a merge patch |

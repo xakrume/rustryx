@@ -13230,6 +13230,60 @@ components:
             oneOf:
             - {$ref: '#/components/schemas/RepositoryStats'}
             - type: 'null'
+          health:
+            type: [object, 'null']
+            description: Vulnerability and license totals counted from stored findings. Null unless the request asks
+              for `include=stats`.
+            properties:
+              scanned:
+                type: boolean
+                description: False until at least one component has a completed scan.
+              component_count:
+                type: integer
+                minimum: 0
+                format: int64
+              scanned_components:
+                type: integer
+                minimum: 0
+                format: int64
+                description: Components whose current vulnerability report is complete.
+              critical:
+                type: integer
+                minimum: 0
+                format: int64
+                description: Findings with CVSS 7 to 10.
+              severe:
+                type: integer
+                minimum: 0
+                format: int64
+                description: Findings with CVSS 4 to 6.
+              moderate:
+                type: integer
+                minimum: 0
+                format: int64
+                description: Findings with CVSS 1 to 3.
+              licenses:
+                type: object
+                description: License warnings. Zero until a license is stored on a component.
+                properties:
+                  copyleft:
+                    type: integer
+                    minimum: 0
+                    format: int64
+                  non_standard:
+                    type: integer
+                    minimum: 0
+                    format: int64
+                  other:
+                    type: integer
+                    minimum: 0
+                    format: int64
+                required: [copyleft, non_standard, other]
+              scanned_at:
+                type: [string, 'null']
+                format: date-time
+                description: Newest completed scan among the components of the repository.
+            required: [scanned, component_count, scanned_components, critical, severe, moderate, licenses, scanned_at]
           permissions: {$ref: '#/components/schemas/RepositoryPermissions'}
           upstream:
             oneOf:
@@ -13238,7 +13292,7 @@ components:
           anonymous_effective:
             type: boolean
             description: '`allow_anonymous` and the global switch are both on.'
-        required: [blob_store, url, cleanup_policies, routing_rule, stats, permissions, upstream, anonymous_effective]
+        required: [blob_store, url, cleanup_policies, routing_rule, stats, health, permissions, upstream, anonymous_effective]
       example:
         id: 0192f6c4-5a1e-7000-8000-00000000001f
         name: maven-releases
@@ -13272,6 +13326,18 @@ components:
           asset_count: 5310
           size_bytes: 8123456789
           as_of: '2026-10-24T09:15:30Z'
+        health:
+          scanned: true
+          component_count: 1240
+          scanned_components: 1198
+          critical: 2
+          severe: 11
+          moderate: 37
+          licenses:
+            copyleft: 4
+            non_standard: 1
+            other: 0
+          scanned_at: '2026-10-24T03:00:12Z'
         permissions:
           browse: true
           read: true
@@ -13325,6 +13391,18 @@ components:
             asset_count: 5310
             size_bytes: 8123456789
             as_of: '2026-10-24T09:15:30Z'
+          health:
+            scanned: true
+            component_count: 1240
+            scanned_components: 1198
+            critical: 2
+            severe: 11
+            moderate: 37
+            licenses:
+              copyleft: 4
+              non_standard: 1
+              other: 0
+            scanned_at: '2026-10-24T03:00:12Z'
           permissions:
             browse: true
             read: true
