@@ -25,5 +25,6 @@ export function SheetContent({
   className,
   ...props
 }: Omit<ComponentProps<typeof DialogContent>, 'placement'> & { side?: 'left' | 'right' }) {
-  return <DialogContent placement={side} className={cn('p-0', className)} {...props} />
+  // p-0! because cn() does not merge: without the modifier the dialog's own p-6 can win.
+  return <DialogContent placement={side} className={cn('p-0!', className)} {...props} />
 }

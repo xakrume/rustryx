@@ -1,8 +1,9 @@
 /*
  * Design tokens: light and dark themes as CSS variables.
  *
- * Quiet neutrals, one blue for action, soft radii, no decoration. The values are the
- * contract; docs/ui-design-brief.md still wins on accessibility rules.
+ * Enterprise console: cool slate neutrals, ink navy text, one cobalt blue for action, crisp
+ * 4 to 10px corners, visible hairline borders. The values are the contract;
+ * docs/ui-design-brief.md still wins on accessibility rules.
  *
  * Invariants (held by scripts/check-contrast.mjs, which runs in `npm run lint`):
  * - The light set is the `@theme` block, the dark set is `:root[data-theme='dark']`. Both
@@ -24,47 +25,47 @@
   /* Drop Tailwind's default palette: a stray bg-blue-500 must fail to compile. */
   --color-*: initial;
 
-  /* ---- Light theme (default): gray page, white cards, one blue for action ---- */
-  --color-background: #f5f5f7;
-  --color-foreground: #1d1d1f;
+  /* ---- Light theme (default): cool gray page, white bordered panels, cobalt for action ---- */
+  --color-background: #f3f5f8;
+  --color-foreground: #0f1b2d;
   --color-card: #ffffff;
-  --color-card-foreground: #1d1d1f;
+  --color-card-foreground: #0f1b2d;
   --color-popover: #ffffff;
-  --color-popover-foreground: #1d1d1f;
-  --color-primary: #1d1d1f;
+  --color-popover-foreground: #0f1b2d;
+  --color-primary: #0f1b2d;
   --color-on-primary: #ffffff;
-  --color-secondary: #e8e8ed;
-  --color-on-secondary: #1d1d1f;
-  /* Action blue: 4.6:1 with white text, and the same blue in both themes. */
-  --color-accent: #0071e3;
+  --color-secondary: #e6eaf0;
+  --color-on-secondary: #0f1b2d;
+  /* Action blue: white text on it stays above 4.5:1 in both themes. */
+  --color-accent: #1554d1;
   --color-on-accent: #ffffff;
-  --color-muted: #f5f5f7;
-  --color-muted-foreground: #6e6e73;
-  --color-border: #d2d2d7;
-  --color-input: #86868b;
-  --color-ring: #0071e3;
-  --color-link: #0066cc;
-  --color-destructive: #d70015;
+  --color-muted: #eef1f5;
+  --color-muted-foreground: #566275;
+  --color-border: #d8dee8;
+  --color-input: #7a8699;
+  --color-ring: #1554d1;
+  --color-link: #124ac0;
+  --color-destructive: #c9252d;
   --color-on-destructive: #ffffff;
-  --color-destructive-subtle: #fff0f0;
-  --color-destructive-text: #b0000f;
-  --color-success: #1e7f3a;
-  --color-success-subtle: #eaf7ee;
-  --color-success-text: #17672e;
-  --color-warning: #b25000;
-  --color-warning-subtle: #fff4e5;
-  --color-warning-text: #8f4000;
-  --color-info: #0071e3;
-  --color-info-subtle: #ebf4ff;
-  --color-info-text: #0058b0;
-  --color-overlay: rgb(0 0 0 / 0.32);
-  --color-chart-grid: #e8e8ed;
-  --color-chart-1: #0066cc;
-  --color-chart-2: #b25000;
-  --color-chart-3: #1e7f3a;
-  --color-chart-4: #c0185d;
-  --color-chart-5: #7a3fc8;
-  --color-chart-6: #c2410c;
+  --color-destructive-subtle: #fdecec;
+  --color-destructive-text: #a51b22;
+  --color-success: #1a7f43;
+  --color-success-subtle: #e7f6ec;
+  --color-success-text: #14622f;
+  --color-warning: #b45309;
+  --color-warning-subtle: #fff4e0;
+  --color-warning-text: #8a4100;
+  --color-info: #1554d1;
+  --color-info-subtle: #e8f0fe;
+  --color-info-text: #113f9e;
+  --color-overlay: rgb(15 27 45 / 0.45);
+  --color-chart-grid: #e3e8ef;
+  --color-chart-1: #1554d1;
+  --color-chart-2: #b45309;
+  --color-chart-3: #17753a;
+  --color-chart-4: #b8206a;
+  --color-chart-5: #6d3fc4;
+  --color-chart-6: #0e7490;
 
   /* ---- Typography ---- */
   /* System face first, then Fira Sans (self-hosted). A browser only downloads a
@@ -78,21 +79,22 @@
     'Liberation Mono', monospace;
 
   /* ---- Radius ---- */
-  /* Soft, continuous corners: controls 10px, panels 14px, sheets and dialogs 20px. */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 20px;
-  --radius-2xl: 28px;
+  /* Crisp corners: chips 4px, controls 6px, tables and alerts 8px, panels 10px, dialogs 14px. */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-2xl: 14px;
 
-  /* ---- Shadows: soft and wide, only for things that float ---- */
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.04);
-  --shadow-md: 0 4px 14px rgb(0 0 0 / 0.08);
-  --shadow-lg: 0 12px 32px rgb(0 0 0 / 0.12), 0 1px 3px rgb(0 0 0 / 0.06);
-  --shadow-xl: 0 24px 64px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.08);
+  /* ---- Shadows: a hairline lift for panels and controls, tight layered ones for floats ---- */
+  --shadow-xs: 0 1px 2px rgb(15 27 45 / 0.05);
+  --shadow-sm: 0 1px 2px rgb(15 27 45 / 0.06), 0 1px 3px rgb(15 27 45 / 0.04);
+  --shadow-md: 0 4px 8px -2px rgb(15 27 45 / 0.1), 0 2px 4px -2px rgb(15 27 45 / 0.06);
+  --shadow-lg: 0 12px 20px -4px rgb(15 27 45 / 0.12), 0 4px 8px -4px rgb(15 27 45 / 0.08);
+  --shadow-xl: 0 24px 48px -12px rgb(15 27 45 / 0.28), 0 8px 16px -8px rgb(15 27 45 / 0.12);
 
   /* ---- Motion ---- */
-  --ease-standard: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --animate-fade-in: fade-in var(--duration-base) var(--ease-standard);
   --animate-fade-out: fade-out var(--duration-fast) var(--ease-standard);
   --animate-slide-in-left: slide-in-left var(--duration-slow) var(--ease-standard);
@@ -155,48 +157,47 @@
   }
 }
 
-/* ---- Dark theme: true black ground, raised graphite surfaces ---- */
+/* ---- Dark theme: deep navy ground, raised slate surfaces ---- */
 :root[data-theme='dark'] {
-  --color-background: #000000;
-  --color-foreground: #f5f5f7;
-  --color-card: #1c1c1e;
-  --color-card-foreground: #f5f5f7;
-  --color-popover: #2c2c2e;
-  --color-popover-foreground: #f5f5f7;
-  --color-primary: #f5f5f7;
-  --color-on-primary: #1d1d1f;
-  --color-secondary: #3a3a3c;
-  --color-on-secondary: #f5f5f7;
-  --color-accent: #0071e3;
+  --color-background: #0c1322;
+  --color-foreground: #e7ebf2;
+  --color-card: #131c2e;
+  --color-card-foreground: #e7ebf2;
+  --color-popover: #1a2538;
+  --color-popover-foreground: #e7ebf2;
+  --color-primary: #e7ebf2;
+  --color-on-primary: #0f1b2d;
+  --color-secondary: #273449;
+  --color-on-secondary: #e7ebf2;
+  --color-accent: #2a65ea;
   --color-on-accent: #ffffff;
-  --color-muted: #2c2c2e;
-  --color-muted-foreground: #a1a1a6;
-  --color-border: #38383a;
-  --color-input: #8e8e93;
-  --color-ring: #2997ff;
-  --color-link: #2997ff;
-  --color-destructive: #ff453a;
-  --color-on-destructive: #000000;
-  --color-destructive-subtle: #3a1715;
-  --color-destructive-text: #ff6961;
-  --color-success: #30d158;
-  --color-success-subtle: #0f2e18;
-  --color-success-text: #4cd964;
-  --color-warning: #ff9f0a;
+  --color-muted: #182235;
+  --color-muted-foreground: #9aa7ba;
+  --color-border: #243047;
+  --color-input: #6f7d93;
+  --color-ring: #6ea0ff;
+  --color-link: #7aa7ff;
+  --color-destructive: #f0525a;
+  --color-on-destructive: #0c1322;
+  --color-destructive-subtle: #3a1618;
+  --color-destructive-text: #ff8a8f;
+  --color-success: #34c471;
+  --color-success-subtle: #0f2e1d;
+  --color-success-text: #5fd68f;
+  --color-warning: #f5a524;
   --color-warning-subtle: #33240a;
-  --color-warning-text: #ffb340;
-  --color-info: #2997ff;
-  --color-info-subtle: #0b2440;
-  --color-info-text: #64b0ff;
-  --color-overlay: rgb(0 0 0 / 0.6);
-  --color-chart-grid: #38383a;
-  --color-chart-1: #64b0ff;
-  --color-chart-2: #ffb340;
-  --color-chart-3: #4cd964;
-  --color-chart-4: #ff6b9d;
-  --color-chart-5: #bf8bff;
-  --color-chart-6: #ff8a50;
-
+  --color-warning-text: #ffbe55;
+  --color-info: #5b93ff;
+  --color-info-subtle: #10244d;
+  --color-info-text: #8fb4ff;
+  --color-overlay: rgb(3 7 15 / 0.65);
+  --color-chart-grid: #243047;
+  --color-chart-1: #7aa7ff;
+  --color-chart-2: #ffbe55;
+  --color-chart-3: #5fd68f;
+  --color-chart-4: #ff7fb0;
+  --color-chart-5: #b99bff;
+  --color-chart-6: #4fd1e0;
   color-scheme: dark;
 }
 
@@ -220,13 +221,13 @@
   --duration-slow: 300ms;
 
   /* Layout */
-  --sidebar-w: 15.5rem;
+  --sidebar-w: 16rem;
   --sidebar-w-collapsed: 3.75rem;
-  --topbar-h: 3.25rem;
+  --topbar-h: 3.5rem;
 
   /* Density: compact is the default (dashboard density 8). The base values are replaced
      below for comfortable and raised to the 44px touch minimum on coarse pointers. */
-  --control-h-base: 2.125rem;
+  --control-h-base: 2rem;
   --row-h-base: 2.25rem;
   --control-h: var(--control-h-base);
   --row-h: var(--row-h-base);

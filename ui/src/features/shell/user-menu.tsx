@@ -56,7 +56,7 @@ export function UserMenu() {
         >
           <span
             aria-hidden="true"
-            className="flex size-6 items-center justify-center rounded-full bg-secondary text-xs font-semibold text-on-secondary"
+            className="flex size-6 items-center justify-center rounded-full bg-accent text-xs font-semibold text-on-accent"
           >
             {name.slice(0, 1).toUpperCase()}
           </span>

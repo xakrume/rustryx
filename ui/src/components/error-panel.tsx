@@ -44,7 +44,7 @@ export function ErrorPanel({ error, onRetry, title, className }: ErrorPanelProps
     <div
       role="alert"
       className={cn(
-        'flex gap-3 rounded-xl border border-transparent bg-card dark:border-border/60 p-4 text-sm',
+        'flex gap-3 rounded-xl border border-border bg-card p-4 text-sm shadow-xs',
         className,
       )}
     >

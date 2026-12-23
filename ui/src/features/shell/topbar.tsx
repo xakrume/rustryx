@@ -17,7 +17,7 @@ function shortcutLabel(): string {
 export function TopBar({ onOpenMenu }: { onOpenMenu: () => void }) {
   const palette = useCommandPalette()
   return (
-    <header className="relative z-20 flex min-h-(--topbar-h) items-center gap-1 border-b border-border/70 bg-background/80 px-2 backdrop-blur-xl backdrop-saturate-150 md:px-5">
+    <header className="relative z-20 flex min-h-(--topbar-h) items-center gap-1 border-b border-border bg-card px-2 md:px-6">
       <Button
         variant="ghost"
         size="icon"
@@ -32,7 +32,7 @@ export function TopBar({ onOpenMenu }: { onOpenMenu: () => void }) {
       </div>
       <Button
         variant="outline"
-        className="mr-1 hidden w-64 justify-start gap-2 border-transparent bg-secondary/70 font-normal text-muted-foreground hover:bg-secondary lg:inline-flex dark:hover:bg-secondary"
+        className="mr-2 w-72 justify-start gap-2 bg-muted font-normal text-muted-foreground hover:border-muted-foreground max-lg:hidden"
         aria-label={t('shell.search.open')}
         aria-keyshortcuts="Control+K Meta+K"
         onClick={() => palette.setOpen(true)}

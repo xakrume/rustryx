@@ -1,7 +1,7 @@
 import '@/lib/zod-setup'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useRouter } from '@tanstack/react-router'
-import { Eye, EyeOff, LogIn, Package, TriangleAlert } from 'lucide-react'
+import { Eye, EyeOff, LogIn, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { z } from 'zod'
 import { CopyButton } from '@/components/copy-button'
@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { useCountdown } from '@/hooks/use-countdown'
+import { BrandMark } from '@/features/shell/brand-mark'
 import { ThemeMenu } from '@/features/shell/theme-menu'
 import { usePageTitle } from '@/hooks/use-page-title'
 import { t } from '@/i18n'
@@ -89,16 +90,16 @@ export function LoginPage({ search }: { search: LoginSearch }) {
       <div className="absolute top-3 right-3">
         <ThemeMenu />
       </div>
-      <Card className="w-full max-w-sm shadow-md dark:shadow-none">
+      <Card className="w-full max-w-sm">
         <CardHeader className="gap-1.5 px-6 pt-8 pb-4 md:px-8 md:pt-10">
           <p className="mb-2 flex items-center gap-2 text-sm font-semibold text-foreground">
-            <Package className="size-5 text-accent" aria-hidden="true" />
+            <BrandMark className="size-6" />
             {t('common.appName')}
           </p>
           <h1
             data-page-title=""
             tabIndex={-1}
-            className="text-2xl leading-8 font-semibold tracking-[-0.025em] outline-none"
+            className="text-2xl leading-8 font-semibold tracking-[-0.015em] outline-none"
           >
             {t('auth.login.title')}
           </h1>

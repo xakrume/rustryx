@@ -3,13 +3,13 @@ import { AlertTriangle, CheckCircle2, Info, XCircle } from 'lucide-react'
 import type { ComponentProps, ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
-const alertVariants = cva('flex gap-2.5 rounded-lg border border-transparent px-4 py-3 text-sm', {
+const alertVariants = cva('flex gap-2.5 rounded-lg border px-4 py-3 text-sm', {
   variants: {
     variant: {
-      info: 'bg-info-subtle text-info-text',
-      success: 'bg-success-subtle text-success-text',
-      warning: 'bg-warning-subtle text-warning-text',
-      destructive: 'bg-destructive-subtle text-destructive-text',
+      info: 'border-info/30 bg-info-subtle text-info-text',
+      success: 'border-success/30 bg-success-subtle text-success-text',
+      warning: 'border-warning/35 bg-warning-subtle text-warning-text',
+      destructive: 'border-destructive/30 bg-destructive-subtle text-destructive-text',
     },
   },
   defaultVariants: { variant: 'info' },
