@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { commit, identity, resetIdentity } from '@/features/roles/mock-store'
 import { protectRepositories } from '@/features/roles/test-support'
 import { repositories } from '@/mocks/store'
+import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import '@/features/roles/test-timeouts'
 
@@ -13,6 +14,7 @@ let restore: () => void
 beforeEach(() => {
   resetIdentity()
   restore = protectRepositories()
+  serveDeferred('updateAnonymousAccess', 'setAnonymousRepositories')
 })
 afterEach(() => restore())
 

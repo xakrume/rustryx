@@ -5,6 +5,7 @@ import { handlers } from '@/mocks/handlers'
 import { startSession } from '@/mocks/session'
 import { repositories } from '@/mocks/store'
 import { emptyJson, nth, parseJson, type ApiJson } from '@/test/api-json'
+import { serveDeferred } from '@/test/deferred'
 import { server } from '@/test/server'
 import { MOCK_FORMATS, mockUploadSchema } from './mock-formats'
 import { paginate } from './mock-page'
@@ -58,6 +59,13 @@ beforeEach(() => {
   server.use(...handlers)
   resetRepositories()
   resetContent()
+  serveDeferred(
+    'patchRepository',
+    'deleteRepository',
+    'invalidateRepositoryCache',
+    'setRepositoryBlocked',
+    'checkProxyUpstream',
+  )
 })
 
 describe('repository list and detail', () => {

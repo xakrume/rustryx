@@ -4,10 +4,14 @@ import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { identity, resetIdentity } from '@/features/roles/mock-store'
 import { readBlob } from '@/features/roles/test-support'
+import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import '@/features/roles/test-timeouts'
 
-beforeEach(() => resetIdentity())
+beforeEach(() => {
+  resetIdentity()
+  serveDeferred('getAuditEvent', 'exportAuditEvents')
+})
 
 const inMain = async () => within(await screen.findByRole('main'))
 const FIRST = () => identity().audit[0]!

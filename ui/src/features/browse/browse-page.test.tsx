@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { ownComponents, resetContent } from '@/features/components/mock-content'
 import { resetRepositories } from '@/features/repositories/mock-state'
 import { repositories } from '@/mocks/store'
+import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import { cleanPath, nodesOf, revealIdsFor } from './tree-nodes'
 
@@ -14,6 +15,7 @@ configure({ asyncUtilTimeout: 10_000 })
 beforeEach(() => {
   resetRepositories()
   resetContent()
+  serveDeferred('listAssets', 'getAsset', 'deleteAsset')
 })
 
 const component = () => ownComponents(repositories.find((r) => r.name === 'maven-releases')!)[0]!

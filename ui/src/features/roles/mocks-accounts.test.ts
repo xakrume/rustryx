@@ -1,10 +1,31 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { nth, type ApiJson } from '@/test/api-json'
+import { serveDeferred } from '@/test/deferred'
 import { ROLE_ID } from './mock-seed'
 import { commit, identity } from './mock-store'
 import { call, idOf, readEtag, useIdentityMock } from './test-support'
 
-beforeEach(() => useIdentityMock())
+beforeEach(() => {
+  useIdentityMock()
+  serveDeferred(
+    'createUser',
+    'getUser',
+    'patchUser',
+    'deleteUser',
+    'setUserRoles',
+    'resetUserPassword',
+    'signOutUser',
+    'createIdpGroupMapping',
+    'updateIdpGroupMapping',
+    'deleteIdpGroupMapping',
+    'testIdpGroupMappings',
+    'listApiTokens',
+    'revokeApiToken',
+    'revokeMyToken',
+    'changeMyPassword',
+    'signOutEverywhere',
+  )
+})
 
 const ROLE = async (name: string): Promise<string> =>
   idOf(name, (await call('GET', '/api/v1/roles')).json.items)

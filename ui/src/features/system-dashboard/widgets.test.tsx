@@ -15,6 +15,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/features/theme/theme-provider'
 import { handlers } from '@/mocks/handlers'
 import { startSession } from '@/mocks/session'
+import { serveDeferred } from '@/test/deferred'
 import { createTestQueryClient, expectNoA11yViolations } from '@/test/utils'
 import { server } from '@/test/server'
 import { JobHealthWidget } from './jobs-widget'
@@ -73,7 +74,10 @@ const store = (name: string, used: number, extra: Record<string, unknown> = {}) 
   credentials: null,
 })
 
-beforeEach(() => window.sessionStorage.clear())
+beforeEach(() => {
+  window.sessionStorage.clear()
+  serveDeferred('getMetricsSummary')
+})
 
 describe('storage trend widget', () => {
   it('draws the trend when the server reports history, with the data table one click away', async () => {

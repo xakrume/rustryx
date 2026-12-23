@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isApiError } from '@/api/errors'
 import { readBlob, useIdentityMock } from '@/features/roles/test-support'
+import { serveDeferred } from '@/test/deferred'
 import { lineGate, openExportStream, openSink, SaveDeclined, type ExportProgress } from './export'
 
 const encoder = new TextEncoder()
@@ -143,7 +144,10 @@ describe('openSink', () => {
 })
 
 describe('openExportStream', () => {
-  beforeEach(() => useIdentityMock())
+  beforeEach(() => {
+    useIdentityMock()
+    serveDeferred('exportAuditEvents')
+  })
 
   it('opens the stream with the filters, the range and the cursor, and reads the file name', async () => {
     const opened = await openExportStream({

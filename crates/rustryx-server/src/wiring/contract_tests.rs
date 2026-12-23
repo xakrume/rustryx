@@ -1,7 +1,8 @@
 //! The contract and the node agree on which operations exist (API-01).
 //!
-//! `docs/openapi/rustryx-api-v1.yaml` is what the web UI is generated from, and the mock of the
-//! UI answers every operation of it. The node serves fewer. This module assembles the node
+//! `docs/openapi/rustryx-api-v1.yaml` is what the web UI is generated from. The node serves fewer
+//! operations than it has, and the mock of the UI refuses the missing ones the way the node does:
+//! it reads the list this module checks. This module assembles the node
 //! without a database, reads the methods of every declared `/api/v1` route and compares them
 //! with the operations of the contract:
 //!
