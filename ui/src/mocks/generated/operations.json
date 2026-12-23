@@ -1361,6 +1361,20 @@
        "size_bytes": 8123456789,
        "as_of": "2026-10-24T09:15:30Z"
       },
+      "health": {
+       "scanned": true,
+       "component_count": 1240,
+       "scanned_components": 1198,
+       "critical": 2,
+       "severe": 11,
+       "moderate": 37,
+       "licenses": {
+        "copyleft": 4,
+        "non_standard": 1,
+        "other": 0
+       },
+       "scanned_at": "2026-10-24T03:00:12Z"
+      },
       "permissions": {
        "browse": true,
        "read": true,
@@ -1422,6 +1436,20 @@
      "size_bytes": 8123456789,
      "as_of": "2026-10-24T09:15:30Z"
     },
+    "health": {
+     "scanned": true,
+     "component_count": 1240,
+     "scanned_components": 1198,
+     "critical": 2,
+     "severe": 11,
+     "moderate": 37,
+     "licenses": {
+      "copyleft": 4,
+      "non_standard": 1,
+      "other": 0
+     },
+     "scanned_at": "2026-10-24T03:00:12Z"
+    },
     "permissions": {
      "browse": true,
      "read": true,
@@ -1480,6 +1508,20 @@
      "size_bytes": 8123456789,
      "as_of": "2026-10-24T09:15:30Z"
     },
+    "health": {
+     "scanned": true,
+     "component_count": 1240,
+     "scanned_components": 1198,
+     "critical": 2,
+     "severe": 11,
+     "moderate": 37,
+     "licenses": {
+      "copyleft": 4,
+      "non_standard": 1,
+      "other": 0
+     },
+     "scanned_at": "2026-10-24T03:00:12Z"
+    },
     "permissions": {
      "browse": true,
      "read": true,
@@ -1537,6 +1579,20 @@
      "asset_count": 5310,
      "size_bytes": 8123456789,
      "as_of": "2026-10-24T09:15:30Z"
+    },
+    "health": {
+     "scanned": true,
+     "component_count": 1240,
+     "scanned_components": 1198,
+     "critical": 2,
+     "severe": 11,
+     "moderate": 37,
+     "licenses": {
+      "copyleft": 4,
+      "non_standard": 1,
+      "other": 0
+     },
+     "scanned_at": "2026-10-24T03:00:12Z"
     },
     "permissions": {
      "browse": true,
@@ -1613,6 +1669,20 @@
      "size_bytes": 8123456789,
      "as_of": "2026-10-24T09:15:30Z"
     },
+    "health": {
+     "scanned": true,
+     "component_count": 1240,
+     "scanned_components": 1198,
+     "critical": 2,
+     "severe": 11,
+     "moderate": 37,
+     "licenses": {
+      "copyleft": 4,
+      "non_standard": 1,
+      "other": 0
+     },
+     "scanned_at": "2026-10-24T03:00:12Z"
+    },
     "permissions": {
      "browse": true,
      "read": true,
@@ -1622,6 +1692,89 @@
     },
     "upstream": null,
     "anonymous_effective": false
+   }
+  },
+  {
+   "operationId": "getRepositorySync",
+   "method": "get",
+   "path": "/api/v1/repositories/{name}/actions/sync",
+   "status": 200,
+   "anonymous": false,
+   "example": {
+    "status": "succeeded",
+    "packages_total": 1840,
+    "packages_skipped": 1612,
+    "packages_fetched": 216,
+    "packages_failed": 0,
+    "packages_excluded": 12,
+    "bytes_stored": 1634729984,
+    "error": null
+   }
+  },
+  {
+   "operationId": "startRepositorySync",
+   "method": "post",
+   "path": "/api/v1/repositories/{name}/actions/sync",
+   "status": 200,
+   "anonymous": false,
+   "example": {
+    "status": "succeeded",
+    "packages_total": 1840,
+    "packages_skipped": 1612,
+    "packages_fetched": 216,
+    "packages_failed": 0,
+    "packages_excluded": 12,
+    "bytes_stored": 1634729984,
+    "error": null
+   }
+  },
+  {
+   "operationId": "stopRepositorySync",
+   "method": "delete",
+   "path": "/api/v1/repositories/{name}/actions/sync",
+   "status": 200,
+   "anonymous": false,
+   "example": {
+    "status": "succeeded",
+    "packages_total": 1840,
+    "packages_skipped": 1612,
+    "packages_fetched": 216,
+    "packages_failed": 0,
+    "packages_excluded": 12,
+    "bytes_stored": 1634729984,
+    "error": null
+   }
+  },
+  {
+   "operationId": "getRepositorySyncFilter",
+   "method": "get",
+   "path": "/api/v1/repositories/{name}/actions/sync-filter",
+   "status": 200,
+   "anonymous": false,
+   "example": {
+    "include": [
+     "*.x86_64.rpm",
+     "*.noarch.rpm"
+    ],
+    "exclude": [
+     "debug/**"
+    ]
+   }
+  },
+  {
+   "operationId": "setRepositorySyncFilter",
+   "method": "put",
+   "path": "/api/v1/repositories/{name}/actions/sync-filter",
+   "status": 200,
+   "anonymous": false,
+   "example": {
+    "include": [
+     "*.x86_64.rpm",
+     "*.noarch.rpm"
+    ],
+    "exclude": [
+     "debug/**"
+    ]
    }
   },
   {
@@ -1784,6 +1937,38 @@
     "ok": true,
     "latency_ms": 12,
     "error_code": null
+   }
+  },
+  {
+   "operationId": "getBlobStoreDedup",
+   "method": "get",
+   "path": "/api/v1/blob-stores/{blob_store_name}/actions/dedup",
+   "status": 200,
+   "anonymous": false,
+   "example": {
+    "status": "succeeded",
+    "files": 52310,
+    "hashed": 4120,
+    "links": 1873,
+    "bytes_saved": 9126805504,
+    "errors": 0,
+    "error": null
+   }
+  },
+  {
+   "operationId": "startBlobStoreDedup",
+   "method": "post",
+   "path": "/api/v1/blob-stores/{blob_store_name}/actions/dedup",
+   "status": 200,
+   "anonymous": false,
+   "example": {
+    "status": "succeeded",
+    "files": 52310,
+    "hashed": 4120,
+    "links": 1873,
+    "bytes_saved": 9126805504,
+    "errors": 0,
+    "error": null
    }
   },
   {
@@ -3427,6 +3612,20 @@
        "asset_count": 5310,
        "size_bytes": 8123456789,
        "as_of": "2026-10-24T09:15:30Z"
+      },
+      "health": {
+       "scanned": true,
+       "component_count": 1240,
+       "scanned_components": 1198,
+       "critical": 2,
+       "severe": 11,
+       "moderate": 37,
+       "licenses": {
+        "copyleft": 4,
+        "non_standard": 1,
+        "other": 0
+       },
+       "scanned_at": "2026-10-24T03:00:12Z"
       },
       "permissions": {
        "browse": true,

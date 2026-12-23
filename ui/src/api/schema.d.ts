@@ -964,6 +964,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repositories/{name}/actions/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Progress of a proxy synchronization
+         * @description Progress of the last synchronization of the repository on this node. The state is kept in the memory of the node that runs it, so it is lost on restart, and a repository that never ran a synchronization on this node, or that does not exist, answers `idle` with zero counters.
+         */
+        get: operations["getRepositorySync"];
+        put?: never;
+        /**
+         * Synchronize a proxy with its upstream
+         * @description Reads the upstream metadata of an RPM, APT or APK proxy and fetches every package that is not cached yet and that the synchronization filter keeps. Packages already stored are skipped. Answers 202 when the run starts and 200 with the current progress when a run of this repository is already in progress. Poll with `getRepositorySync`. Another repository answers 400 `format_not_syncable`. The start and the result of a run are recorded in the audit log.
+         */
+        post: operations["startRepositorySync"];
+        /**
+         * Stop a proxy synchronization
+         * @description Asks the running synchronization to stop after the current batch; packages already fetched are kept. The answer is the progress, with status `stopping` while the run winds down. Without a running synchronization nothing changes and the last state is returned.
+         */
+        delete: operations["stopRepositorySync"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repositories/{name}/actions/sync-filter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the synchronization filter
+         * @description The include and exclude patterns that decide which upstream paths a synchronization fetches. Only an RPM, APT or APK proxy has a filter; another repository answers 400 `format_not_syncable`.
+         */
+        get: operations["getRepositorySyncFilter"];
+        /**
+         * Replace the synchronization filter
+         * @description Replaces both pattern lists; the next synchronization uses them. Patterns are trimmed and duplicates are dropped, and the answer is the stored filter. More than 200 patterns in a list, an empty pattern, a pattern longer than 256 characters or one with a control character answers 400 `invalid_input`. A list left out of the body is stored empty. No `If-Match`. Deleting a cached file of the proxy also adds its path to the exclude list.
+         */
+        put: operations["setRepositorySyncFilter"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/blob-stores": {
         parameters: {
             query?: never;
@@ -1058,6 +1110,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/blob-stores/{blob_store_name}/actions/dedup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Progress of a hardlink deduplication
+         * @description Result of the last deduplication of the blob store on this node. The state is kept in the memory of the node that runs it, so it is lost on restart, and a blob store that never ran a deduplication on this node, or that does not exist, answers `idle` with zero counters.
+         */
+        get: operations["getBlobStoreDedup"];
+        put?: never;
+        /**
+         * Deduplicate a local blob store with hardlinks
+         * @description Hashes the files of a local blob store and replaces files with equal content by hardlinks to one copy. Answers 202 when the run starts and 200 with the current state when a run of this blob store is already in progress. Poll with `getBlobStoreDedup`. A blob store that is not local answers 400 `kind_not_local`.
+         */
+        post: operations["startBlobStoreDedup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/formats": {
         parameters: {
             query?: never;
@@ -1113,11 +1189,13 @@ export interface paths {
         put?: never;
         /**
          * Upload a component
-         * @description `multipart/form-data`: part `attributes` (`application/json`, built from `GET /formats/{format}/upload-schema`) and one or more `file` parts. Streamed, never buffered whole. Runs the same publish path as the native client protocols, so write policy, content selectors, immutability, quota, audit and webhooks apply exactly once. Hosted repositories only.
+         * @description `multipart/form-data`: part `attributes` (`application/json`, built from `GET /formats/{format}/upload-schema`) first, then `file` parts, as many as the schema's `max_files` allows. Streamed, never buffered whole. Runs the same publish path as the native client protocols, so write policy, content selectors, immutability, quota, audit and webhooks apply exactly once. Hosted repositories only.
          *
-         *     Needs `repo.write(R)` on the repository named by the query parameter. Idempotency: with `Idempotency-Key` a retry within 24 hours returns the first result; without it a retry of identical bytes is safe under write policy `allow`, and under `allow_once` it answers 409 `write_policy_violation`.
+         *     Needs `repo.write(R)` on the repository named by the query parameter; a repository the caller may not browse answers 404 `repository_not_found`. Idempotency: with `Idempotency-Key` a retry within 24 hours returns the first result; without it a retry of identical bytes is safe under write policy `allow`, and under `allow_once` it answers 409 `write_policy_violation`.
          *
-         *     Errors: 400 `invalid_input` (field errors, wrong extension), `digest_mismatch`; 409 `repository_not_hosted`, `write_policy_violation` (`details.policy`), `immutable_tag` (UI-M2); 413 `payload_too_large`; 507 `quota_exceeded` (`details.limit_bytes`, `details.used_bytes`). A client that disconnects mid upload leaves nothing behind: the staged blob is aborted.
+         *     Implementation status (the schema's `uploadable` and `max_files` are the truth for a format): only `maven2` is uploadable today, with one file per request (`max_files: 1`; a second `file` part answers 400 `invalid_input` after the first was published, and the message names it). A declared `assets[].sha256` is refused with 400 `invalid_input` until the digest can be checked. `Idempotency-Key` is not honoured yet. `details` of 409 and 507 are not filled in yet; the engine's message is in `error.message`.
+         *
+         *     Errors: 400 `invalid_input` (field errors, wrong extension, attributes not first), `digest_mismatch`; 409 `repository_not_hosted`, `unsupported_for_format` (no browser form for the format), `write_policy_violation` (`details.policy`), `immutable_tag` (UI-M2); 413 `payload_too_large`; 415 `unsupported_media_type`; 507 `quota_exceeded` (`details.limit_bytes`, `details.used_bytes`). A client that disconnects mid upload leaves nothing behind: the staged blob is aborted.
          */
         post: operations["uploadComponent"];
         delete?: never;
@@ -4693,7 +4771,7 @@ export interface components {
             system: {
                 /** @description Writes are refused while this is true. */
                 read_only: boolean;
-                /** @description Why writes are refused, when read only mode is on and a reason was stored. Always null for an anonymous caller: the reason is the operator's free text. */
+                /** @description Why writes are refused, when read only mode is on and a reason was stored. Always null for an anonymous caller, because the reason is the operator's free text. */
                 read_only_reason?: string | null;
                 anonymous_enabled: boolean;
                 base_url_configured: boolean;
@@ -6207,6 +6285,20 @@ export interface components {
          *         "size_bytes": 8123456789,
          *         "as_of": "2026-10-24T09:15:30Z"
          *       },
+         *       "health": {
+         *         "scanned": true,
+         *         "component_count": 1240,
+         *         "scanned_components": 1198,
+         *         "critical": 2,
+         *         "severe": 11,
+         *         "moderate": 37,
+         *         "licenses": {
+         *           "copyleft": 4,
+         *           "non_standard": 1,
+         *           "other": 0
+         *         },
+         *         "scanned_at": "2026-10-24T03:00:12Z"
+         *       },
          *       "permissions": {
          *         "browse": true,
          *         "read": true,
@@ -6236,16 +6328,46 @@ export interface components {
                 name: string;
             } | null;
             stats: components["schemas"]["RepositoryStats"] | null;
-            /** Vulnerability totals from stored findings. Absent unless `include=stats`. */
+            /** @description Vulnerability and license totals counted from stored findings. Null unless the request asks for `include=stats`. */
             health: {
-              scanned: boolean;
-              component_count: number;
-              scanned_components: number;
-              critical: number;
-              severe: number;
-              moderate: number;
-              licenses: { copyleft: number; non_standard: number; other: number };
-              scanned_at: string | null;
+                /** @description False until at least one component has a completed scan. */
+                scanned: boolean;
+                /** Format: int64 */
+                component_count: number;
+                /**
+                 * Format: int64
+                 * @description Components whose current vulnerability report is complete.
+                 */
+                scanned_components: number;
+                /**
+                 * Format: int64
+                 * @description Findings with CVSS 7 to 10.
+                 */
+                critical: number;
+                /**
+                 * Format: int64
+                 * @description Findings with CVSS 4 to 6.
+                 */
+                severe: number;
+                /**
+                 * Format: int64
+                 * @description Findings with CVSS 1 to 3.
+                 */
+                moderate: number;
+                /** @description License warnings. Zero until a license is stored on a component. */
+                licenses: {
+                    /** Format: int64 */
+                    copyleft: number;
+                    /** Format: int64 */
+                    non_standard: number;
+                    /** Format: int64 */
+                    other: number;
+                };
+                /**
+                 * Format: date-time
+                 * @description Newest completed scan among the components of the repository.
+                 */
+                scanned_at: string | null;
             } | null;
             permissions: components["schemas"]["RepositoryPermissions"];
             upstream: components["schemas"]["UpstreamStatus"] | null;
@@ -6296,6 +6418,20 @@ export interface components {
          *             "asset_count": 5310,
          *             "size_bytes": 8123456789,
          *             "as_of": "2026-10-24T09:15:30Z"
+         *           },
+         *           "health": {
+         *             "scanned": true,
+         *             "component_count": 1240,
+         *             "scanned_components": 1198,
+         *             "critical": 2,
+         *             "severe": 11,
+         *             "moderate": 37,
+         *             "licenses": {
+         *               "copyleft": 4,
+         *               "non_standard": 1,
+         *               "other": 0
+         *             },
+         *             "scanned_at": "2026-10-24T03:00:12Z"
          *           },
          *           "permissions": {
          *             "browse": true,
@@ -6407,6 +6543,111 @@ export interface components {
         SetBlockedRequest: {
             /** @description True blocks the upstream manually, false lifts the manual block. */
             blocked: boolean;
+        };
+        /**
+         * @description Progress of a proxy synchronization on the node that answered. Not durable.
+         * @example {
+         *       "status": "succeeded",
+         *       "packages_total": 1840,
+         *       "packages_skipped": 1612,
+         *       "packages_fetched": 216,
+         *       "packages_failed": 0,
+         *       "packages_excluded": 12,
+         *       "bytes_stored": 1634729984,
+         *       "error": null
+         *     }
+         */
+        RepositorySync: {
+            /**
+             * @description `idle` means no run on this node since it started. `failed` also covers a run in which some packages could not be fetched.
+             * @enum {string}
+             */
+            status: "idle" | "running" | "stopping" | "succeeded" | "failed" | "cancelled";
+            /**
+             * Format: int64
+             * @description Packages the upstream metadata lists.
+             */
+            packages_total: number;
+            /**
+             * Format: int64
+             * @description Packages that were already stored.
+             */
+            packages_skipped: number;
+            /** Format: int64 */
+            packages_fetched: number;
+            /** Format: int64 */
+            packages_failed: number;
+            /**
+             * Format: int64
+             * @description Paths left out by an include or an exclude pattern.
+             */
+            packages_excluded: number;
+            /**
+             * Format: int64
+             * @description Bytes written while this run read package and metadata bodies.
+             */
+            bytes_stored: number;
+            /** @description Why the run failed. Null otherwise. */
+            error: string | null;
+        };
+        /**
+         * @description Which upstream paths a synchronization fetches. A path is fetched when the include list is empty or one of its patterns matches, and no exclude pattern matches. In a pattern `*` matches within one path segment, `**` also crosses `/`, and `?` matches one character other than `/`. A pattern without `/` is also tried against the file name alone.
+         * @example {
+         *       "include": [
+         *         "*.x86_64.rpm",
+         *         "*.noarch.rpm"
+         *       ],
+         *       "exclude": [
+         *         "debug/**"
+         *       ]
+         *     }
+         */
+        RepositorySyncFilter: {
+            include: string[];
+            exclude: string[];
+        };
+        /**
+         * @description State of a hardlink deduplication on the node that answered. Not durable.
+         * @example {
+         *       "status": "succeeded",
+         *       "files": 52310,
+         *       "hashed": 4120,
+         *       "links": 1873,
+         *       "bytes_saved": 9126805504,
+         *       "errors": 0,
+         *       "error": null
+         *     }
+         */
+        BlobStoreDedup: {
+            /**
+             * @description `idle` means no run on this node since it started. The counters are filled when the run ends.
+             * @enum {string}
+             */
+            status: "idle" | "running" | "succeeded" | "failed";
+            /**
+             * Format: int64
+             * @description Files the run looked at.
+             */
+            files: number;
+            /**
+             * Format: int64
+             * @description Files whose content was hashed.
+             */
+            hashed: number;
+            /**
+             * Format: int64
+             * @description Files replaced by a hardlink.
+             */
+            links: number;
+            /** Format: int64 */
+            bytes_saved: number;
+            /**
+             * Format: int64
+             * @description Files the run could not process.
+             */
+            errors: number;
+            /** @description Why the run failed. Null otherwise. */
+            error: string | null;
         };
         /**
          * @description A blob store (rustryx-core `BlobStoreDef`). Secrets are not part of it.
@@ -7450,7 +7691,7 @@ export interface components {
          */
         ComponentUploadRequest: {
             attributes: components["schemas"]["UploadAttributes"];
-            /** @description One or more files, streamed. Multi-file formats (Maven, raw) accept several. */
+            /** @description The files, streamed, up to the schema's `max_files` (one for every uploadable format today). */
             file: string[];
         };
         /**
@@ -14599,6 +14840,167 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    getRepositorySync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Repository name. */
+                name: components["parameters"]["RepositoryName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Progress of the last run, or `idle`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositorySync"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    startRepositorySync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Repository name. */
+                name: components["parameters"]["RepositoryName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A run is already in progress; this is its progress. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositorySync"];
+                };
+            };
+            /** @description Run started. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositorySync"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    stopRepositorySync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Repository name. */
+                name: components["parameters"]["RepositoryName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Progress after the request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositorySync"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getRepositorySyncFilter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Repository name. */
+                name: components["parameters"]["RepositoryName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The filter. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositorySyncFilter"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    setRepositorySyncFilter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Repository name. */
+                name: components["parameters"]["RepositoryName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepositorySyncFilter"];
+            };
+        };
+        responses: {
+            /** @description The stored filter. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositorySyncFilter"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     listBlobStores: {
         parameters: {
             query?: {
@@ -14823,6 +15225,73 @@ export interface operations {
                     "application/json": components["schemas"]["BlobStoreTestResult"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getBlobStoreDedup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Blob store name. */
+                blob_store_name: components["parameters"]["BlobStoreName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Result of the last run, or `idle`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlobStoreDedup"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    startBlobStoreDedup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Blob store name. */
+                blob_store_name: components["parameters"]["BlobStoreName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A run is already in progress; this is its state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlobStoreDedup"];
+                };
+            };
+            /** @description Run started. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlobStoreDedup"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
