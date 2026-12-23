@@ -17,7 +17,7 @@
 //! | `compat` | compat v1 compatibility under `/service/rest/v1` |
 //! | `bootstrap` | the bootstrap administrator and the default store, once the schema is servable |
 //! | `maintenance` | audit partitions, revoked token and login counter purges |
-//! | `scheduler` | due task definitions: one run, then the next time |
+//! | `scheduler` | due task definitions: one run, the next time, then a recorded result |
 //!
 //! Constraints from the requirements that hold for everything here: the node starts without
 //! PostgreSQL, Keycloak, LDAP or S3 being reachable (the pool connects lazily, discovery runs in
