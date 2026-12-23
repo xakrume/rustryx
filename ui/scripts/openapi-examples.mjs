@@ -1,4 +1,5 @@
-// Pulls one success response example per operation out of a parsed OpenAPI document.
+// Pulls one success response example per operation out of a parsed OpenAPI document, and the
+// operations the node does not serve yet out of the deferred list next to it.
 // Pure (no I/O) so it is unit tested. The mock server (src/mocks) answers every operation
 // that has an example with it, so the UI runs end to end with no backend.
 
@@ -56,8 +57,21 @@ function allowsAnonymous(spec, op) {
 }
 
 /**
+ * Whether the operation takes the `If-Match` header: 'required', 'optional', or undefined when
+ * the contract does not declare it. A parameter of the operation overrides one of the path.
+ */
+function ifMatchRule(spec, item, op) {
+  const declared = [...(op.parameters ?? []), ...(item.parameters ?? [])]
+    .map((parameter) => deref(spec, parameter))
+    .find((p) => p.in === 'header' && p.name.toLowerCase() === 'if-match')
+  if (declared === undefined) return undefined
+  return declared.required === true ? 'required' : 'optional'
+}
+
+/**
  * One entry per operation that has a 2xx response: { operationId, method, path, status,
- * example }. `example` is omitted for bodiless answers (204) and operations whose response
+ * anonymous, ifMatch, example }. `ifMatch` is omitted when the contract does not declare the
+ * header. `example` is omitted for bodiless answers (204) and operations whose response
  * schema carries no example. Order follows the document, so regeneration is stable.
  */
 export function extractOperations(spec) {
@@ -81,6 +95,8 @@ export function extractOperations(spec) {
         // callers: an empty requirement (`{}`) in `security`, or `security: []`.
         anonymous: allowsAnonymous(spec, op),
       }
+      const ifMatch = ifMatchRule(spec, item, op)
+      if (ifMatch !== undefined) entry.ifMatch = ifMatch
       if (example !== undefined) entry.example = example
       // A JSON answer without an example is not mockable; a bodiless answer is.
       if (example === undefined && status !== '204') {
@@ -90,5 +106,39 @@ export function extractOperations(spec) {
       out.push(entry)
     }
   }
+  return out
+}
+
+/** operationId to issue, from the parsed deferred list. Throws on a list it cannot trust. */
+function deferredIssues(list) {
+  if (!Array.isArray(list?.deferred)) throw new Error('the deferred list has no `deferred` array')
+  const issues = new Map()
+  for (const { issue, operations } of list.deferred) {
+    for (const id of operations) {
+      if (issues.has(id)) throw new Error(`deferred twice: ${id}`)
+      issues.set(id, issue)
+    }
+  }
+  return issues
+}
+
+/**
+ * The operations of docs/openapi/deferred-operations.yaml with the method and path the contract
+ * gives them: { operationId, method, path, issue }. Order follows the contract, not the list, so
+ * moving an entry between groups changes only its issue. An id the contract does not have throws.
+ */
+export function extractDeferred(spec, list) {
+  const issues = deferredIssues(list)
+  const out = []
+  for (const [path, item] of Object.entries(spec.paths ?? {})) {
+    for (const method of METHODS) {
+      const operationId = item[method]?.operationId
+      if (!issues.has(operationId)) continue
+      out.push({ operationId, method, path, issue: issues.get(operationId) })
+    }
+  }
+  const found = new Set(out.map((op) => op.operationId))
+  const unknown = [...issues.keys()].filter((id) => !found.has(id))
+  if (unknown.length > 0) throw new Error(`deferred but not in the contract: ${unknown.join(', ')}`)
   return out
 }
