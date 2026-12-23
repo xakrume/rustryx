@@ -97,7 +97,7 @@ async fn a_new_token_is_answered_like_a_listed_one_plus_its_secret() {
         (json!(9999), day * 365),
     ] {
         let known: Vec<_> = stored(&node).await.into_iter().map(|t| t.id).collect();
-        let body = json!({ "name": "ci", "scopes": ["*", "repo:a"], "expires_in_days": days });
+        let body = json!({ "name": "ci", "scopes": ["*", "repo:a:read"], "expires_in_days": days });
         let (status, mut created) = node
             .call(Method::POST, URI, Some("alice"), Some(&body))
             .await;
@@ -122,7 +122,7 @@ async fn a_new_token_is_answered_like_a_listed_one_plus_its_secret() {
 async fn a_refused_create_stores_no_token() {
     let node = node().await;
     let good = json!({ "name": "ci" });
-    let bad_scope = json!({ "name": "ci", "scopes": ["repo:a", "admin"] });
+    let bad_scope = json!({ "name": "ci", "scopes": ["repo:a:read", "admin"] });
     let bad_name = json!({ "name": "" });
     for (who, body, status, message) in [
         (None, &good, 401, None),

@@ -132,6 +132,66 @@ async fn must_not_create_a_token_with_more_scopes_than_the_contract_allows() {
     assert!(store.audit_sink().events().is_empty());
 }
 
+/// The grammar of the contract, the one `rustryx_rbac` reads a scope with. A scope it would
+/// ignore, or a repository name that cannot exist, is refused before anything is stored.
+#[tokio::test]
+async fn must_not_create_a_token_with_a_malformed_or_oversized_scope() {
+    let store = MemStore::with_builtin_roles();
+    let account = UserRepo::create(&store, &user("alice", UserSource::Local))
+        .await
+        .expect("account");
+    let long_name = format!("repo:{}:read", "a".repeat(129));
+    let huge = format!("repo:{}", "a".repeat(100_000));
+    for scope in [
+        "",
+        "repo:",
+        "repo:raw-files",
+        "repo::read",
+        "repo:raw-files:admin",
+        "repo:raw-files:read:more",
+        "repo:raw files:read",
+        "repo:raw/files:read",
+        "project:core:read",
+        "Repo:raw-files:read",
+        " *",
+        long_name.as_str(),
+        huge.as_str(),
+    ] {
+        let body = json!({ "name": "ci", "scopes": ["repo:raw-files:read", scope] });
+        let refused = create_with(&account, &store, Arc::new(store.audit_sink()), &body).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{scope:.40}");
+        assert_eq!(refused.body["error"]["code"], "invalid_input");
+        // The answer does not echo the scope back.
+        assert!(refused.body.to_string().len() < 1024, "{scope:.40}");
+    }
+    let stored = TokenRepo::list_for_user(&store, account.id)
+        .await
+        .expect("tokens");
+    assert!(stored.is_empty(), "{stored:?}");
+    assert!(store.audit_sink().events().is_empty());
+}
+
+#[tokio::test]
+async fn every_form_of_the_scope_grammar_is_accepted() {
+    let store = MemStore::with_builtin_roles();
+    let account = UserRepo::create(&store, &user("alice", UserSource::Local))
+        .await
+        .expect("account");
+    let longest = format!("repo:{}:delete", "a".repeat(128));
+    let scopes = json!([
+        "*",
+        "repo:*:*",
+        "repo:*:browse",
+        "repo:raw-files:write",
+        "repo:a.b_c-d:*",
+        longest
+    ]);
+    let body = json!({ "name": "ci", "scopes": scopes });
+    let created = create_with(&account, &store, Arc::new(store.audit_sink()), &body).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    assert_eq!(created.body["scopes"], scopes);
+}
+
 /// The sink here does not scrub: the handler itself must leave the secret out.
 #[tokio::test]
 async fn must_not_record_the_token_or_its_hash() {

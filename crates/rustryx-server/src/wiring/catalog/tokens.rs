@@ -8,6 +8,8 @@ use http::StatusCode;
 use rustryx_api::{ApiError, ApiJson, Authorized, InteractiveGrant, RequestPrincipal};
 use rustryx_auth::tokens::{self, TokenSpec};
 use rustryx_core::identity::{ApiToken, User};
+use rustryx_core::names::RepoName;
+use rustryx_rbac::{Scope, parse_scope};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -142,8 +144,18 @@ fn token_view(token: &ApiToken, user: Option<&User>) -> Value {
     })
 }
 
+/// The grammar of the contract: `*`, or `repo:<repository or *>:<action or *>`. The parser is
+/// the one that reads the scopes of a request, so nothing it would ignore is ever stored. It does
+/// not look at the repository, and a name that no repository can have is refused here, which
+/// also bounds the length of a scope.
 fn scope_ok(scope: &str) -> bool {
-    scope == "*" || scope.starts_with("repo:")
+    match parse_scope(scope) {
+        Ok(Scope::Unrestricted) => true,
+        Ok(Scope::Repository { repository, .. }) => {
+            repository.is_none_or(|name| RepoName::parse(&name).is_ok())
+        }
+        Err(_) => false,
+    }
 }
 
 #[cfg(test)]
