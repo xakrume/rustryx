@@ -1,4 +1,4 @@
-//! `If-Match` on `PUT /api/v1/cleanup-policies/{policy_id}`.
+//! `If-Match` on `PUT` and `DELETE /api/v1/cleanup-policies/{policy_id}`.
 
 use rustryx_core::ports::SystemClock;
 use rustryx_testkit::MemStore;
@@ -30,6 +30,7 @@ impl RouteModule for Policies {
                 Requires::Admin,
                 get(get_policy)
                     .put(update_policy)
+                    .delete(delete_policy)
                     .with_state(self.0.clone()),
             )
     }
@@ -43,7 +44,7 @@ fn app() -> axum::Router {
         gc: Arc::new(store.clone()),
         repositories: Arc::new(store),
         clock: Arc::new(SystemClock),
-        // The policy routes never touch the pool. A lazy pool opens no connection.
+        // Only a DELETE with `force=true` touches the pool. A lazy pool opens no connection.
         pool: sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://app:pw@127.0.0.1:1/rustryx")
             .expect("lazy pool"),
@@ -80,4 +81,39 @@ async fn a_change_of_a_cleanup_policy_needs_the_version_that_was_read() {
     assert_ne!(changed.etag.as_ref(), Some(&tag), "the version moved");
     let repeated = send(&app, "PUT", &uri, Some(&tag), Some(&next)).await;
     assert_eq!(repeated.refusal(), FAILED);
+}
+
+#[tokio::test]
+async fn deleting_a_cleanup_policy_checks_the_version_only_when_it_is_sent() {
+    let app = app();
+    let uri = "/api/v1/cleanup-policies";
+    let mut created = Vec::new();
+    for name in ["read", "unread"] {
+        let policy = send(&app, "POST", uri, None, Some(&policy(name))).await;
+        assert_eq!(policy.status, StatusCode::CREATED, "{}", policy.body);
+        let id = policy.body["id"].as_str().expect("id");
+        created.push((format!("{uri}/{id}"), policy.etag.expect("tag")));
+    }
+    let (read, tag) = &created[0];
+
+    for wrong in ["\"99\"", "*"] {
+        let refused = send(&app, "DELETE", read, Some(wrong), None).await;
+        assert_eq!(refused.refusal(), FAILED, "{wrong}");
+        // The pool of this test answers nothing: 412 and not 503 shows that a stale tag is
+        // refused before `force` detaches the policy from its repositories.
+        let forced = format!("{read}?force=true");
+        let refused = send(&app, "DELETE", &forced, Some(wrong), None).await;
+        assert_eq!(refused.refusal(), FAILED, "{wrong}");
+    }
+    assert_eq!(
+        send(&app, "GET", read, None, None).await.status,
+        StatusCode::OK
+    );
+
+    let deleted = send(&app, "DELETE", read, Some(tag), None).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    let again = send(&app, "DELETE", read, Some(tag), None).await;
+    assert_eq!(again.refusal(), (StatusCode::NOT_FOUND, "not_found"));
+    let unread = send(&app, "DELETE", &created[1].0, None, None).await;
+    assert_eq!(unread.status, StatusCode::NO_CONTENT);
 }

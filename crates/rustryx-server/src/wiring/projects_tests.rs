@@ -6,6 +6,7 @@
 mod node;
 
 use http::StatusCode;
+use rustryx_core::audit::AuditKind;
 use rustryx_core::identity::ROLE_NX_ADMIN;
 use rustryx_core::ids::ProjectId;
 use rustryx_core::model::{RepoFormat, RepoType};
@@ -15,6 +16,7 @@ use rustryx_core::project::ProjectName;
 use rustryx_testkit::fixtures::{principal_with_roles, repository};
 use serde_json::{Value, json};
 
+use crate::wiring::if_match::test_client::PEER;
 use node::{call, get, item, listed, node, patch, post, setup};
 
 #[tokio::test]
@@ -353,15 +355,21 @@ async fn only_the_admin_of_the_project_or_nx_admin_changes_its_settings() {
         .events()
         .into_iter()
         .filter(|event| event.action == "project.update")
-        .map(|event| (event.actor_name, event.target))
+        .map(|event| (event.actor_name, event.target, event.request_id))
         .collect();
+    assert!(changed.request_id.is_some());
     assert_eq!(
         actions,
         [
-            ("padmin".to_owned(), Some("secret".to_owned())),
+            (
+                "padmin".to_owned(),
+                Some("secret".to_owned()),
+                changed.request_id
+            ),
             (
                 principal_with_roles(&[ROLE_NX_ADMIN]).username,
-                Some("secret".to_owned())
+                Some("secret".to_owned()),
+                by_admin.request_id
             ),
         ]
     );
@@ -478,7 +486,14 @@ async fn creating_and_attaching_are_for_administrators() {
     .await;
     assert_eq!(after.json()["repository_count"], 1);
 
-    let recorded: Vec<_> = node.audit.events().into_iter().map(|e| e.action).collect();
+    let events = node.audit.events();
+    for event in &events {
+        assert_eq!(event.kind, AuditKind::ConfigChange, "{}", event.action);
+        assert_eq!(event.client_ip.as_deref(), Some(PEER), "{}", event.action);
+        assert!(event.request_id.is_some(), "{}", event.action);
+        assert!(event.project_id.is_some(), "{}", event.action);
+    }
+    let recorded: Vec<_> = events.into_iter().map(|event| event.action).collect();
     for action in [
         "project.create",
         "project.attach_repository",

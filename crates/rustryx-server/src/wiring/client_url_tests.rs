@@ -130,6 +130,7 @@ async fn node(base_url: Option<&str>) -> axum::Router {
         Arc::new(store.clone()),
         Arc::new(store.clone()),
         Arc::clone(&checker),
+        Arc::new(MemAuditSink::new()),
         Arc::new(SystemClock),
         repositories::RepoHttp {
             base_url: base_url.clone(),

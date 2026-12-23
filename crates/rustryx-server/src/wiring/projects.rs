@@ -32,7 +32,7 @@ use rustryx_api::{
     AdminGrant, ApiError, ApiJson, ApiPath, ApiQuery, Authorized, RequestPrincipal, Requires,
     RouteModule, RouteSet,
 };
-use rustryx_core::audit::{ActorRef, AuditEvent, AuditKind};
+use rustryx_core::audit::{ActorRef, AuditKind};
 use rustryx_core::error::StoreError;
 use rustryx_core::identity::Principal;
 use rustryx_core::ids::{ProjectId, RepositoryId};
@@ -49,6 +49,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::if_match;
+use super::mutation_audit::{AuditedCaller, Change};
 use super::project_view::{ProjectView, view};
 
 /// Most repositories a create may attach (`ProjectCreate.repository_names`).
@@ -414,13 +415,14 @@ fn already_exists(error: StoreError) -> ApiError {
 
 async fn create(
     State(api): State<ProjectsApi>,
-    proof: Authorized<AdminGrant>,
+    _proof: Authorized<AdminGrant>,
+    caller: AuditedCaller,
     ApiJson(body): ApiJson<CreateBody>,
 ) -> Result<Response, ApiError> {
-    let principal = proof.principal().clone();
+    let principal = caller.principal();
     let attach = repositories_to_attach(&api, &body.repository_names).await?;
     let quota_bytes = body.quota_bytes;
-    let project = new_project(&api, &principal, body)?;
+    let project = new_project(&api, principal, body)?;
     api.0
         .projects
         .create(&project, principal.user_id)
@@ -440,13 +442,13 @@ async fn create(
                 Some(limit),
                 DEFAULT_WARN_PERCENT,
                 None,
-                &ActorRef::of(&principal),
+                &ActorRef::of(principal),
             )
             .await?;
     }
     record(
         &api,
-        &principal,
+        &caller,
         &project,
         "project.create",
         json!({
@@ -455,7 +457,7 @@ async fn create(
             "quota_bytes": quota_bytes,
         }),
     )
-    .await;
+    .await?;
     let summary = api
         .0
         .projects
@@ -463,7 +465,7 @@ async fn create(
         .await?
         .ok_or_else(project_not_found)?;
     let creator_role = principal.user_id.map(|_| ProjectRole::ProjectAdmin);
-    let body = render_knowing(&api, &principal, &summary, creator_role).await?;
+    let body = render_knowing(&api, principal, &summary, creator_role).await?;
     let mut response = with_etag(body, StatusCode::CREATED, summary.project.version);
     if let Ok(value) = http::HeaderValue::from_str(&format!("/api/v1/projects/{}", project.id)) {
         response.headers_mut().insert(LOCATION, value);
@@ -473,12 +475,13 @@ async fn create(
 
 async fn patch_one(
     State(api): State<ProjectsApi>,
-    RequestPrincipal(principal): RequestPrincipal,
+    caller: AuditedCaller,
     headers: HeaderMap,
     ApiPath(path): ApiPath<ProjectPath>,
     ApiJson(body): ApiJson<PatchBody>,
 ) -> Result<Response, ApiError> {
-    let summary = load_visible(&api, &principal, path.project_id).await?;
+    let principal = caller.principal();
+    let summary = load_visible(&api, principal, path.project_id).await?;
     if principal.is_anonymous() {
         return Err(ApiError::unauthenticated());
     }
@@ -486,7 +489,7 @@ async fn patch_one(
         .0
         .rbac
         .check_project(
-            &principal,
+            principal,
             summary.project.id,
             ProjectPermission::ManageSettings,
         )
@@ -514,7 +517,7 @@ async fn patch_one(
         })?;
     record(
         &api,
-        &principal,
+        &caller,
         &next,
         "project.update",
         json!({
@@ -523,24 +526,25 @@ async fn patch_one(
             "description_changed": next.description != summary.project.description,
         }),
     )
-    .await;
+    .await?;
     let summary = api
         .0
         .projects
         .summary(next.id)
         .await?
         .ok_or_else(project_not_found)?;
-    let body = render(&api, &principal, &summary).await?;
+    let body = render(&api, principal, &summary).await?;
     Ok(with_etag(body, StatusCode::OK, summary.project.version))
 }
 
 async fn attach(
     State(api): State<ProjectsApi>,
-    proof: Authorized<AdminGrant>,
+    _proof: Authorized<AdminGrant>,
+    caller: AuditedCaller,
     ApiPath(path): ApiPath<ProjectPath>,
     ApiJson(body): ApiJson<AttachBody>,
 ) -> Result<Response, ApiError> {
-    let principal = proof.principal().clone();
+    let principal = caller.principal();
     let project = api
         .0
         .projects
@@ -567,28 +571,28 @@ async fn attach(
         })?;
     record(
         &api,
-        &principal,
+        &caller,
         &project,
         "project.attach_repository",
         json!({ "repository": body.name.as_str() }),
     )
-    .await;
+    .await?;
     let summary = api
         .0
         .projects
         .summary(project.id)
         .await?
         .ok_or_else(project_not_found)?;
-    let body = render(&api, &principal, &summary).await?;
+    let body = render(&api, principal, &summary).await?;
     Ok(with_etag(body, StatusCode::OK, summary.project.version))
 }
 
 async fn detach(
     State(api): State<ProjectsApi>,
-    proof: Authorized<AdminGrant>,
+    _proof: Authorized<AdminGrant>,
+    caller: AuditedCaller,
     ApiPath(path): ApiPath<RepositoryPath>,
 ) -> Result<StatusCode, ApiError> {
-    let principal = proof.principal().clone();
     let project = api
         .0
         .projects
@@ -610,37 +614,27 @@ async fn detach(
     api.0.projects.detach_repository(repository.id).await?;
     record(
         &api,
-        &principal,
+        &caller,
         &project,
         "project.detach_repository",
         json!({ "repository": path.name.as_str() }),
     )
-    .await;
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A `config_change` event scoped to the project. A failed write is logged; the change itself
-/// is already committed and is not undone.
+/// A `config_change` record scoped to the project.
 async fn record(
     api: &ProjectsApi,
-    principal: &Principal,
+    caller: &AuditedCaller,
     project: &Project,
     action: &'static str,
     detail: serde_json::Value,
-) {
-    let mut event = AuditEvent::new(
-        AuditKind::ConfigChange,
-        principal.username.clone(),
-        action,
-        "success",
-    );
-    event.at = api.0.clock.now();
-    event.actor_id = principal.user_id;
-    event.actor_kind = principal.actor_kind();
-    event.target = Some(project.name.as_str().to_owned());
-    event.project_id = Some(project.id);
-    event.detail = detail;
-    if let Err(error) = api.0.audit.record(event).await {
-        tracing::error!(%error, action, "project audit record failed");
-    }
+) -> Result<(), ApiError> {
+    let change = Change::new(AuditKind::ConfigChange, action, project.name.as_str())
+        .in_project(project.id)
+        .with_detail(detail);
+    caller
+        .record(api.0.audit.as_ref(), api.0.clock.now(), change)
+        .await
 }

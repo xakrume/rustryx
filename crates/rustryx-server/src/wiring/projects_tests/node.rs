@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use http::StatusCode;
-use rustryx_api::{ApiSettings, AppState, RouterBuilder};
+use rustryx_api::{ApiSettings, AppState, REQUEST_ID_HEADER, RouterBuilder};
 use rustryx_core::Secret;
 use rustryx_core::error::{AuthError, BlobError};
 use rustryx_core::identity::{
@@ -32,6 +32,7 @@ use tower::ServiceExt;
 
 use crate::wiring::artifacts::ArtifactModule;
 use crate::wiring::authorizer::{AuthorizerStores, authorizer};
+use crate::wiring::if_match::test_client::peer;
 use crate::wiring::registry_login::RegistryLogin;
 use crate::wiring::{formats, projects, repositories};
 
@@ -166,6 +167,7 @@ pub(super) async fn node(anonymous: bool) -> Node {
         Arc::new(store.clone()),
         Arc::new(store.clone()),
         Arc::clone(&checker),
+        Arc::clone(&audit) as _,
         Arc::new(SystemClock),
         repositories::RepoHttp {
             base_url: None,
@@ -206,6 +208,8 @@ pub(super) async fn node(anonymous: bool) -> Node {
 pub(super) struct Reply {
     pub(super) status: StatusCode,
     pub(super) etag: Option<String>,
+    /// `X-Request-Id` of the answer.
+    pub(super) request_id: Option<String>,
     pub(super) body: Vec<u8>,
 }
 
@@ -231,6 +235,7 @@ pub(super) async fn call(
     let mut request = Request::builder()
         .method(method)
         .uri(uri)
+        .extension(peer())
         .header("content-type", "application/json");
     if let Some(who) = who {
         request = request.header("authorization", format!("Bearer {who}"));
@@ -245,16 +250,22 @@ pub(super) async fn call(
         .await
         .expect("response");
     let status = response.status();
-    let etag = response
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
+    let header = |name: &str| {
+        let value = response.headers().get(name)?;
+        value.to_str().ok().map(str::to_owned)
+    };
+    let etag = header("etag");
+    let request_id = header(REQUEST_ID_HEADER.as_str());
     let body = to_bytes(response.into_body(), 1024 * 1024)
         .await
         .expect("body")
         .to_vec();
-    Reply { status, etag, body }
+    Reply {
+        status,
+        etag,
+        request_id,
+        body,
+    }
 }
 
 pub(super) async fn get(node: &Node, uri: &str, who: Option<&str>) -> Reply {

@@ -37,6 +37,7 @@ use time::OffsetDateTime;
 use url::Url;
 
 use super::if_match;
+use super::mutation_audit::{AuditedCaller, Change};
 
 /// Public URL and upstream rules the repository routes need.
 pub struct RepoHttp {
@@ -62,6 +63,7 @@ impl RepositoriesModule {
         repositories: Arc<dyn RepositoryRepo>,
         blob_stores: Arc<dyn BlobStoreRepo>,
         rbac: Arc<dyn RbacChecker>,
+        audit: Arc<dyn AuditSink>,
         clock: Arc<dyn Clock>,
         http: RepoHttp,
     ) -> Self {
@@ -70,6 +72,7 @@ impl RepositoriesModule {
                 repositories,
                 blob_stores,
                 rbac,
+                audit,
                 clock,
                 base_url: http.base_url,
                 fallback_scheme: super::public_url::fallback_scheme(http.require_https),
@@ -78,20 +81,8 @@ impl RepositoriesModule {
                 scans: None,
                 blobs: None,
                 components: None,
-                audit: None,
             },
         }
-    }
-
-    /// Keeps the audit sink the composition root passes in.
-    #[must_use]
-    #[allow(
-        dead_code,
-        reason = "wired when blob-store mutations start writing the audit log"
-    )]
-    pub fn with_audit(mut self, audit: Arc<dyn AuditSink>) -> Self {
-        self.state.audit = Some(audit);
-        self
     }
 
     /// Fills blob store usage from blob rows and, for a local store, the file system.
@@ -185,6 +176,7 @@ struct RepoApi {
     repositories: Arc<dyn RepositoryRepo>,
     blob_stores: Arc<dyn BlobStoreRepo>,
     rbac: Arc<dyn RbacChecker>,
+    audit: Arc<dyn AuditSink>,
     clock: Arc<dyn Clock>,
     base_url: Option<Url>,
     fallback_scheme: &'static str,
@@ -193,11 +185,6 @@ struct RepoApi {
     scans: Option<Arc<dyn ScanRepo>>,
     blobs: Option<Arc<dyn BlobRepo>>,
     components: Option<Arc<dyn ComponentRepo>>,
-    #[allow(
-        dead_code,
-        reason = "wired by the composition root for later repository events"
-    )]
-    audit: Option<Arc<dyn AuditSink>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -491,7 +478,7 @@ async fn get_one(
 async fn create(
     State(api): State<RepoApi>,
     _proof: Authorized<AdminGrant>,
-    RequestPrincipal(principal): RequestPrincipal,
+    caller: AuditedCaller,
     headers: HeaderMap,
     ApiJson(body): ApiJson<CreateBody>,
 ) -> Result<Response, ApiError> {
@@ -509,9 +496,13 @@ async fn create(
         }
         Err(error) => return Err(error.into()),
     }
+    let change = Change::repository_created(&repository);
+    caller
+        .record(api.audit.as_ref(), api.clock.now(), change)
+        .await?;
     let body = view(
         &api,
-        &principal,
+        caller.principal(),
         &repository,
         &origin,
         false,
@@ -1318,6 +1309,8 @@ fn rejected() -> ApiError {
 }
 
 #[cfg(test)]
+mod audit_tests;
+#[cfg(test)]
 mod if_match_tests;
 #[cfg(test)]
 pub(super) mod tests {
@@ -1332,7 +1325,7 @@ pub(super) mod tests {
         AuthContext, AuthMethod, Credentials, Principal, RoleRef, UserSource,
     };
     use rustryx_core::ids::RoleId;
-    use rustryx_core::ports::{Authenticator, Decision, RbacChecker};
+    use rustryx_core::ports::{AuditSink, Authenticator, Decision, RbacChecker};
     use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
     use rustryx_testkit::MemStore;
     use serde_json::Value;
@@ -1400,10 +1393,15 @@ pub(super) mod tests {
     }
 
     pub(super) fn router_over(store: &MemStore) -> axum::Router {
+        router_auditing(store, Arc::new(store.audit_sink()))
+    }
+
+    pub(super) fn router_auditing(store: &MemStore, audit: Arc<dyn AuditSink>) -> axum::Router {
         let module = RepositoriesModule::new(
             Arc::new(store.clone()),
             Arc::new(store.clone()),
             Arc::new(Gate),
+            audit,
             Arc::new(rustryx_core::ports::SystemClock),
             super::RepoHttp {
                 base_url: None,

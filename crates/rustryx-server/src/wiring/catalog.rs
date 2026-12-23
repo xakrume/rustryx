@@ -20,14 +20,16 @@ use rustryx_auth::tokens::{self, TokenSpec};
 use rustryx_core::identity::{Action, IdpProvider, User, UserSource};
 use rustryx_core::model::RepoFormat;
 use rustryx_core::ports::{
-    BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, Decision, IdpMappingRepo, PageRequest,
-    PrivilegeRepo, RbacChecker, RepositoryRepo, ResourceRef, RoleRepo, RoutingRuleRepo, SecretView,
-    SelectorRepo, SystemConfigRepo, TokenRepo, UserRepo,
+    AuditSink, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, Decision, IdpMappingRepo,
+    PageRequest, PrivilegeRepo, RbacChecker, RepositoryRepo, ResourceRef, RoleRepo,
+    RoutingRuleRepo, SecretView, SelectorRepo, SystemConfigRepo, TokenRepo, UserRepo,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+
+use super::mutation_audit::{AuditedCaller, Change};
 
 /// Ports the menu routes read.
 pub struct CatalogDeps {
@@ -51,6 +53,8 @@ pub struct CatalogDeps {
     pub components: Arc<dyn ComponentRepo>,
     /// Clock for new tokens.
     pub clock: Arc<dyn Clock>,
+    /// `token.create`.
+    pub audit: Arc<dyn AuditSink>,
     /// Decides which repositories a search caller may browse.
     pub rbac: Arc<dyn RbacChecker>,
     /// Runtime settings, including the write freeze.
@@ -88,6 +92,7 @@ impl CatalogModule {
                 routing_rules: deps.routing_rules,
                 components: deps.components,
                 clock: deps.clock,
+                audit: deps.audit,
                 rbac: deps.rbac,
                 config: deps.config,
                 blob_stores: deps.blob_stores,
@@ -193,6 +198,7 @@ struct CatalogApi {
     routing_rules: Arc<dyn RoutingRuleRepo>,
     components: Arc<dyn ComponentRepo>,
     clock: Arc<dyn Clock>,
+    audit: Arc<dyn AuditSink>,
     rbac: Arc<dyn RbacChecker>,
     config: Arc<dyn SystemConfigRepo>,
     blob_stores: Arc<dyn BlobStoreRepo>,
@@ -637,10 +643,10 @@ async fn my_tokens(
 async fn create_token(
     _proof: Authorized<InteractiveGrant>,
     State(api): State<CatalogApi>,
-    RequestPrincipal(principal): RequestPrincipal,
+    caller: AuditedCaller,
     ApiJson(body): ApiJson<TokenBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let Some(user_id) = principal.user_id else {
+    let Some(user_id) = caller.principal().user_id else {
         return Err(ApiError::bad_request(
             "invalid_input",
             "The session has no account",
@@ -661,6 +667,8 @@ async fn create_token(
     let issued = tokens::create_token(api.tokens.as_ref(), api.clock.as_ref(), user_id, spec)
         .await
         .map_err(|_| ApiError::bad_request("invalid_input", "The token could not be created"))?;
+    let change = Change::token_created(&issued.record);
+    caller.record(&*api.audit, api.clock.now(), change).await?;
     let user = api.users.get(user_id).await?;
     let mut view = token_view(&issued.record, user.as_ref());
     view["secret"] = json!(issued.secret.expose());

@@ -513,10 +513,16 @@ async fn update_policy(
 async fn delete_policy(
     State(api): State<OpsApi>,
     _proof: Authorized<AdminGrant>,
+    headers: HeaderMap,
     ApiPath(path): ApiPath<PolicyPath>,
     ApiQuery(query): ApiQuery<ForceQuery>,
 ) -> Result<StatusCode, ApiError> {
     let id = CleanupPolicyId::from_uuid(parse_uuid(&path.policy_id)?);
+    // A policy that does not exist is left to the delete below, which answers 404.
+    if let Some(current) = api.cleanup.get(id).await? {
+        let tag = if_match::version_tag(current.version);
+        if_match::check_if_present(&headers, &tag, "cleanup policy")?;
+    }
     if query.force.unwrap_or(false) {
         sqlx::query("UPDATE repositories SET cleanup_policy_ids = array_remove(cleanup_policy_ids, $1) WHERE $1 = ANY(cleanup_policy_ids)")
             .bind(id.as_uuid())
