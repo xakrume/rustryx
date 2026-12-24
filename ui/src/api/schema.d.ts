@@ -1999,7 +1999,9 @@ export interface paths {
         };
         /**
          * Repositories of a project
-         * @description Repositories of a project. Needs `project.guest(P)`.
+         * @description Repositories of a project, by name. Needs `project.limited-guest(P) or anonymous`: whoever may read the project may list them. 404 `project_not_found` for a private project the caller has no role in, the same as for a project that does not exist.
+         *
+         *     Repositories the caller may not browse are omitted (a token restricted to some repositories sees only those); a page may hold fewer items than `limit`, only `next: null` ends the list. `stats` and `health` are null here.
          */
         get: operations["listProjectRepositories"];
         put?: never;
@@ -17411,6 +17413,7 @@ export interface operations {
                     "application/json": components["schemas"]["RepositoryViewPage"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

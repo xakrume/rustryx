@@ -213,11 +213,10 @@ deferred:
   - addProjectMember
   - updateProjectMember
   - removeProjectMember
-# API-09: repositories of a project (decides summary and deletion too) (3)
-- issue: 94
+# API-18: project summary and deletion (2)
+- issue: 107
   operations:
   - deleteProject
-  - listProjectRepositories
   - getProjectSummary
 # API-10: audit export and event, metrics summary, OpenAPI document (4)
 - issue: 95

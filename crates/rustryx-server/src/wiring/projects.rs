@@ -7,6 +7,7 @@
 //! | `GET /api/v1/projects/{project_id}` | `Public`: a private project is a 404 without a role |
 //! | `POST /api/v1/projects` | `Admin` (ADR-W2-3: creation is admins only until the setting exists) |
 //! | `PATCH /api/v1/projects/{project_id}` | `Public`, then `ManageSettings` in the handler |
+//! | `GET /api/v1/projects/{project_id}/repositories` | `Public`, as the project; only repositories the caller may browse |
 //! | `POST /api/v1/projects/{project_id}/repositories` | `Admin` |
 //! | `DELETE /api/v1/projects/{project_id}/repositories/{name}` | `Admin` |
 //!
@@ -51,6 +52,9 @@ use serde_json::json;
 use super::if_match;
 use super::mutation_audit::{AuditedCaller, Change};
 use super::project_view::{ProjectView, view};
+use super::repositories::RepositoryViews;
+
+mod repositories;
 
 /// Most repositories a create may attach (`ProjectCreate.repository_names`).
 const MAX_ATTACH_ON_CREATE: usize = 32;
@@ -61,8 +65,10 @@ const DEFAULT_LIMIT: u32 = 50;
 pub struct ProjectsDeps {
     /// Projects.
     pub projects: Arc<dyn ProjectRepo>,
-    /// Repositories, to attach by name.
+    /// Repositories, to attach by name and to list.
     pub repositories: Arc<dyn RepositoryRepo>,
+    /// Shows the repositories of a project as `/api/v1/repositories` does.
+    pub repository_views: RepositoryViews,
     /// Project limits, shown next to the usage and set on create.
     pub quotas: Arc<dyn QuotaRepo>,
     /// Decisions and the caller's role.
@@ -115,6 +121,11 @@ impl RouteModule for ProjectsModule {
                 "/api/v1/projects/{project_id}",
                 Requires::Public,
                 get(get_one).patch(patch_one).with_state(api.clone()),
+            )
+            .route(
+                "/api/v1/projects/{project_id}/repositories",
+                Requires::Public,
+                get(repositories::list).with_state(api.clone()),
             )
             .route(
                 "/api/v1/projects/{project_id}/repositories",

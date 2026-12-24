@@ -421,7 +421,7 @@ fn management_modules(
             Arc::clone(&repos.components),
             Arc::clone(rbac) as Arc<dyn RbacChecker>,
             client_setup::SetupHttp {
-                base_url,
+                base_url: base_url.clone(),
                 fallback_scheme: public_url::fallback_scheme(config.server.require_https),
                 anonymous_enabled: config.auth.anonymous_enabled,
             },
@@ -460,6 +460,14 @@ fn management_modules(
         Arc::new(projects::ProjectsModule::new(projects::ProjectsDeps {
             projects: Arc::new(PgProjectRepo::new(pool.clone())),
             repositories: Arc::clone(&repos.repositories),
+            repository_views: repositories::RepositoryViews {
+                blob_stores: Arc::clone(&repos.blob_stores),
+                rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
+                clock: Arc::clone(&repos.clock),
+                base_url,
+                fallback_scheme: public_url::fallback_scheme(config.server.require_https),
+                anonymous_enabled: config.auth.anonymous_enabled,
+            },
             quotas: Arc::new(PgQuotaRepo::new(pool.clone())),
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
             audit: Arc::clone(&repos.audit),

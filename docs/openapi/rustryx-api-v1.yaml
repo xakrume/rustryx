@@ -5357,14 +5357,18 @@ paths:
       operationId: listProjectRepositories
       tags: [Projects]
       summary: Repositories of a project
-      description: Repositories of a project. Needs `project.guest(P)`.
+      description: |-
+        Repositories of a project, by name. Needs `project.limited-guest(P) or anonymous`: whoever may read the project may list them. 404 `project_not_found` for a private project the caller has no role in, the same as for a project that does not exist.
+
+        Repositories the caller may not browse are omitted (a token restricted to some repositories sees only those); a page may hold fewer items than `limit`, only `next: null` ends the list. `stats` and `health` are null here.
       x-milestone: UI-M2
-      x-required-privilege: project.guest(P)
+      x-required-privilege: project.limited-guest(P) or anonymous
       parameters:
       - {$ref: '#/components/parameters/ProjectId'}
       - {$ref: '#/components/parameters/Limit'}
       - {$ref: '#/components/parameters/After'}
       security:
+      - {}
       - {sessionCookie: []}
       - {apiToken: []}
       - {keycloakToken: []}
@@ -5374,6 +5378,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/RepositoryViewPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
