@@ -470,6 +470,7 @@ fn management_modules(
         Arc::new(robots::RobotsModule::new(robots::RobotsDeps {
             projects: Arc::new(PgProjectRepo::new(pool.clone())),
             robots: Arc::clone(&repos.robots),
+            repositories: Arc::clone(&repos.repositories),
             users: Arc::clone(&repos.users),
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
             audit: Arc::clone(&repos.audit),

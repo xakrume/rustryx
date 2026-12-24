@@ -18,11 +18,12 @@ use rustryx_api::{
 use rustryx_auth::robots::issue_robot;
 use rustryx_core::audit::{AuditEvent, AuditKind};
 use rustryx_core::error::AuthError;
-use rustryx_core::identity::Principal;
-use rustryx_core::ids::{ProjectId, RobotTokenId};
+use rustryx_core::identity::{Action, Principal};
+use rustryx_core::ids::{ProjectId, RobotTokenId, UserId};
+use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AuditSink, Clock, Decision, PageRequest, ProjectRepo, RbacChecker, RobotFilter, RobotTokenRepo,
-    UserRepo,
+    AuditSink, Clock, Decision, PageRequest, ProjectRepo, RbacChecker, RepositoryRepo, RobotFilter,
+    RobotTokenRepo, UserRepo,
 };
 use rustryx_core::project::{Project, ProjectPermission, ProjectVisibility};
 use rustryx_core::robot::{NewRobotToken, RobotScopeSet, RobotToken};
@@ -44,9 +45,11 @@ pub struct RobotsDeps {
     pub projects: Arc<dyn ProjectRepo>,
     /// Robot tokens.
     pub robots: Arc<dyn RobotTokenRepo>,
+    /// Repositories named by a `repo:` scope.
+    pub repositories: Arc<dyn RepositoryRepo>,
     /// Creator lookup for the token view.
     pub users: Arc<dyn UserRepo>,
-    /// `ManageRobots` in the project.
+    /// `ManageRobots` in the project, and the whole-repository check for a delegated scope.
     pub rbac: Arc<dyn RbacChecker>,
     /// Token changes.
     pub audit: Arc<dyn AuditSink>,
@@ -231,35 +234,121 @@ async fn require_list(
     }
 }
 
-fn scopes_of(project: ProjectId, raw: &[String]) -> Result<RobotScopeSet, ApiError> {
-    let scopes = RobotScopeSet::parse(raw)
-        .map_err(|error| ApiError::bad_request("invalid_scopes", error.to_string()))?;
+fn invalid_input(message: impl Into<String>) -> ApiError {
+    ApiError::bad_request("invalid_input", message)
+}
+
+fn scope_action(scope: &str) -> Result<Action, ApiError> {
+    match scope.rsplit_once(':').map(|(_, action)| action) {
+        Some("browse") => Ok(Action::Browse),
+        Some("read") => Ok(Action::Read),
+        Some("write") => Ok(Action::Write),
+        Some("delete") => Ok(Action::Delete),
+        _ => Err(invalid_input("a robot scope action cannot be delegated")),
+    }
+}
+
+/// A project robot may carry only scopes of its own project. A named `repo:` scope is
+/// allowed only for a repository of that project, and only when the creator holds that
+/// action on the whole repository. `repo:*` is reserved for a node administrator. A robot
+/// cannot exceed its creator. Missing, foreign and unheld repositories share one answer,
+/// so create is not a name oracle.
+async fn scopes_of(
+    api: &RobotsApi,
+    principal: &Principal,
+    project: ProjectId,
+    raw: &[String],
+) -> Result<RobotScopeSet, ApiError> {
+    let scopes = RobotScopeSet::parse(raw).map_err(|error| invalid_input(error.to_string()))?;
     let own = project.as_uuid().to_string();
+    let admin = api.0.rbac.is_admin(principal).await?;
     for scope in scopes.as_slice() {
-        let Some(rest) = scope.strip_prefix("project:") else {
+        if let Some(rest) = scope.strip_prefix("project:") {
+            let target = rest.split_once(':').map_or("", |(target, _)| target);
+            if target != own {
+                return Err(invalid_input(
+                    "a project robot carries only scopes of its own project",
+                ));
+            }
+            if !holds_project_scope(api, principal, project, scope).await? {
+                return Err(invalid_input(
+                    "a robot cannot carry a project action its creator does not hold",
+                ));
+            }
             continue;
+        }
+        let Some(rest) = scope.strip_prefix("repo:") else {
+            return Err(invalid_input(
+                "a robot scope must start with repo: or project:",
+            ));
         };
         let target = rest.split_once(':').map_or("", |(target, _)| target);
-        if target != own {
-            return Err(ApiError::bad_request(
-                "invalid_scopes",
-                "a project robot carries only scopes of its own project",
-            ));
+        if target == "*" {
+            if !admin {
+                return Err(invalid_input(
+                    "repo:* may be granted only by a node administrator",
+                ));
+            }
+            continue;
+        }
+        let name = RepoName::parse(target).map_err(|error| invalid_input(error.to_string()))?;
+        let Some(repository) = api.0.repositories.get_by_name(&name).await? else {
+            return Err(repo_scope_refused());
+        };
+        let in_project = repository
+            .project
+            .as_ref()
+            .is_some_and(|bound| bound.id == project);
+        let action = scope_action(scope)?;
+        let holds = api
+            .0
+            .rbac
+            .holds_whole_repository(principal, &repository, action)
+            .await?;
+        if !in_project || !holds {
+            return Err(repo_scope_refused());
         }
     }
     Ok(scopes)
 }
 
+fn repo_scope_refused() -> ApiError {
+    invalid_input(
+        "a project robot may carry a named repository scope only for a repository of its own project that its creator holds on the whole repository",
+    )
+}
+
+/// True when the creator may hand this `project:` action to a robot of the same project.
+async fn holds_project_scope(
+    api: &RobotsApi,
+    principal: &Principal,
+    project: ProjectId,
+    scope: &str,
+) -> Result<bool, ApiError> {
+    if api.0.rbac.is_admin(principal).await? {
+        return Ok(true);
+    }
+    let Some(role) = api.0.rbac.project_role(principal, project).await? else {
+        return Ok(false);
+    };
+    let grant = role.template();
+    Ok(match scope.rsplit_once(':').map(|(_, action)| action) {
+        Some("browse") => grant.content.contains(&Action::Browse),
+        Some("read") => grant.content.contains(&Action::Read),
+        Some("write") => grant.content.contains(&Action::Write),
+        Some("delete") => grant.content.contains(&Action::Delete),
+        Some("scan") => grant.allows_project(ProjectPermission::RunScans),
+        _ => false,
+    })
+}
+
 fn expiry_of(days: Option<i64>, now: OffsetDateTime) -> Result<OffsetDateTime, ApiError> {
     let days = days.unwrap_or(DEFAULT_TTL_DAYS);
     if !(1..=MAX_TTL_DAYS).contains(&days) {
-        return Err(ApiError::bad_request(
-            "invalid_expiry",
-            "expires_in_days must be between 1 and 365",
-        ));
+        return Err(invalid_input("expires_in_days must be between 1 and 365"));
     }
     now.checked_add(Duration::days(days))
-        .ok_or_else(|| ApiError::bad_request("invalid_expiry", "expires_in_days is out of range"))
+        .ok_or_else(|| invalid_input("expires_in_days is out of range"))
 }
 
 fn stamp(at: Option<OffsetDateTime>) -> Value {
@@ -279,22 +368,43 @@ fn state_of(token: &RobotToken, now: OffsetDateTime) -> &'static str {
     }
 }
 
-async fn owner_of(api: &RobotsApi, token: &RobotToken, fallback: &Principal) -> Value {
-    if let Some(id) = token.created_by
-        && let Ok(Some(user)) = api.0.users.get(id).await
-    {
-        return json!({
+async fn owner_of(
+    api: &RobotsApi,
+    token: &RobotToken,
+    fallback: &Principal,
+) -> Result<Value, ApiError> {
+    let Some(id) = token.created_by else {
+        return Ok(deleted_owner(None));
+    };
+    if let Some(user) = api.0.users.get(id).await? {
+        return Ok(json!({
             "id": user.id.to_string(),
             "username": user.username,
             "display_name": user.display_name,
             "source": user.source,
-        });
+        }));
     }
+    // The creator is reading the token they just issued, and the account row is not in
+    // the user store of this request. Any other viewer must not be written in as owner.
+    if fallback.user_id == Some(id) {
+        return Ok(json!({
+            "id": id.to_string(),
+            "username": fallback.username,
+            "display_name": fallback.display_name,
+            "source": fallback.source,
+        }));
+    }
+    // A missing creator must not turn the whole robot list into HTTP 500. The schema
+    // still wants a UserRef, so the view keeps the id and marks the account gone.
+    Ok(deleted_owner(Some(id)))
+}
+
+fn deleted_owner(id: Option<UserId>) -> Value {
     json!({
-        "id": fallback.user_id.map(|id| id.to_string()),
-        "username": fallback.username,
-        "display_name": fallback.display_name,
-        "source": fallback.source,
+        "id": id.map_or_else(|| "00000000-0000-0000-0000-000000000000".to_owned(), |id| id.to_string()),
+        "username": "deleted",
+        "display_name": Value::Null,
+        "source": "local",
     })
 }
 
@@ -303,11 +413,11 @@ async fn view(
     token: &RobotToken,
     fallback: &Principal,
     secret: Option<&str>,
-) -> Value {
+) -> Result<Value, ApiError> {
     let now = api.0.clock.now();
     let mut body = json!({
         "id": token.id.to_string(),
-        "user_id": token.created_by.or(fallback.user_id).map(|id| id.to_string()),
+        "user_id": token.created_by.map(|id| id.to_string()),
         "name": token.name,
         "display_prefix": token.display_prefix,
         "scopes": token.scopes,
@@ -317,14 +427,14 @@ async fn view(
         "created_at": stamp(Some(token.created_at)),
         "kind": "robot",
         "state": state_of(token, now),
-        "owner": owner_of(api, token, fallback).await,
+        "owner": owner_of(api, token, fallback).await?,
         "never_used": token.last_used_at.is_none(),
         "project_id": token.project_id.map(|id| id.to_string()),
     });
     if let Some(secret) = secret {
         body["secret"] = json!(secret);
     }
-    body
+    Ok(body)
 }
 
 fn with_headers(
@@ -376,7 +486,7 @@ async fn list_project(
     RequestPrincipal(principal): RequestPrincipal,
     ApiPath(path): ApiPath<ProjectPath>,
     ApiQuery(query): ApiQuery<ListQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let project = load_visible(&api, &principal, path.project_id).await?;
     require_list(&api, &principal, project.id).await?;
     let page = api
@@ -395,9 +505,13 @@ async fn list_project(
         .await?;
     let mut items = Vec::with_capacity(page.items.len());
     for token in &page.items {
-        items.push(view(&api, token, &principal, None).await);
+        items.push(view(&api, token, &principal, None).await?);
     }
-    Ok(Json(json!({ "items": items, "next": page.next })))
+    let mut response = Json(json!({ "items": items, "next": page.next })).into_response();
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 async fn create_project(
@@ -409,8 +523,7 @@ async fn create_project(
     if let Some(project_id) = body.project_id
         && project_id != path.project_id
     {
-        return Err(ApiError::bad_request(
-            "invalid_project",
+        return Err(invalid_input(
             "project_id must match the project in the path",
         ));
     }
@@ -423,10 +536,7 @@ async fn create_token(
     ApiJson(body): ApiJson<CreateBody>,
 ) -> Result<Response, ApiError> {
     let Some(project_id) = body.project_id else {
-        return Err(ApiError::bad_request(
-            "invalid_project",
-            "project_id is required for a project robot",
-        ));
+        return Err(invalid_input("project_id is required for a project robot"));
     };
     create_robot(&api, &principal, project_id, body).await
 }
@@ -438,16 +548,13 @@ async fn create_robot(
     body: CreateBody,
 ) -> Result<Response, ApiError> {
     if body.kind.as_deref().is_some_and(|kind| kind != "robot") {
-        return Err(ApiError::bad_request(
-            "invalid_kind",
-            "this route creates a robot token",
-        ));
+        return Err(invalid_input("this route creates a robot token"));
     }
     let project = load_visible(api, principal, project_id).await?;
     require_manage(api, principal, project.id).await?;
     let now = api.0.clock.now();
     let expires_at = expiry_of(body.expires_in_days, now)?;
-    let scopes = scopes_of(project.id, &body.scopes)?;
+    let scopes = scopes_of(api, principal, project.id, &body.scopes).await?;
     let mut request = NewRobotToken::new(body.name, scopes);
     request.project_id = Some(project.id);
     request.expires_at = Some(expires_at);
@@ -463,8 +570,7 @@ async fn create_robot(
     {
         Ok(issued) => issued,
         Err(AuthError::InvalidToken(_)) => {
-            return Err(ApiError::bad_request(
-                "invalid_robot",
+            return Err(invalid_input(
                 "the robot name must be 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit",
             ));
         }
@@ -478,7 +584,7 @@ async fn create_robot(
         project.id,
     )
     .await;
-    let body = view(api, &issued.record, principal, Some(issued.secret.expose())).await;
+    let body = view(api, &issued.record, principal, Some(issued.secret.expose())).await?;
     Ok(with_headers(
         body,
         StatusCode::CREATED,
@@ -502,7 +608,13 @@ async fn set_enabled(
     let Some(project_id) = current.project_id else {
         return Err(robot_not_found());
     };
-    let project = load_visible(&api, &principal, project_id).await?;
+    // A hidden project and a missing token are the same answer: the status must not
+    // say that the token id is real.
+    let project = match load_visible(&api, &principal, project_id).await {
+        Ok(project) => project,
+        Err(error) if error.status() == StatusCode::NOT_FOUND => return Err(robot_not_found()),
+        Err(error) => return Err(error),
+    };
     require_manage(&api, &principal, project.id).await?;
     api.0
         .robots
@@ -527,12 +639,13 @@ async fn set_enabled(
         project.id,
     )
     .await;
-    let body = view(&api, &updated, &principal, None).await;
+    let body = view(&api, &updated, &principal, None).await?;
     Ok(with_headers(body, StatusCode::OK, updated.version, None))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -543,13 +656,19 @@ mod tests {
     use rustryx_api::{ApiSettings, AppState, RouterBuilder};
     use rustryx_auth::robots::RobotAuthenticator;
     use rustryx_core::error::AuthError;
-    use rustryx_core::identity::{AuthContext, AuthMethod, Credentials, Principal, ROLE_NX_ADMIN};
-    use rustryx_core::ids::ProjectId;
-    use rustryx_core::ports::{Authenticator, Clock, ProjectRepo, RbacChecker};
-    use rustryx_core::project::{Project, ProjectName};
-    use rustryx_testkit::fixtures::principal_with_roles;
+    use rustryx_core::identity::{
+        AuthContext, AuthMethod, Credentials, Principal, ROLE_NX_ADMIN, UserSource,
+    };
+    use rustryx_core::ids::{ProjectId, ProjectMemberId, UserId};
+    use rustryx_core::model::{RepoFormat, RepoType};
+    use rustryx_core::ports::{
+        Authenticator, Clock, ProjectMemberRepo, ProjectRepo, RbacChecker, RepositoryRepo, UserRepo,
+    };
+    use rustryx_core::project::{Project, ProjectMember, ProjectName, ProjectRole, ProjectSubject};
+    use rustryx_testkit::fixtures::{principal_with_roles, repository, user};
     use rustryx_testkit::{FixedClock, MemStore};
     use serde_json::{Value, json};
+    use time::OffsetDateTime;
     use tower::ServiceExt;
 
     use super::RobotsModule;
@@ -557,7 +676,7 @@ mod tests {
     use crate::wiring::robots::RobotsDeps;
 
     struct Gate {
-        admin: Principal,
+        tokens: HashMap<String, Principal>,
         robots: RobotAuthenticator,
     }
 
@@ -569,11 +688,154 @@ mod tests {
             context: &AuthContext,
         ) -> Result<Option<Principal>, AuthError> {
             match credentials {
-                Credentials::Bearer(token) if token.expose() == "admin" => {
-                    Ok(Some(self.admin.clone()))
+                Credentials::Bearer(token) => {
+                    if let Some(principal) = self.tokens.get(token.expose()) {
+                        return Ok(Some(principal.clone()));
+                    }
+                    self.robots.authenticate(credentials, context).await
                 }
                 other => self.robots.authenticate(other, context).await,
             }
+        }
+    }
+
+    async fn stored_user(store: &MemStore, name: &str) -> Principal {
+        let account = UserRepo::create(store, &user(name, UserSource::Local))
+            .await
+            .expect("account");
+        let mut principal = Principal::new(name, UserSource::Local, AuthMethod::InternalJwt);
+        principal.user_id = Some(account.id);
+        principal.display_name = account.display_name;
+        principal
+    }
+
+    async fn member(
+        store: &MemStore,
+        name: &str,
+        project: ProjectId,
+        role: ProjectRole,
+    ) -> Principal {
+        let mut principal = stored_user(store, name).await;
+        let row = ProjectMember::new(
+            ProjectMemberId::generate(),
+            project,
+            ProjectSubject::User {
+                user_id: principal.user_id.expect("stored user"),
+            },
+            role,
+            OffsetDateTime::now_utc(),
+        );
+        ProjectMemberRepo::add(store, &row).await.expect("member");
+        principal.auth_method = AuthMethod::InternalJwt;
+        principal
+    }
+
+    async fn node_admin(store: &MemStore) -> Principal {
+        let stored = stored_user(store, "node-admin").await;
+        let mut principal = principal_with_roles(&[ROLE_NX_ADMIN]);
+        principal.user_id = stored.user_id;
+        principal.username = stored.username;
+        principal.display_name = stored.display_name;
+        principal.auth_method = AuthMethod::InternalJwt;
+        principal
+    }
+
+    struct Node {
+        store: MemStore,
+        router: axum::Router,
+        clock: FixedClock,
+        project: Project,
+        other: Project,
+        creator_id: UserId,
+    }
+
+    async fn node() -> Node {
+        let store = MemStore::with_builtin_roles().with_default_blob_store();
+        let clock = FixedClock::default();
+        let admin = node_admin(&store).await;
+        let project = Project::new(
+            ProjectId::generate(),
+            ProjectName::parse("payments").unwrap(),
+            clock.now(),
+        );
+        let other = Project::new(
+            ProjectId::generate(),
+            ProjectName::parse("billing").unwrap(),
+            clock.now(),
+        );
+        ProjectRepo::create(&store, &project, admin.user_id)
+            .await
+            .unwrap();
+        ProjectRepo::create(&store, &other, admin.user_id)
+            .await
+            .unwrap();
+        let mut payments_raw = repository("payments-raw", RepoFormat::Raw, RepoType::Hosted);
+        payments_raw.project = Some(rustryx_core::model::ProjectRef {
+            id: project.id,
+            name: project.name.clone(),
+            visibility: project.visibility,
+        });
+        let mut billing_raw = repository("billing-raw", RepoFormat::Raw, RepoType::Hosted);
+        billing_raw.project = Some(rustryx_core::model::ProjectRef {
+            id: other.id,
+            name: other.name.clone(),
+            visibility: other.visibility,
+        });
+        RepositoryRepo::create(&store, &payments_raw).await.unwrap();
+        RepositoryRepo::create(&store, &billing_raw).await.unwrap();
+
+        let project_admin =
+            member(&store, "proj-admin", project.id, ProjectRole::ProjectAdmin).await;
+        let creator_id = project_admin.user_id.expect("project admin id");
+        let maintainer = member(&store, "maint", project.id, ProjectRole::Maintainer).await;
+        let developer = member(&store, "dev", project.id, ProjectRole::Developer).await;
+        let outsider = stored_user(&store, "outsider").await;
+        let mut token_admin = admin.clone();
+        token_admin.auth_method = AuthMethod::ApiToken;
+
+        let rbac = Arc::new(authorizer(
+            AuthorizerStores {
+                roles: Arc::new(store.clone()),
+                selectors: Arc::new(store.clone()),
+                projects: Arc::new(store.clone()),
+            },
+            false,
+        ));
+        let auth = Arc::new(Gate {
+            tokens: HashMap::from([
+                ("admin".to_owned(), admin),
+                ("admin-token".to_owned(), token_admin),
+                ("proj-admin".to_owned(), project_admin),
+                ("maint".to_owned(), maintainer),
+                ("dev".to_owned(), developer),
+                ("outsider".to_owned(), outsider),
+            ]),
+            robots: RobotAuthenticator::new(Arc::new(store.clone()), Arc::new(clock.clone())),
+        });
+        let mut settings = ApiSettings::default();
+        settings.require_https = false;
+        let state = AppState::unwired()
+            .with_settings(settings)
+            .with_authenticator(auth)
+            .with_rbac(Arc::clone(&rbac) as Arc<dyn RbacChecker>);
+        let router = RouterBuilder::new(state)
+            .module(Arc::new(RobotsModule::new(RobotsDeps {
+                projects: Arc::new(store.clone()),
+                robots: Arc::new(store.clone()),
+                repositories: Arc::new(store.clone()),
+                users: Arc::new(store.clone()),
+                rbac,
+                audit: Arc::new(store.clone()),
+                clock: Arc::new(clock.clone()),
+            })))
+            .build();
+        Node {
+            store,
+            router,
+            clock,
+            project,
+            other,
+            creator_id,
         }
     }
 
@@ -612,51 +874,20 @@ mod tests {
         }
     }
 
+    fn robots_uri(project: ProjectId) -> String {
+        format!("/api/v1/projects/{project}/robots")
+    }
+
+    fn project_scope(project: ProjectId) -> String {
+        format!("project:{project}:browse")
+    }
+
     #[tokio::test]
     async fn a_robot_secret_is_shown_once_and_an_expired_one_is_401() {
-        let store = MemStore::with_builtin_roles();
-        let clock = FixedClock::default();
-        let mut admin = principal_with_roles(&[ROLE_NX_ADMIN]);
-        admin.auth_method = AuthMethod::InternalJwt;
-        let project = Project::new(
-            ProjectId::generate(),
-            ProjectName::parse("payments").unwrap(),
-            clock.now(),
-        );
-        ProjectRepo::create(&store, &project, admin.user_id)
-            .await
-            .unwrap();
-        let rbac = Arc::new(authorizer(
-            AuthorizerStores {
-                roles: Arc::new(store.clone()),
-                selectors: Arc::new(store.clone()),
-                projects: Arc::new(store.clone()),
-            },
-            false,
-        ));
-        let auth = Arc::new(Gate {
-            admin: admin.clone(),
-            robots: RobotAuthenticator::new(Arc::new(store.clone()), Arc::new(clock.clone())),
-        });
-        let mut settings = ApiSettings::default();
-        settings.require_https = false;
-        let state = AppState::unwired()
-            .with_settings(settings)
-            .with_authenticator(auth)
-            .with_rbac(Arc::clone(&rbac) as Arc<dyn RbacChecker>);
-        let router = RouterBuilder::new(state)
-            .module(Arc::new(RobotsModule::new(RobotsDeps {
-                projects: Arc::new(store.clone()),
-                robots: Arc::new(store.clone()),
-                users: Arc::new(store.clone()),
-                rbac,
-                audit: Arc::new(store.clone()),
-                clock: Arc::new(clock.clone()),
-            })))
-            .build();
-        let uri = format!("/api/v1/projects/{}/robots", project.id);
+        let node = node().await;
+        let uri = robots_uri(node.project.id);
         let created = call(
-            &router,
+            &node.router,
             "POST",
             &uri,
             Some("admin"),
@@ -676,12 +907,12 @@ mod tests {
         assert!(!created.body.to_string().contains("token_hash"));
         let id = created.body["id"].as_str().unwrap().to_owned();
 
-        let listed = call(&router, "GET", &uri, Some("admin"), None).await;
+        let listed = call(&node.router, "GET", &uri, Some("admin"), None).await;
         assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
         assert!(listed.body["items"][0].get("secret").is_none());
         assert!(!listed.body.to_string().contains(&secret));
 
-        let accepted = call(&router, "GET", &uri, Some(&secret), None).await;
+        let accepted = call(&node.router, "GET", &uri, Some(&secret), None).await;
         assert_ne!(
             accepted.status,
             StatusCode::UNAUTHORIZED,
@@ -690,7 +921,7 @@ mod tests {
         );
 
         let disabled = call(
-            &router,
+            &node.router,
             "POST",
             &format!("/api/v1/api-tokens/{id}/actions/set-enabled"),
             Some("admin"),
@@ -699,11 +930,11 @@ mod tests {
         .await;
         assert_eq!(disabled.status, StatusCode::OK, "{}", disabled.body);
         assert_eq!(disabled.body["state"], "disabled");
-        let refused = call(&router, "GET", &uri, Some(&secret), None).await;
+        let refused = call(&node.router, "GET", &uri, Some(&secret), None).await;
         assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{}", refused.body);
 
         let enabled = call(
-            &router,
+            &node.router,
             "POST",
             &format!("/api/v1/api-tokens/{id}/actions/set-enabled"),
             Some("admin"),
@@ -712,9 +943,340 @@ mod tests {
         .await;
         assert_eq!(enabled.status, StatusCode::OK, "{}", enabled.body);
 
-        clock.advance(Duration::from_secs(86_401));
-        let expired = call(&router, "GET", &uri, Some(&secret), None).await;
+        node.clock.advance(Duration::from_secs(86_401));
+        let expired = call(&node.router, "GET", &uri, Some(&secret), None).await;
         assert_eq!(expired.status, StatusCode::UNAUTHORIZED, "{}", expired.body);
         assert_eq!(expired.body["error"]["code"], "token_expired");
+    }
+
+    #[tokio::test]
+    async fn must_not_let_a_project_admin_grant_repo_star_or_a_foreign_repository() {
+        let node = node().await;
+        let uri = robots_uri(node.project.id);
+        let star = call(
+            &node.router,
+            "POST",
+            &uri,
+            Some("proj-admin"),
+            Some(&json!({
+                "name": "wide",
+                "scopes": ["repo:*:browse", "repo:*:read"],
+            })),
+        )
+        .await;
+        assert_eq!(star.status, StatusCode::BAD_REQUEST, "{}", star.body);
+        assert_eq!(star.body["error"]["code"], "invalid_input");
+
+        let foreign = call(
+            &node.router,
+            "POST",
+            &uri,
+            Some("proj-admin"),
+            Some(&json!({
+                "name": "foreign",
+                "scopes": ["repo:billing-raw:browse"],
+            })),
+        )
+        .await;
+        assert_eq!(foreign.status, StatusCode::BAD_REQUEST, "{}", foreign.body);
+        assert_eq!(foreign.body["error"]["code"], "invalid_input");
+
+        // A node administrator holds every repository, and still must not bind a
+        // payments robot to a billing repository.
+        let admin_foreign = call(
+            &node.router,
+            "POST",
+            &uri,
+            Some("admin"),
+            Some(&json!({
+                "name": "cross",
+                "scopes": ["repo:billing-raw:browse"],
+            })),
+        )
+        .await;
+        assert_eq!(
+            admin_foreign.status,
+            StatusCode::BAD_REQUEST,
+            "{}",
+            admin_foreign.body
+        );
+        assert_eq!(admin_foreign.body["error"]["code"], "invalid_input");
+        assert_eq!(
+            admin_foreign.body["error"]["message"],
+            foreign.body["error"]["message"]
+        );
+
+        let missing = call(
+            &node.router,
+            "POST",
+            &uri,
+            Some("admin"),
+            Some(&json!({
+                "name": "ghost",
+                "scopes": ["repo:no-such-raw:browse"],
+            })),
+        )
+        .await;
+        assert_eq!(missing.status, StatusCode::BAD_REQUEST, "{}", missing.body);
+        assert_eq!(
+            missing.body["error"]["message"],
+            foreign.body["error"]["message"]
+        );
+
+        let own_repo = call(
+            &node.router,
+            "POST",
+            &uri,
+            Some("admin"),
+            Some(&json!({
+                "name": "own-repo",
+                "scopes": ["repo:payments-raw:browse"],
+            })),
+        )
+        .await;
+        assert_eq!(own_repo.status, StatusCode::CREATED, "{}", own_repo.body);
+
+        let own = call(
+            &node.router,
+            "POST",
+            &uri,
+            Some("proj-admin"),
+            Some(&json!({
+                "name": "own",
+                "scopes": [project_scope(node.project.id)],
+            })),
+        )
+        .await;
+        assert_eq!(own.status, StatusCode::CREATED, "{}", own.body);
+        assert_eq!(own.body["owner"]["username"], "proj-admin");
+    }
+
+    #[tokio::test]
+    async fn must_not_create_or_toggle_a_robot_without_manage_robots() {
+        let node = node().await;
+        let uri = robots_uri(node.project.id);
+        let created = call(
+            &node.router,
+            "POST",
+            &uri,
+            Some("proj-admin"),
+            Some(&json!({
+                "name": "ci",
+                "scopes": [project_scope(node.project.id)],
+            })),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+        let id = created.body["id"].as_str().unwrap().to_owned();
+
+        let denied_create = call(
+            &node.router,
+            "POST",
+            &uri,
+            Some("dev"),
+            Some(&json!({
+                "name": "nope",
+                "scopes": [project_scope(node.project.id)],
+            })),
+        )
+        .await;
+        assert_eq!(
+            denied_create.status,
+            StatusCode::FORBIDDEN,
+            "{}",
+            denied_create.body
+        );
+
+        let denied_toggle = call(
+            &node.router,
+            "POST",
+            &format!("/api/v1/api-tokens/{id}/actions/set-enabled"),
+            Some("dev"),
+            Some(&json!({ "enabled": false })),
+        )
+        .await;
+        assert_eq!(
+            denied_toggle.status,
+            StatusCode::FORBIDDEN,
+            "{}",
+            denied_toggle.body
+        );
+    }
+
+    #[tokio::test]
+    async fn a_maintainer_lists_robots_and_must_not_create_one() {
+        let node = node().await;
+        let uri = robots_uri(node.project.id);
+        let created = call(
+            &node.router,
+            "POST",
+            &uri,
+            Some("proj-admin"),
+            Some(&json!({
+                "name": "ci",
+                "scopes": [project_scope(node.project.id)],
+            })),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+
+        let listed = call(&node.router, "GET", &uri, Some("maint"), None).await;
+        assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+        assert_eq!(listed.body["items"][0]["owner"]["username"], "proj-admin");
+        assert_ne!(listed.body["items"][0]["owner"]["username"], "maint");
+
+        let denied = call(
+            &node.router,
+            "POST",
+            &uri,
+            Some("maint"),
+            Some(&json!({
+                "name": "nope",
+                "scopes": [project_scope(node.project.id)],
+            })),
+        )
+        .await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN, "{}", denied.body);
+    }
+
+    #[tokio::test]
+    async fn must_not_reveal_a_closed_project_to_an_outsider() {
+        let node = node().await;
+        let uri = robots_uri(node.project.id);
+        let created = call(
+            &node.router,
+            "POST",
+            &uri,
+            Some("admin"),
+            Some(&json!({
+                "name": "ci",
+                "scopes": [project_scope(node.project.id)],
+            })),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+        let id = created.body["id"].as_str().unwrap().to_owned();
+
+        let list = call(&node.router, "GET", &uri, Some("outsider"), None).await;
+        assert_eq!(list.status, StatusCode::NOT_FOUND, "{}", list.body);
+        assert_eq!(list.body["error"]["code"], "project_not_found");
+
+        let create = call(
+            &node.router,
+            "POST",
+            &uri,
+            Some("outsider"),
+            Some(&json!({
+                "name": "nope",
+                "scopes": [project_scope(node.project.id)],
+            })),
+        )
+        .await;
+        assert_eq!(create.status, StatusCode::NOT_FOUND, "{}", create.body);
+
+        let create_token = call(
+            &node.router,
+            "POST",
+            "/api/v1/api-tokens",
+            Some("outsider"),
+            Some(&json!({
+                "name": "nope",
+                "project_id": node.project.id,
+                "scopes": [project_scope(node.project.id)],
+            })),
+        )
+        .await;
+        assert_eq!(
+            create_token.status,
+            StatusCode::NOT_FOUND,
+            "{}",
+            create_token.body
+        );
+
+        let toggle = call(
+            &node.router,
+            "POST",
+            &format!("/api/v1/api-tokens/{id}/actions/set-enabled"),
+            Some("outsider"),
+            Some(&json!({ "enabled": false })),
+        )
+        .await;
+        assert_eq!(toggle.status, StatusCode::NOT_FOUND, "{}", toggle.body);
+        assert_eq!(toggle.body["error"]["code"], "token_not_found");
+
+        let missing = call(
+            &node.router,
+            "POST",
+            "/api/v1/api-tokens/0192f6c4-5a1e-7000-8000-000000000099/actions/set-enabled",
+            Some("outsider"),
+            Some(&json!({ "enabled": false })),
+        )
+        .await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+        assert_eq!(missing.body["error"]["code"], "token_not_found");
+    }
+
+    #[tokio::test]
+    async fn must_not_grant_a_scope_of_another_project() {
+        let node = node().await;
+        let refused = call(
+            &node.router,
+            "POST",
+            &robots_uri(node.project.id),
+            Some("proj-admin"),
+            Some(&json!({
+                "name": "cross",
+                "scopes": [project_scope(node.other.id)],
+            })),
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+        assert_eq!(refused.body["error"]["code"], "invalid_input");
+    }
+
+    #[tokio::test]
+    async fn must_not_create_a_robot_with_a_token_instead_of_an_interactive_login() {
+        let node = node().await;
+        let refused = call(
+            &node.router,
+            "POST",
+            &robots_uri(node.project.id),
+            Some("admin-token"),
+            Some(&json!({
+                "name": "ci",
+                "scopes": [project_scope(node.project.id)],
+            })),
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    }
+
+    #[tokio::test]
+    async fn a_robot_list_still_answers_after_the_creator_account_is_gone() {
+        let node = node().await;
+        let uri = robots_uri(node.project.id);
+        let created = call(
+            &node.router,
+            "POST",
+            &uri,
+            Some("proj-admin"),
+            Some(&json!({
+                "name": "ci",
+                "scopes": [project_scope(node.project.id)],
+            })),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+        UserRepo::delete(&node.store, node.creator_id)
+            .await
+            .expect("delete creator");
+
+        let listed = call(&node.router, "GET", &uri, Some("maint"), None).await;
+        assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+        assert_eq!(listed.body["items"][0]["owner"]["username"], "deleted");
+        assert_eq!(
+            listed.body["items"][0]["owner"]["id"],
+            node.creator_id.to_string()
+        );
     }
 }
