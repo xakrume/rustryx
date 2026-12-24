@@ -14,9 +14,12 @@ use rustryx_testkit::MemStore;
 use rustryx_testkit::fixtures::user;
 use serde_json::{Value, json};
 
+use crate::wiring::catalog::CatalogModule;
 use crate::wiring::catalog_search_tests::module;
 use crate::wiring::if_match::test_client::{Answer, PEER, send};
 use crate::wiring::mutation_audit::tests::{BrokenSink, capture_errors, unavailable};
+
+mod refusals;
 
 /// Every credential signs in as one account with an interactive session.
 struct Session(Principal);
@@ -51,6 +54,10 @@ async fn create_with(
     audit: Arc<dyn AuditSink>,
     body: &Value,
 ) -> Answer {
+    create_through(module(store, audit), account, body).await
+}
+
+async fn create_through(module: CatalogModule, account: &User, body: &Value) -> Answer {
     let mut principal = Principal::new("alice", UserSource::Local, AuthMethod::InternalJwt);
     principal.user_id = Some(account.id);
     let mut settings = ApiSettings::default();
@@ -58,9 +65,7 @@ async fn create_with(
     let state = AppState::unwired()
         .with_settings(settings)
         .with_authenticator(Arc::new(Session(principal)));
-    let app = RouterBuilder::new(state)
-        .module(Arc::new(module(store, audit)))
-        .build();
+    let app = RouterBuilder::new(state).module(Arc::new(module)).build();
     send(&app, "POST", "/api/v1/me/tokens", None, Some(body)).await
 }
 
