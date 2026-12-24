@@ -81,7 +81,7 @@ function Section({
   const heading = section.labelKey ? t(section.labelKey) : null
   const showItems = collapsed || !section.collapsible || open
   return (
-    <div className={cn(collapsed && heading && 'border-t border-border/70 pt-3')}>
+    <div className={cn(collapsed && heading && 'border-t border-border pt-3')}>
       {heading && !collapsed ? (
         section.collapsible ? (
           <h2 className="mb-0.5">
@@ -90,7 +90,7 @@ function Section({
               aria-expanded={open}
               aria-controls={listId}
               onClick={() => setOpen((v) => !v)}
-              className="flex min-h-8 w-full items-center justify-between rounded-md px-3 text-xs font-semibold text-muted-foreground hover:text-foreground"
+              className="flex min-h-8 w-full items-center justify-between rounded-md px-3 text-xs font-semibold tracking-[0.02em] text-muted-foreground hover:text-foreground"
             >
               <span>{heading}</span>
               <ChevronDown
@@ -100,7 +100,9 @@ function Section({
             </button>
           </h2>
         ) : (
-          <h2 className="px-3 pb-1 text-xs font-semibold text-muted-foreground">{heading}</h2>
+          <h2 className="px-3 pb-1 text-xs font-semibold tracking-[0.02em] text-muted-foreground">
+            {heading}
+          </h2>
         )
       ) : null}
       {showItems ? (
@@ -168,7 +170,7 @@ export function SidebarNav({ collapsed = false, onNavigate, onToggleCollapsed }:
         ))}
       </nav>
       {onToggleCollapsed ? (
-        <div className="border-t border-border/70 p-3">
+        <div className="border-t border-border p-3">
           <Button
             variant="ghost"
             className="w-full justify-start rounded-md font-normal text-muted-foreground"

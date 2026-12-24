@@ -11,7 +11,7 @@ export function Switch({ className, ...props }: ComponentProps<typeof SwitchPrim
       )}
       {...props}
     >
-      <SwitchPrimitive.Thumb className="pointer-events-none block size-5 translate-x-px rounded-full bg-on-accent shadow-md transition-transform duration-200 ease-standard data-[state=checked]:translate-x-[1.0625rem]" />
+      <SwitchPrimitive.Thumb className="pointer-events-none block size-5 translate-x-px rounded-full bg-on-accent shadow-sm transition-transform duration-200 ease-standard data-[state=checked]:translate-x-[1.0625rem]" />
     </SwitchPrimitive.Root>
   )
 }
