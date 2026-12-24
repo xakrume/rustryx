@@ -195,8 +195,18 @@ ui:
   interruptible: true
   script:
     - npm ci --prefix ui
+    # The files derived from the OpenAPI contract are committed. A contract change without
+    # `npm run gen:api`, or a contract the generator cannot read, fails here.
+    - npm --prefix ui run gen:api
+    - git diff --exit-code -- ui/src/api ui/src/mocks/generated
     - npm --prefix ui run check
     - npm --prefix ui run build
+  # When the check above fails, the regenerated files are attached to the job: they are what
+  # `npm run gen:api` writes for this commit.
+  artifacts:
+    when: on_failure
+    expire_in: 7 days
+    paths: [ui/src/api/schema.d.ts, ui/src/mocks/generated/]
 
 # ---------------------------------------------------------------- test
 # Integration tests start their dependencies with testcontainers, so the job needs
