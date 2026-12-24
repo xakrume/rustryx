@@ -36,6 +36,9 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use url::Url;
 
+use super::if_match;
+use super::mutation_audit::{AuditedCaller, Change};
+
 /// Public URL and upstream rules the repository routes need.
 pub struct RepoHttp {
     /// `server.base_url`.
@@ -60,6 +63,7 @@ impl RepositoriesModule {
         repositories: Arc<dyn RepositoryRepo>,
         blob_stores: Arc<dyn BlobStoreRepo>,
         rbac: Arc<dyn RbacChecker>,
+        audit: Arc<dyn AuditSink>,
         clock: Arc<dyn Clock>,
         http: RepoHttp,
     ) -> Self {
@@ -68,6 +72,7 @@ impl RepositoriesModule {
                 repositories,
                 blob_stores,
                 rbac,
+                audit,
                 clock,
                 base_url: http.base_url,
                 fallback_scheme: super::public_url::fallback_scheme(http.require_https),
@@ -76,20 +81,8 @@ impl RepositoriesModule {
                 scans: None,
                 blobs: None,
                 components: None,
-                audit: None,
             },
         }
-    }
-
-    /// Keeps the audit sink the composition root passes in.
-    #[must_use]
-    #[allow(
-        dead_code,
-        reason = "wired when blob-store mutations start writing the audit log"
-    )]
-    pub fn with_audit(mut self, audit: Arc<dyn AuditSink>) -> Self {
-        self.state.audit = Some(audit);
-        self
     }
 
     /// Fills blob store usage from blob rows and, for a local store, the file system.
@@ -183,6 +176,7 @@ struct RepoApi {
     repositories: Arc<dyn RepositoryRepo>,
     blob_stores: Arc<dyn BlobStoreRepo>,
     rbac: Arc<dyn RbacChecker>,
+    audit: Arc<dyn AuditSink>,
     clock: Arc<dyn Clock>,
     base_url: Option<Url>,
     fallback_scheme: &'static str,
@@ -191,11 +185,6 @@ struct RepoApi {
     scans: Option<Arc<dyn ScanRepo>>,
     blobs: Option<Arc<dyn BlobRepo>>,
     components: Option<Arc<dyn ComponentRepo>>,
-    #[allow(
-        dead_code,
-        reason = "wired by the composition root for later repository events"
-    )]
-    audit: Option<Arc<dyn AuditSink>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -489,7 +478,7 @@ async fn get_one(
 async fn create(
     State(api): State<RepoApi>,
     _proof: Authorized<AdminGrant>,
-    RequestPrincipal(principal): RequestPrincipal,
+    caller: AuditedCaller,
     headers: HeaderMap,
     ApiJson(body): ApiJson<CreateBody>,
 ) -> Result<Response, ApiError> {
@@ -507,9 +496,13 @@ async fn create(
         }
         Err(error) => return Err(error.into()),
     }
+    let change = Change::repository_created(&repository);
+    caller
+        .record(api.audit.as_ref(), api.clock.now(), change)
+        .await?;
     let body = view(
         &api,
-        &principal,
+        caller.principal(),
         &repository,
         &origin,
         false,
@@ -563,8 +556,7 @@ async fn get_store(
     let repos = api.repositories.list().await?;
     let body = store_view(&api, &store, &repos, api.clock.now()).await;
     let mut response = Json(body).into_response();
-    let etag = format!("\"{}\"", store.created_at.unix_timestamp());
-    if let Ok(value) = http::HeaderValue::from_str(&etag) {
+    if let Ok(value) = http::HeaderValue::from_str(&store_tag(&store)) {
         response.headers_mut().insert(ETAG, value);
     }
     Ok(response)
@@ -593,24 +585,6 @@ struct StoreCreate {
 
 fn store_tag(store: &BlobStoreDef) -> String {
     format!("\"{}\"", store.created_at.unix_timestamp())
-}
-
-fn require_store_match(headers: &HeaderMap, store: &BlobStoreDef) -> Result<(), ApiError> {
-    let raw = headers
-        .get("if-match")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
-        .trim()
-        .trim_matches('"');
-    if raw == store.created_at.unix_timestamp().to_string() {
-        Ok(())
-    } else {
-        Err(ApiError::new(
-            http::StatusCode::PRECONDITION_FAILED,
-            "precondition_failed",
-            "The blob store changed. Reload it and try again",
-        ))
-    }
 }
 
 fn check_store_config(kind: BlobStoreKind, config: &serde_json::Value) -> Result<(), ApiError> {
@@ -716,7 +690,7 @@ async fn patch_store(
     ApiJson(body): ApiJson<serde_json::Value>,
 ) -> Result<Response, ApiError> {
     let mut store = load_store(&api, &path.name).await?;
-    require_store_match(&headers, &store)?;
+    if_match::require(&headers, &store_tag(&store), "blob store")?;
     let repos = api.repositories.list().await?;
     let used = repos.iter().any(|repo| repo.blob_store_id == store.id);
     if let Some(config) = body.get("config") {
@@ -769,9 +743,7 @@ async fn delete_store(
     ApiPath(path): ApiPath<StorePath>,
 ) -> Result<http::StatusCode, ApiError> {
     let store = load_store(&api, &path.name).await?;
-    if headers.get("if-match").is_some() {
-        require_store_match(&headers, &store)?;
-    }
+    if_match::check_if_present(&headers, &store_tag(&store), "blob store")?;
     match api.blob_stores.delete(store.id).await {
         Ok(()) => Ok(http::StatusCode::NO_CONTENT),
         Err(StoreError::Conflict(_)) => Err(ApiError::new(
@@ -1337,19 +1309,23 @@ fn rejected() -> ApiError {
 }
 
 #[cfg(test)]
-mod tests {
+mod audit_tests;
+#[cfg(test)]
+mod if_match_tests;
+#[cfg(test)]
+pub(super) mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
     use axum::body::{Body, to_bytes};
     use http::StatusCode;
-    use rustryx_api::{AppState, RouterBuilder};
+    use rustryx_api::{AppState, RouteModule, RouterBuilder};
     use rustryx_core::error::AuthError;
     use rustryx_core::identity::{
         AuthContext, AuthMethod, Credentials, Principal, RoleRef, UserSource,
     };
     use rustryx_core::ids::RoleId;
-    use rustryx_core::ports::{Authenticator, Decision, RbacChecker};
+    use rustryx_core::ports::{AuditSink, Authenticator, Decision, RbacChecker};
     use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
     use rustryx_testkit::MemStore;
     use serde_json::Value;
@@ -1416,12 +1392,16 @@ mod tests {
         router_over(&MemStore::with_builtin_roles().with_default_blob_store())
     }
 
-    fn router_over(store: &MemStore) -> axum::Router {
-        let gate = Arc::new(Gate);
+    pub(super) fn router_over(store: &MemStore) -> axum::Router {
+        router_auditing(store, Arc::new(store.audit_sink()))
+    }
+
+    pub(super) fn router_auditing(store: &MemStore, audit: Arc<dyn AuditSink>) -> axum::Router {
         let module = RepositoriesModule::new(
             Arc::new(store.clone()),
             Arc::new(store.clone()),
-            gate.clone(),
+            Arc::new(Gate),
+            audit,
             Arc::new(rustryx_core::ports::SystemClock),
             super::RepoHttp {
                 base_url: None,
@@ -1431,13 +1411,17 @@ mod tests {
             },
         )
         .with_components(Arc::new(store.clone()));
+        router_with(Arc::new(module))
+    }
+
+    pub(in crate::wiring) fn router_with(module: Arc<dyn RouteModule>) -> axum::Router {
         let mut settings = rustryx_api::ApiSettings::default();
         settings.require_https = false;
         let state = AppState::unwired()
             .with_settings(settings)
             .with_authenticator(Arc::new(AdminPassword))
-            .with_rbac(gate);
-        RouterBuilder::new(state).module(Arc::new(module)).build()
+            .with_rbac(Arc::new(Gate));
+        RouterBuilder::new(state).module(module).build()
     }
 
     async fn call(

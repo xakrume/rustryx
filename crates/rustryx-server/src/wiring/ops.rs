@@ -37,6 +37,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::gc::start::{GcStarter, start_gc};
+use super::if_match;
 
 /// Ports the operations pages share.
 pub struct OpsDeps {
@@ -170,9 +171,9 @@ impl RouteModule for OpsModule {
 
 #[derive(Clone)]
 struct OpsApi {
-    cleanup: Arc<PgCleanupPolicyRepo>,
-    runs: Arc<PgLifecycleRunRepo>,
-    gc: Arc<PgGcRunRepo>,
+    cleanup: Arc<dyn CleanupPolicyRepo>,
+    runs: Arc<dyn LifecycleRunRepo>,
+    gc: Arc<dyn GcRunRepo>,
     repositories: Arc<dyn RepositoryRepo>,
     clock: Arc<dyn Clock>,
     pool: sqlx::PgPool,
@@ -254,29 +255,9 @@ fn opt_stamp(value: Option<OffsetDateTime>) -> Value {
         .map_or(Value::Null, Value::String)
 }
 
-fn etag(version: i64) -> String {
-    format!("\"{version}\"")
-}
-
-fn if_match(headers: &HeaderMap) -> Result<i64, ApiError> {
-    let raw = headers
-        .get("if-match")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
-        .trim()
-        .trim_matches('"');
-    raw.parse::<i64>().map_err(|_| {
-        ApiError::new(
-            StatusCode::PRECONDITION_FAILED,
-            "precondition_failed",
-            "The resource changed. Reload it and try again",
-        )
-    })
-}
-
 fn with_etag(body: Value, version: i64) -> Response {
     let mut response = Json(body).into_response();
-    if let Ok(value) = http::HeaderValue::from_str(&etag(version)) {
+    if let Ok(value) = http::HeaderValue::from_str(&if_match::version_tag(version)) {
         response.headers_mut().insert(ETAG, value);
     }
     response
@@ -494,7 +475,7 @@ async fn create_policy(
     api.cleanup.create(&policy).await.map_err(conflict)?;
     let mut response =
         (StatusCode::CREATED, Json(policy_view(&api, &policy).await?)).into_response();
-    if let Ok(value) = http::HeaderValue::from_str(&etag(policy.version)) {
+    if let Ok(value) = http::HeaderValue::from_str(&if_match::version_tag(policy.version)) {
         response.headers_mut().insert(ETAG, value);
     }
     Ok(response)
@@ -513,21 +494,13 @@ async fn update_policy(
         .get(id)
         .await?
         .ok_or_else(ApiError::route_not_found)?;
-    let expected = if_match(&headers)?;
-    if expected != current.version {
-        return Err(ApiError::new(
-            StatusCode::PRECONDITION_FAILED,
-            "precondition_failed",
-            "The resource changed. Reload it and try again",
-        ));
-    }
+    let expected = if_match::require_version(&headers, current.version, "cleanup policy")?;
     let mut policy = build_policy(body, id, current.created_at)?;
     policy.version = current.version;
     policy.created_at = current.created_at;
-    api.cleanup
-        .update(&policy, expected)
-        .await
-        .map_err(conflict)?;
+    if let Err(error) = api.cleanup.update(&policy, expected).await {
+        return Err(update_refusal(&api, id, expected, error).await);
+    }
     let stored = api
         .cleanup
         .get(id)
@@ -539,10 +512,16 @@ async fn update_policy(
 async fn delete_policy(
     State(api): State<OpsApi>,
     _proof: Authorized<AdminGrant>,
+    headers: HeaderMap,
     ApiPath(path): ApiPath<PolicyPath>,
     ApiQuery(query): ApiQuery<ForceQuery>,
 ) -> Result<StatusCode, ApiError> {
     let id = CleanupPolicyId::from_uuid(parse_uuid(&path.policy_id)?);
+    // A policy that does not exist is left to the delete below, which answers 404.
+    if let Some(current) = api.cleanup.get(id).await? {
+        let tag = if_match::version_tag(current.version);
+        if_match::check_if_present(&headers, &tag, "cleanup policy")?;
+    }
     if query.force.unwrap_or(false) {
         sqlx::query("UPDATE repositories SET cleanup_policy_ids = array_remove(cleanup_policy_ids, $1) WHERE $1 = ANY(cleanup_policy_ids)")
             .bind(id.as_uuid())
@@ -558,6 +537,25 @@ async fn delete_policy(
 struct ForceQuery {
     #[serde(default)]
     force: Option<bool>,
+}
+
+/// Why the store refused to update a policy. The port has one `Conflict` for a taken name and for
+/// a row that moved after it was read, so the row is read again to tell them apart.
+async fn update_refusal(
+    api: &OpsApi,
+    id: CleanupPolicyId,
+    expected: i64,
+    error: rustryx_core::error::StoreError,
+) -> ApiError {
+    if !matches!(error, rustryx_core::error::StoreError::Conflict(_)) {
+        return error.into();
+    }
+    match api.cleanup.get(id).await {
+        Ok(Some(now)) if now.version == expected => conflict(error),
+        Ok(Some(_)) => if_match::stale("cleanup policy"),
+        Ok(None) => ApiError::route_not_found(),
+        Err(error) => error.into(),
+    }
 }
 
 fn conflict(error: rustryx_core::error::StoreError) -> ApiError {
@@ -1096,6 +1094,8 @@ async fn task_log(
     })))
 }
 
+#[cfg(test)]
+mod if_match_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

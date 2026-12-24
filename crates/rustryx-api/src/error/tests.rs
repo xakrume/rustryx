@@ -654,3 +654,59 @@ fn a_message_a_service_writes_is_cleaned_and_bounded_before_it_reaches_a_client(
         message.chars().count()
     );
 }
+
+// ---- details ------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_error_without_details_renders_exactly_as_before() {
+    let expected = r#"{"error":{"code":"forbidden","message":"Access denied"}}"#;
+    assert_eq!(render(ApiError::forbidden()).await.text(), expected);
+    let empty = ApiError::forbidden().with_details(ErrorDetails::new());
+    assert!(empty.details().is_none());
+    assert_eq!(render(empty).await.text(), expected);
+}
+
+#[tokio::test]
+async fn details_render_inside_the_error_object() {
+    let error = ApiError::bad_request("invalid_input", "The name is not valid").with_details(
+        ErrorDetails::new().with_fields(vec![FieldError::new(
+            "/name",
+            "invalid_name",
+            "The name is not valid",
+        )]),
+    );
+    assert!(error.details().is_some());
+    assert_eq!(
+        render(error).await.text(),
+        concat!(
+            r#"{"error":{"code":"invalid_input","message":"The name is not valid","#,
+            r#""details":{"fields":[{"field":"/name","code":"invalid_name","#,
+            r#""message":"The name is not valid"}]}}}"#
+        )
+    );
+}
+
+/// Details are the explicit choice of a handler: no conversion fills them in from an error it
+/// was given.
+#[test]
+fn must_not_attach_details_when_converting_an_error() {
+    let quota = QuotaExceeded {
+        scope: QuotaScope::Project(rustryx_core::ids::ProjectId::generate()),
+        limit_bytes: 10,
+        used_bytes: 9,
+        requested_bytes: 5,
+    };
+    let errors: Vec<ApiError> = vec![
+        StoreError::Conflict("repositories_name_key".into()).into(),
+        BlobError::Unavailable("s3.internal:9000".into()).into(),
+        AuthError::GroupLookupFailed("ou=groups,dc=corp".into()).into(),
+        DomainError::invalid("name is empty").into(),
+        DomainError::Conflict("state".into()).into(),
+        DomainError::Internal("stack".into()).into(),
+        DomainError::Violation(PolicyViolation::QuotaExceeded(quota)).into(),
+        DomainError::Violation(PolicyViolation::WritePolicy(WritePolicy::Deny)).into(),
+    ];
+    for error in errors {
+        assert!(error.details().is_none(), "{error}");
+    }
+}

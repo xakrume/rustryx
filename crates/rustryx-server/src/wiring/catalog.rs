@@ -3,31 +3,41 @@
 //! Lists come from the metadata store. Cleanup policies, tasks and audit events
 //! answer an empty page until those stores are mounted here: the page renders
 //! its empty state instead of `route_not_found`.
+//!
+//! This file holds the module, its route table and the reads of the node itself (system info and
+//! status, formats, provider details, component search). Each area that gets its own changes is a
+//! file below: `users`, `roles` (with the privileges), `content_selectors`, `routing_rules`,
+//! `anonymous_access`, `idp_mappings` and `tokens`. What several of them use stays here.
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
 use axum::routing::get;
-use http::StatusCode;
 use rustryx_api::{
-    AdminGrant, ApiError, ApiJson, ApiQuery, Authorized, InteractiveGrant, RequestPrincipal,
-    Requires, RouteModule, RouteSet, read_only_state,
+    AdminGrant, ApiError, ApiQuery, Authorized, RequestPrincipal, Requires, RouteModule, RouteSet,
+    read_only_state,
 };
-use rustryx_auth::tokens::{self, TokenSpec};
-use rustryx_core::identity::{Action, IdpProvider, User, UserSource};
+use rustryx_core::identity::{Action, UserSource};
 use rustryx_core::model::RepoFormat;
 use rustryx_core::ports::{
-    BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, Decision, IdpMappingRepo, PageRequest,
-    PrivilegeRepo, RbacChecker, RepositoryRepo, ResourceRef, RoleRepo, RoutingRuleRepo, SecretView,
-    SelectorRepo, SystemConfigRepo, TokenRepo, UserRepo,
+    AuditSink, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, Decision, IdpMappingRepo,
+    PageRequest, PrivilegeRepo, RbacChecker, RepositoryRepo, ResourceRef, RoleRepo,
+    RoutingRuleRepo, SecretView, SelectorRepo, SystemConfigRepo, TokenRepo, UserRepo,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+
+mod anonymous_access;
+mod content_selectors;
+mod idp_mappings;
+mod roles;
+mod routing_rules;
+mod tokens;
+mod users;
 
 /// Ports the menu routes read.
 pub struct CatalogDeps {
@@ -51,6 +61,8 @@ pub struct CatalogDeps {
     pub components: Arc<dyn ComponentRepo>,
     /// Clock for new tokens.
     pub clock: Arc<dyn Clock>,
+    /// `token.create`.
+    pub audit: Arc<dyn AuditSink>,
     /// Decides which repositories a search caller may browse.
     pub rbac: Arc<dyn RbacChecker>,
     /// Runtime settings, including the write freeze.
@@ -88,6 +100,7 @@ impl CatalogModule {
                 routing_rules: deps.routing_rules,
                 components: deps.components,
                 clock: deps.clock,
+                audit: deps.audit,
                 rbac: deps.rbac,
                 config: deps.config,
                 blob_stores: deps.blob_stores,
@@ -126,32 +139,32 @@ impl RouteModule for CatalogModule {
             .route(
                 "/api/v1/users",
                 Requires::Admin,
-                get(users).with_state(state.clone()),
+                get(users::users).with_state(state.clone()),
             )
             .route(
                 "/api/v1/roles",
                 Requires::Admin,
-                get(roles).with_state(state.clone()),
+                get(roles::roles).with_state(state.clone()),
             )
             .route(
                 "/api/v1/privileges",
                 Requires::Admin,
-                get(privileges).with_state(state.clone()),
+                get(roles::privileges).with_state(state.clone()),
             )
             .route(
                 "/api/v1/content-selectors",
                 Requires::Admin,
-                get(selectors).with_state(state.clone()),
+                get(content_selectors::selectors).with_state(state.clone()),
             )
             .route(
                 "/api/v1/routing-rules",
                 Requires::Admin,
-                get(routing_rules).with_state(state.clone()),
+                get(routing_rules::routing_rules).with_state(state.clone()),
             )
             .route(
                 "/api/v1/anonymous-access",
                 Requires::Admin,
-                get(anonymous_access).with_state(state.clone()),
+                get(anonymous_access::anonymous_access).with_state(state.clone()),
             )
             .route(
                 "/api/v1/auth/providers/details",
@@ -161,7 +174,7 @@ impl RouteModule for CatalogModule {
             .route(
                 "/api/v1/idp-group-mappings",
                 Requires::Admin,
-                get(mappings).with_state(state.clone()),
+                get(idp_mappings::mappings).with_state(state.clone()),
             )
             .route(
                 "/api/v1/search/components",
@@ -176,7 +189,9 @@ impl RouteModule for CatalogModule {
             .route(
                 "/api/v1/me/tokens",
                 Requires::Interactive,
-                get(my_tokens).post(create_token).with_state(state),
+                get(tokens::my_tokens)
+                    .post(tokens::create_token)
+                    .with_state(state),
             )
     }
 }
@@ -193,6 +208,7 @@ struct CatalogApi {
     routing_rules: Arc<dyn RoutingRuleRepo>,
     components: Arc<dyn ComponentRepo>,
     clock: Arc<dyn Clock>,
+    audit: Arc<dyn AuditSink>,
     rbac: Arc<dyn RbacChecker>,
     config: Arc<dyn SystemConfigRepo>,
     blob_stores: Arc<dyn BlobStoreRepo>,
@@ -214,15 +230,6 @@ struct ListQuery {
     repository: Option<String>,
     #[serde(default)]
     provider: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct TokenBody {
-    name: String,
-    #[serde(default)]
-    expires_in_days: Option<u32>,
-    #[serde(default)]
-    scopes: Vec<String>,
 }
 
 async fn system_info(State(api): State<CatalogApi>) -> Json<Value> {
@@ -334,138 +341,8 @@ async fn system_status(
     )))
 }
 
-async fn users(
-    _proof: Authorized<AdminGrant>,
-    State(api): State<CatalogApi>,
-    ApiQuery(query): ApiQuery<ListQuery>,
-) -> Result<Json<Value>, ApiError> {
-    let page = api
-        .users
-        .list(&PageRequest {
-            limit: query.limit.unwrap_or(50).clamp(1, 200),
-            after: query.after,
-        })
-        .await?;
-    let needle = query.q.map(|value| value.to_ascii_lowercase());
-    let items: Vec<Value> = page
-        .items
-        .into_iter()
-        .filter(|user| {
-            needle
-                .as_ref()
-                .is_none_or(|needle| user.username.to_ascii_lowercase().contains(needle))
-        })
-        .map(|user| user_view(&user))
-        .collect();
-    Ok(Json(json!({ "items": items, "next": page.next })))
-}
-
-async fn roles(
-    _proof: Authorized<AdminGrant>,
-    State(api): State<CatalogApi>,
-) -> Result<Json<Value>, ApiError> {
-    let items = api
-        .roles
-        .list()
-        .await?
-        .into_iter()
-        .map(|role| {
-            let mut value = serde_json::to_value(&role).unwrap_or(json!({}));
-            if let Some(object) = value.as_object_mut() {
-                object.insert("privileges".into(), json!([]));
-                object.insert("nested_roles".into(), json!([]));
-                object.insert("assigned_users".into(), json!(0));
-                object.insert("mapped_groups".into(), json!(0));
-            }
-            value
-        })
-        .collect::<Vec<_>>();
-    Ok(Json(json!({ "items": items, "next": null })))
-}
-
-async fn privileges(
-    _proof: Authorized<AdminGrant>,
-    State(api): State<CatalogApi>,
-) -> Result<Json<Value>, ApiError> {
-    let items = api
-        .privileges
-        .list()
-        .await?
-        .into_iter()
-        .map(|privilege| {
-            let mut value = serde_json::to_value(&privilege).unwrap_or(json!({}));
-            if let Some(object) = value.as_object_mut() {
-                object.insert("roles".into(), json!([]));
-                object.insert("selector".into(), Value::Null);
-            }
-            value
-        })
-        .collect::<Vec<_>>();
-    Ok(Json(json!({ "items": items, "next": null })))
-}
-
-async fn selectors(
-    _proof: Authorized<AdminGrant>,
-    State(api): State<CatalogApi>,
-) -> Result<Json<Value>, ApiError> {
-    let items = api
-        .selectors
-        .list()
-        .await?
-        .into_iter()
-        .map(|selector| {
-            let mut value = serde_json::to_value(&selector).unwrap_or(json!({}));
-            if let Some(object) = value.as_object_mut() {
-                object.insert("used_by_privileges".into(), json!([]));
-            }
-            value
-        })
-        .collect::<Vec<_>>();
-    Ok(Json(json!({ "items": items, "next": null })))
-}
-
-async fn routing_rules(
-    _proof: Authorized<AdminGrant>,
-    State(api): State<CatalogApi>,
-) -> Result<Json<Value>, ApiError> {
-    let items = api
-        .routing_rules
-        .list()
-        .await?
-        .into_iter()
-        .map(|rule| {
-            let mut value = serde_json::to_value(&rule).unwrap_or(json!({}));
-            if let Some(object) = value.as_object_mut() {
-                object.insert("assigned_repositories".into(), json!([]));
-            }
-            value
-        })
-        .collect::<Vec<_>>();
-    Ok(Json(json!({ "items": items, "next": null })))
-}
-
 async fn empty_page(_proof: Authorized<AdminGrant>) -> Json<Value> {
     Json(json!({ "items": [], "next": null }))
-}
-
-async fn anonymous_access(
-    _proof: Authorized<AdminGrant>,
-    State(api): State<CatalogApi>,
-) -> Result<Json<Value>, ApiError> {
-    let roles = api.roles.list().await?;
-    let anonymous = roles.iter().find(|role| role.name == "nx-anonymous");
-    let repos = api.repositories.list().await?;
-    let public = repos.iter().filter(|repo| repo.allow_anonymous).count();
-    Ok(Json(json!({
-        "global_enabled": api.anonymous_enabled,
-        "global_editable": false,
-        "anonymous_role": {
-            "id": anonymous.map(|role| role.id.to_string()).unwrap_or_default(),
-            "name": "nx-anonymous"
-        },
-        "public_repository_count": public,
-        "effective_repository_count": if api.anonymous_enabled { public } else { 0 }
-    })))
 }
 
 async fn providers(_proof: Authorized<AdminGrant>) -> Json<Value> {
@@ -499,42 +376,6 @@ async fn providers(_proof: Authorized<AdminGrant>) -> Json<Value> {
             }
         }
     }))
-}
-
-async fn mappings(
-    _proof: Authorized<AdminGrant>,
-    State(api): State<CatalogApi>,
-    ApiQuery(query): ApiQuery<ListQuery>,
-) -> Result<Json<Value>, ApiError> {
-    let providers = match query.provider.as_deref() {
-        Some("ldap") => vec![IdpProvider::Ldap],
-        Some("oidc") | None => vec![IdpProvider::Oidc],
-        Some(_) => {
-            return Err(ApiError::bad_request("invalid_query", "Unknown provider"));
-        }
-    };
-    let mut items = Vec::new();
-    for provider in providers {
-        items.extend(
-            api.mappings
-                .list(provider)
-                .await?
-                .into_iter()
-                .map(|mapping| {
-                    json!({
-                        "id": mapping.id.to_string(),
-                        "provider": match mapping.provider {
-                            IdpProvider::Oidc => "oidc",
-                            IdpProvider::Ldap => "ldap",
-                        },
-                        "external_group": mapping.external_group,
-                        "role_id": mapping.role_id.to_string(),
-                        "priority": mapping.priority
-                    })
-                }),
-        );
-    }
-    Ok(Json(json!({ "items": items, "next": null })))
 }
 
 async fn search_components(
@@ -615,113 +456,6 @@ async fn search_components(
     Ok(Json(json!({ "items": items, "next": page.next })))
 }
 
-async fn my_tokens(
-    _proof: Authorized<InteractiveGrant>,
-    State(api): State<CatalogApi>,
-    RequestPrincipal(principal): RequestPrincipal,
-) -> Result<Json<Value>, ApiError> {
-    let Some(user_id) = principal.user_id else {
-        return Ok(Json(json!({ "items": [], "next": null })));
-    };
-    let user = api.users.get(user_id).await?;
-    let items = api
-        .tokens
-        .list_for_user(user_id)
-        .await?
-        .into_iter()
-        .map(|token| token_view(&token, user.as_ref()))
-        .collect::<Vec<_>>();
-    Ok(Json(json!({ "items": items, "next": null })))
-}
-
-async fn create_token(
-    _proof: Authorized<InteractiveGrant>,
-    State(api): State<CatalogApi>,
-    RequestPrincipal(principal): RequestPrincipal,
-    ApiJson(body): ApiJson<TokenBody>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let Some(user_id) = principal.user_id else {
-        return Err(ApiError::bad_request(
-            "invalid_input",
-            "The session has no account",
-        ));
-    };
-    for scope in &body.scopes {
-        if !scope_ok(scope) {
-            return Err(ApiError::bad_request(
-                "invalid_input",
-                "A scope is not valid",
-            ));
-        }
-    }
-    let days = body.expires_in_days.unwrap_or(90).clamp(1, 365);
-    let mut spec = TokenSpec::new(body.name);
-    spec.scopes = body.scopes;
-    spec.ttl = Duration::from_secs(u64::from(days) * 24 * 60 * 60);
-    let issued = tokens::create_token(api.tokens.as_ref(), api.clock.as_ref(), user_id, spec)
-        .await
-        .map_err(|_| ApiError::bad_request("invalid_input", "The token could not be created"))?;
-    let user = api.users.get(user_id).await?;
-    let mut view = token_view(&issued.record, user.as_ref());
-    view["secret"] = json!(issued.secret.expose());
-    Ok((StatusCode::CREATED, Json(view)))
-}
-
-fn token_view(token: &rustryx_core::identity::ApiToken, user: Option<&User>) -> Value {
-    let state = if token.revoked_at.is_some() {
-        "revoked"
-    } else if token
-        .expires_at
-        .is_some_and(|expires| expires < OffsetDateTime::now_utc())
-    {
-        "expired"
-    } else {
-        "active"
-    };
-    json!({
-        "id": token.id.to_string(),
-        "user_id": token.user_id.to_string(),
-        "name": token.name,
-        "display_prefix": token.display_prefix,
-        "scopes": token.scopes,
-        "expires_at": token.expires_at.map(stamp),
-        "revoked_at": token.revoked_at.map(stamp),
-        "last_used_at": token.last_used_at.map(stamp),
-        "created_at": stamp(token.created_at),
-        "kind": "personal",
-        "state": state,
-        "owner": user.map(|user| json!({
-            "id": user.id.to_string(),
-            "username": user.username,
-            "display_name": user.display_name,
-            "source": source_name(user.source)
-        })),
-        "never_used": token.last_used_at.is_none(),
-        "project_id": null
-    })
-}
-
-fn user_view(user: &User) -> Value {
-    json!({
-        "id": user.id.to_string(),
-        "username": user.username,
-        "source": source_name(user.source),
-        "issuer": user.issuer,
-        "subject": user.subject,
-        "email": user.email,
-        "display_name": user.display_name,
-        "enabled": user.enabled,
-        "created_at": stamp(user.created_at),
-        "last_login_at": null,
-        "roles": [],
-        "groups_seen": null,
-        "token_count": 0,
-        "tokens_valid_after": user.tokens_valid_after.map(stamp),
-        "editable_fields": ["display_name", "email", "enabled", "roles", "password"],
-        "read_only_reason": null
-    })
-}
-
 fn source_name(source: UserSource) -> &'static str {
     match source {
         UserSource::Local => "local",
@@ -759,10 +493,8 @@ fn stamp(time: OffsetDateTime) -> String {
     time.format(&Rfc3339).unwrap_or_else(|_| String::new())
 }
 
-fn scope_ok(scope: &str) -> bool {
-    scope == "*" || scope.starts_with("repo:")
-}
-
+#[cfg(test)]
+mod route_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

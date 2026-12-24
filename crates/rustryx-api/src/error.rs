@@ -12,6 +12,10 @@
 //! cannot reach a client through it. The detail goes to the log, once, when the
 //! response is built (`into_response`), together with the source error chain.
 //!
+//! An error may also carry `details` ([`ErrorDetails`]), rendered as `error.details` and absent
+//! otherwise. They are client-visible too, so only a handler attaches them, by hand; no
+//! conversion below does.
+//!
 //! Native protocol endpoints (npm, `PyPI`, OCI, pub) answer in their own formats and
 //! do not use this envelope; they can still use the `From` conversions to pick a
 //! status.
@@ -29,6 +33,11 @@ use rustryx_core::{AuthError, BlobError, DomainError, PolicyViolation, StoreErro
 use serde::Serialize;
 
 use crate::request_id::current_request_id;
+
+mod conflict;
+mod details;
+
+pub use details::{Dependent, ErrorDetails, FieldError};
 
 /// `Retry-After` sent with 503 responses that do not know better.
 pub const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(5);
@@ -121,6 +130,7 @@ struct Parts {
     message: String,
     retry_after: Option<Duration>,
     challenge: Option<Challenge>,
+    details: Option<ErrorDetails>,
     source: Option<BoxedSource>,
 }
 
@@ -135,6 +145,8 @@ struct Detail<'a> {
     message: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     request_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<&'a ErrorDetails>,
 }
 
 impl ApiError {
@@ -151,6 +163,7 @@ impl ApiError {
             message: message.into(),
             retry_after: None,
             challenge: None,
+            details: None,
             source: None,
         }))
     }
@@ -332,6 +345,14 @@ impl ApiError {
         self
     }
 
+    /// Sets the details shown to the client, in place of any set before. Empty details are no
+    /// details: the key stays absent.
+    #[must_use]
+    pub fn with_details(mut self, details: ErrorDetails) -> Self {
+        self.0.details = (!details.is_empty()).then_some(details);
+        self
+    }
+
     /// Maps a failure to read a request body: a size or idle-time overrun gets
     /// its own status, anything else is a client error.
     #[must_use]
@@ -365,6 +386,12 @@ impl ApiError {
     #[must_use]
     pub fn challenge(&self) -> Option<&Challenge> {
         self.0.challenge.as_ref()
+    }
+
+    /// The details, when set.
+    #[must_use]
+    pub fn details(&self) -> Option<&ErrorDetails> {
+        self.0.details.as_ref()
     }
 
     /// `Retry-After`, when set.
@@ -421,6 +448,7 @@ impl IntoResponse for ApiError {
             message,
             retry_after,
             challenge,
+            details,
             source: _,
         } = *self.0;
         let request_id = current_request_id();
@@ -431,6 +459,7 @@ impl IntoResponse for ApiError {
                 request_id: request_id
                     .as_ref()
                     .map(crate::request_id::RequestId::as_str),
+                details: details.as_ref(),
             },
         };
         let body = serde_json::to_vec(&envelope).unwrap_or_else(|_| b"{}".to_vec());

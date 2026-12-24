@@ -13,8 +13,8 @@ use rustryx_core::identity::{
 use rustryx_core::ids::RoleId;
 use rustryx_core::model::{NewAsset, NewComponent, RepoFormat, RepoType};
 use rustryx_core::ports::{
-    AssetRepo, Authenticator, ComponentRepo, Decision, RbacChecker, RepositoryRepo, ResourceRef,
-    SystemClock,
+    AssetRepo, AuditSink, Authenticator, ComponentRepo, Decision, RbacChecker, RepositoryRepo,
+    ResourceRef, SystemClock,
 };
 use rustryx_testkit::MemStore;
 use rustryx_testkit::fixtures::{blob_record, repository};
@@ -23,7 +23,7 @@ use tower::ServiceExt;
 
 use super::catalog::{CatalogDeps, CatalogModule};
 
-struct Gate;
+pub(super) struct Gate;
 
 #[async_trait]
 impl RbacChecker for Gate {
@@ -78,6 +78,35 @@ impl Authenticator for Accounts {
     }
 }
 
+/// The module over the in-memory store; only an administrator may browse.
+pub(super) fn module(store: &MemStore, audit: Arc<dyn AuditSink>) -> CatalogModule {
+    CatalogModule::new(CatalogDeps {
+        users: Arc::new(store.clone()),
+        roles: Arc::new(store.clone()),
+        privileges: Arc::new(store.clone()),
+        selectors: Arc::new(store.clone()),
+        tokens: Arc::new(store.clone()),
+        mappings: Arc::new(store.clone()),
+        repositories: Arc::new(store.clone()),
+        routing_rules: Arc::new(store.clone()),
+        config: Arc::new(store.clone()),
+        blob_stores: Arc::new(store.clone()),
+        // No database answers here. Only the system status asks the pool, and it must not
+        // wait out the default timeout for each of its questions.
+        pool: sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://app:pw@127.0.0.1:1/rustryx")
+            .expect("lazy pool"),
+        sealing_key_configured: false,
+        node: "test".to_owned(),
+        components: Arc::new(store.clone()),
+        clock: Arc::new(SystemClock),
+        audit,
+        rbac: Arc::new(Gate),
+        anonymous_enabled: true,
+    })
+}
+
 /// `junit` with two files (100 and 20 bytes) in a hosted raw repository.
 async fn router() -> axum::Router {
     let store = MemStore::with_builtin_roles().with_default_blob_store();
@@ -99,36 +128,14 @@ async fn router() -> axum::Router {
         asset.component_id = Some(component.id);
         AssetRepo::publish(&store, &asset).await.expect("publish");
     }
-    let gate = Arc::new(Gate);
-    let module = CatalogModule::new(CatalogDeps {
-        users: Arc::new(store.clone()),
-        roles: Arc::new(store.clone()),
-        privileges: Arc::new(store.clone()),
-        selectors: Arc::new(store.clone()),
-        tokens: Arc::new(store.clone()),
-        mappings: Arc::new(store.clone()),
-        repositories: Arc::new(store.clone()),
-        routing_rules: Arc::new(store.clone()),
-        config: Arc::new(store.clone()),
-        blob_stores: Arc::new(store.clone()),
-        // The search routes never touch the pool. A lazy pool opens no connection.
-        pool: sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://app:pw@127.0.0.1:1/rustryx")
-            .expect("lazy pool"),
-        sealing_key_configured: false,
-        node: "test".to_owned(),
-        components: Arc::new(store),
-        clock: Arc::new(SystemClock),
-        rbac: gate.clone(),
-        anonymous_enabled: true,
-    });
     let mut settings = ApiSettings::default();
     settings.require_https = false;
     settings.anonymous_enabled = true;
     let state = AppState::unwired()
         .with_settings(settings)
         .with_authenticator(Arc::new(Accounts))
-        .with_rbac(gate);
+        .with_rbac(Arc::new(Gate));
+    let module = module(&store, Arc::new(store.audit_sink()));
     RouterBuilder::new(state).module(Arc::new(module)).build()
 }
 

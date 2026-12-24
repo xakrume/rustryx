@@ -3,21 +3,24 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use http::StatusCode;
-use rustryx_api::{ApiSettings, AppState, RouterBuilder};
+use rustryx_api::{ApiSettings, AppState, REQUEST_ID_HEADER, RouterBuilder};
 use rustryx_core::Secret;
-use rustryx_core::error::{AuthError, BlobError};
+use rustryx_core::audit::AuditEvent;
+use rustryx_core::error::{AuthError, BlobError, StoreError};
 use rustryx_core::identity::{
     AuthContext, AuthMethod, Credentials, Principal, ROLE_NX_ADMIN, UserSource,
 };
 use rustryx_core::ids::{BlobStoreId, ProjectId, ProjectMemberId};
 use rustryx_core::model::{RepoFormat, RepoType};
 use rustryx_core::ports::{
-    Authenticator, BlobStore, ProjectMemberRepo, RbacChecker, RepositoryRepo, SystemClock, UserRepo,
+    AuditSink, Authenticator, BlobStore, ProjectMemberRepo, RbacChecker, RepositoryRepo,
+    SystemClock, UserRepo,
 };
 use rustryx_core::project::{ProjectMember, ProjectRole, ProjectSubject};
 use rustryx_format_core::FormatEngine;
@@ -32,6 +35,7 @@ use tower::ServiceExt;
 
 use crate::wiring::artifacts::ArtifactModule;
 use crate::wiring::authorizer::{AuthorizerStores, authorizer};
+use crate::wiring::if_match::test_client::peer;
 use crate::wiring::registry_login::RegistryLogin;
 use crate::wiring::{formats, projects, repositories};
 
@@ -64,7 +68,34 @@ impl BlobStoreRegistry for OneStore {
 pub(super) struct Node {
     pub(super) router: axum::Router,
     pub(super) store: MemStore,
-    pub(super) audit: Arc<MemAuditSink>,
+    pub(super) audit: Arc<TestSink>,
+}
+
+/// The audit log of the node, which a test can break and repair.
+#[derive(Default)]
+pub(super) struct TestSink {
+    stored: MemAuditSink,
+    broken: AtomicBool,
+}
+
+impl TestSink {
+    pub(super) fn events(&self) -> Vec<AuditEvent> {
+        self.stored.events()
+    }
+
+    pub(super) fn set_broken(&self, broken: bool) {
+        self.broken.store(broken, Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl AuditSink for TestSink {
+    async fn record(&self, event: AuditEvent) -> Result<(), StoreError> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(StoreError::Unavailable("pool-detail".to_owned()));
+        }
+        self.stored.record(event).await
+    }
 }
 
 /// A stored local account without any global role.
@@ -125,7 +156,7 @@ pub(super) async fn node(anonymous: bool) -> Node {
         anonymous,
     ));
     let checker = Arc::clone(&rbac) as Arc<dyn RbacChecker>;
-    let audit = Arc::new(MemAuditSink::new());
+    let audit = Arc::new(TestSink::default());
     let ports = Ports::from_store(
         Arc::new(store.clone()),
         Arc::clone(&checker),
@@ -166,6 +197,7 @@ pub(super) async fn node(anonymous: bool) -> Node {
         Arc::new(store.clone()),
         Arc::new(store.clone()),
         Arc::clone(&checker),
+        Arc::clone(&audit) as _,
         Arc::new(SystemClock),
         repositories::RepoHttp {
             base_url: None,
@@ -206,6 +238,8 @@ pub(super) async fn node(anonymous: bool) -> Node {
 pub(super) struct Reply {
     pub(super) status: StatusCode,
     pub(super) etag: Option<String>,
+    /// `X-Request-Id` of the answer.
+    pub(super) request_id: Option<String>,
     pub(super) body: Vec<u8>,
 }
 
@@ -231,6 +265,7 @@ pub(super) async fn call(
     let mut request = Request::builder()
         .method(method)
         .uri(uri)
+        .extension(peer())
         .header("content-type", "application/json");
     if let Some(who) = who {
         request = request.header("authorization", format!("Bearer {who}"));
@@ -245,16 +280,22 @@ pub(super) async fn call(
         .await
         .expect("response");
     let status = response.status();
-    let etag = response
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
+    let header = |name: &str| {
+        let value = response.headers().get(name)?;
+        value.to_str().ok().map(str::to_owned)
+    };
+    let etag = header("etag");
+    let request_id = header(REQUEST_ID_HEADER.as_str());
     let body = to_bytes(response.into_body(), 1024 * 1024)
         .await
         .expect("body")
         .to_vec();
-    Reply { status, etag, body }
+    Reply {
+        status,
+        etag,
+        request_id,
+        body,
+    }
 }
 
 pub(super) async fn get(node: &Node, uri: &str, who: Option<&str>) -> Reply {

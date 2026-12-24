@@ -43,7 +43,9 @@ mod dedup;
 mod formats;
 mod gc;
 mod identity;
+mod if_match;
 pub mod maintenance;
+mod mutation_audit;
 mod node_status;
 mod ops;
 mod project_view;
@@ -388,6 +390,7 @@ fn repository_module(
             Arc::clone(&repos.repositories),
             Arc::clone(&repos.blob_stores),
             Arc::clone(rbac) as Arc<dyn RbacChecker>,
+            Arc::clone(&repos.audit),
             Arc::clone(&repos.clock),
             repositories::RepoHttp {
                 base_url,
@@ -434,6 +437,7 @@ fn management_modules(
             routing_rules: Arc::clone(&repos.routing_rules),
             components: Arc::clone(&repos.components),
             clock: Arc::clone(&repos.clock),
+            audit: Arc::clone(&repos.audit),
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
             config: Arc::clone(&repos.config),
             blob_stores: Arc::clone(&repos.blob_stores),
