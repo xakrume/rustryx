@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { extractDeferred, extractOperations, resolveRef } from './openapi-examples.mjs'
+import {
+  extractDeferred,
+  extractOperations,
+  extractServed,
+  resolveRef,
+} from './openapi-examples.mjs'
 
 const spec = {
   security: [{ sessionCookie: [] }],
@@ -51,6 +56,9 @@ const spec = {
         operationId: 'noExample',
         responses: { 200: { content: { 'application/json': { schema: { type: 'object' } } } } },
       },
+    },
+    '/api/v1/login': {
+      get: { operationId: 'startLogin', responses: { 302: { description: 'redirect' } } },
     },
   },
   components: {
@@ -128,5 +136,20 @@ describe('extractDeferred', () => {
     const twice = { deferred: [{ issue: 7, operations: ['getThing', 'getThing'] }] }
     expect(() => extractDeferred(spec, twice)).toThrow(/deferred twice: getThing/)
     expect(() => extractDeferred(spec, {})).toThrow(/deferred/)
+  })
+})
+
+describe('extractServed', () => {
+  it('lists every operation that is not deferred, with or without an example', () => {
+    const list = { deferred: [{ issue: 7, operations: ['createThing', 'getThing', 'patchThing'] }] }
+    expect(extractServed(spec, list)).toEqual([
+      { operationId: 'listThings', method: 'get', path: '/api/v1/things' },
+      { operationId: 'noExample', method: 'put', path: '/api/v1/things/{id}' },
+      { operationId: 'deleteThing', method: 'delete', path: '/api/v1/things/{id}' },
+      { operationId: 'startLogin', method: 'get', path: '/api/v1/login' },
+    ])
+    const mockable = extractOperations(spec).map((op) => op.operationId)
+    expect(mockable).not.toContain('noExample')
+    expect(mockable).not.toContain('startLogin')
   })
 })

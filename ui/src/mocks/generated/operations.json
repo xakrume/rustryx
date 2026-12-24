@@ -6584,6 +6584,398 @@
    }
   }
  ],
+ "served": [
+  {
+   "operationId": "getLoginProviders",
+   "method": "get",
+   "path": "/api/v1/auth/providers"
+  },
+  {
+   "operationId": "getAuthProvidersDetails",
+   "method": "get",
+   "path": "/api/v1/auth/providers/details"
+  },
+  {
+   "operationId": "login",
+   "method": "post",
+   "path": "/api/v1/auth/login"
+  },
+  {
+   "operationId": "startOidcLogin",
+   "method": "get",
+   "path": "/api/v1/auth/oidc/login"
+  },
+  {
+   "operationId": "completeOidcLogin",
+   "method": "get",
+   "path": "/api/v1/auth/oidc/callback"
+  },
+  {
+   "operationId": "logout",
+   "method": "post",
+   "path": "/api/v1/auth/logout"
+  },
+  {
+   "operationId": "getSession",
+   "method": "get",
+   "path": "/api/v1/auth/session"
+  },
+  {
+   "operationId": "refreshSession",
+   "method": "post",
+   "path": "/api/v1/auth/session/refresh"
+  },
+  {
+   "operationId": "getCsrfToken",
+   "method": "get",
+   "path": "/api/v1/auth/csrf"
+  },
+  {
+   "operationId": "getMe",
+   "method": "get",
+   "path": "/api/v1/me"
+  },
+  {
+   "operationId": "listMyTokens",
+   "method": "get",
+   "path": "/api/v1/me/tokens"
+  },
+  {
+   "operationId": "createMyToken",
+   "method": "post",
+   "path": "/api/v1/me/tokens"
+  },
+  {
+   "operationId": "listUsers",
+   "method": "get",
+   "path": "/api/v1/users"
+  },
+  {
+   "operationId": "listPrivileges",
+   "method": "get",
+   "path": "/api/v1/privileges"
+  },
+  {
+   "operationId": "listRoles",
+   "method": "get",
+   "path": "/api/v1/roles"
+  },
+  {
+   "operationId": "listContentSelectors",
+   "method": "get",
+   "path": "/api/v1/content-selectors"
+  },
+  {
+   "operationId": "listIdpGroupMappings",
+   "method": "get",
+   "path": "/api/v1/idp-group-mappings"
+  },
+  {
+   "operationId": "getAnonymousAccess",
+   "method": "get",
+   "path": "/api/v1/anonymous-access"
+  },
+  {
+   "operationId": "listRepositories",
+   "method": "get",
+   "path": "/api/v1/repositories"
+  },
+  {
+   "operationId": "createRepository",
+   "method": "post",
+   "path": "/api/v1/repositories"
+  },
+  {
+   "operationId": "getRepository",
+   "method": "get",
+   "path": "/api/v1/repositories/{name}"
+  },
+  {
+   "operationId": "getRepositorySync",
+   "method": "get",
+   "path": "/api/v1/repositories/{name}/actions/sync"
+  },
+  {
+   "operationId": "startRepositorySync",
+   "method": "post",
+   "path": "/api/v1/repositories/{name}/actions/sync"
+  },
+  {
+   "operationId": "stopRepositorySync",
+   "method": "delete",
+   "path": "/api/v1/repositories/{name}/actions/sync"
+  },
+  {
+   "operationId": "getRepositorySyncFilter",
+   "method": "get",
+   "path": "/api/v1/repositories/{name}/actions/sync-filter"
+  },
+  {
+   "operationId": "setRepositorySyncFilter",
+   "method": "put",
+   "path": "/api/v1/repositories/{name}/actions/sync-filter"
+  },
+  {
+   "operationId": "listBlobStores",
+   "method": "get",
+   "path": "/api/v1/blob-stores"
+  },
+  {
+   "operationId": "createBlobStore",
+   "method": "post",
+   "path": "/api/v1/blob-stores"
+  },
+  {
+   "operationId": "getBlobStore",
+   "method": "get",
+   "path": "/api/v1/blob-stores/{blob_store_name}"
+  },
+  {
+   "operationId": "patchBlobStore",
+   "method": "patch",
+   "path": "/api/v1/blob-stores/{blob_store_name}"
+  },
+  {
+   "operationId": "deleteBlobStore",
+   "method": "delete",
+   "path": "/api/v1/blob-stores/{blob_store_name}"
+  },
+  {
+   "operationId": "getBlobStoreUsage",
+   "method": "get",
+   "path": "/api/v1/blob-stores/{blob_store_name}/usage"
+  },
+  {
+   "operationId": "testBlobStoreConnection",
+   "method": "post",
+   "path": "/api/v1/blob-stores/{blob_store_name}/actions/test-connection"
+  },
+  {
+   "operationId": "getBlobStoreDedup",
+   "method": "get",
+   "path": "/api/v1/blob-stores/{blob_store_name}/actions/dedup"
+  },
+  {
+   "operationId": "startBlobStoreDedup",
+   "method": "post",
+   "path": "/api/v1/blob-stores/{blob_store_name}/actions/dedup"
+  },
+  {
+   "operationId": "listFormats",
+   "method": "get",
+   "path": "/api/v1/formats"
+  },
+  {
+   "operationId": "getUploadSchema",
+   "method": "get",
+   "path": "/api/v1/formats/{format}/upload-schema"
+  },
+  {
+   "operationId": "listComponents",
+   "method": "get",
+   "path": "/api/v1/components"
+  },
+  {
+   "operationId": "uploadComponent",
+   "method": "post",
+   "path": "/api/v1/components"
+  },
+  {
+   "operationId": "getComponent",
+   "method": "get",
+   "path": "/api/v1/components/{component_id}"
+  },
+  {
+   "operationId": "deleteComponent",
+   "method": "delete",
+   "path": "/api/v1/components/{component_id}"
+  },
+  {
+   "operationId": "getRepositoryTree",
+   "method": "get",
+   "path": "/api/v1/repositories/{name}/tree"
+  },
+  {
+   "operationId": "searchComponents",
+   "method": "get",
+   "path": "/api/v1/search/components"
+  },
+  {
+   "operationId": "searchAssets",
+   "method": "get",
+   "path": "/api/v1/search/assets"
+  },
+  {
+   "operationId": "getClientSetup",
+   "method": "get",
+   "path": "/api/v1/client-setup"
+  },
+  {
+   "operationId": "listCleanupPolicies",
+   "method": "get",
+   "path": "/api/v1/cleanup-policies"
+  },
+  {
+   "operationId": "createCleanupPolicy",
+   "method": "post",
+   "path": "/api/v1/cleanup-policies"
+  },
+  {
+   "operationId": "getCleanupPolicy",
+   "method": "get",
+   "path": "/api/v1/cleanup-policies/{policy_id}"
+  },
+  {
+   "operationId": "updateCleanupPolicy",
+   "method": "put",
+   "path": "/api/v1/cleanup-policies/{policy_id}"
+  },
+  {
+   "operationId": "deleteCleanupPolicy",
+   "method": "delete",
+   "path": "/api/v1/cleanup-policies/{policy_id}"
+  },
+  {
+   "operationId": "previewCleanupPolicy",
+   "method": "post",
+   "path": "/api/v1/cleanup-policies/{policy_id}/actions/preview"
+  },
+  {
+   "operationId": "listLifecycleRuns",
+   "method": "get",
+   "path": "/api/v1/lifecycle-runs"
+  },
+  {
+   "operationId": "getLifecycleRun",
+   "method": "get",
+   "path": "/api/v1/lifecycle-runs/{run_id}"
+  },
+  {
+   "operationId": "listLifecycleCandidates",
+   "method": "get",
+   "path": "/api/v1/lifecycle-runs/{run_id}/candidates"
+  },
+  {
+   "operationId": "listRoutingRules",
+   "method": "get",
+   "path": "/api/v1/routing-rules"
+  },
+  {
+   "operationId": "listTasks",
+   "method": "get",
+   "path": "/api/v1/tasks"
+  },
+  {
+   "operationId": "getTask",
+   "method": "get",
+   "path": "/api/v1/tasks/{task_id}"
+  },
+  {
+   "operationId": "listTaskRuns",
+   "method": "get",
+   "path": "/api/v1/tasks/{task_id}/runs"
+  },
+  {
+   "operationId": "getTaskRun",
+   "method": "get",
+   "path": "/api/v1/tasks/{task_id}/runs/{run_id}"
+  },
+  {
+   "operationId": "getTaskRunLog",
+   "method": "get",
+   "path": "/api/v1/tasks/{task_id}/runs/{run_id}/log"
+  },
+  {
+   "operationId": "listAuditEvents",
+   "method": "get",
+   "path": "/api/v1/audit-events"
+  },
+  {
+   "operationId": "getSystemStatus",
+   "method": "get",
+   "path": "/api/v1/system/status"
+  },
+  {
+   "operationId": "getSystemInfo",
+   "method": "get",
+   "path": "/api/v1/system/info"
+  },
+  {
+   "operationId": "getDashboardSummary",
+   "method": "get",
+   "path": "/api/v1/dashboard/summary"
+  },
+  {
+   "operationId": "getSettingsSchema",
+   "method": "get",
+   "path": "/api/v1/settings/schema"
+  },
+  {
+   "operationId": "getSettingsSection",
+   "method": "get",
+   "path": "/api/v1/settings/{section}"
+  },
+  {
+   "operationId": "updateSettingsSection",
+   "method": "put",
+   "path": "/api/v1/settings/{section}"
+  },
+  {
+   "operationId": "listProjects",
+   "method": "get",
+   "path": "/api/v1/projects"
+  },
+  {
+   "operationId": "createProject",
+   "method": "post",
+   "path": "/api/v1/projects"
+  },
+  {
+   "operationId": "getProject",
+   "method": "get",
+   "path": "/api/v1/projects/{project_id}"
+  },
+  {
+   "operationId": "patchProject",
+   "method": "patch",
+   "path": "/api/v1/projects/{project_id}"
+  },
+  {
+   "operationId": "attachProjectRepository",
+   "method": "post",
+   "path": "/api/v1/projects/{project_id}/repositories"
+  },
+  {
+   "operationId": "detachProjectRepository",
+   "method": "delete",
+   "path": "/api/v1/projects/{project_id}/repositories/{name}"
+  },
+  {
+   "operationId": "listGcRuns",
+   "method": "get",
+   "path": "/api/v1/gc/runs"
+  },
+  {
+   "operationId": "startGcRun",
+   "method": "post",
+   "path": "/api/v1/gc/runs"
+  },
+  {
+   "operationId": "getGcRun",
+   "method": "get",
+   "path": "/api/v1/gc/runs/{run_id}"
+  },
+  {
+   "operationId": "stopGcRun",
+   "method": "post",
+   "path": "/api/v1/gc/runs/{run_id}/actions/stop"
+  },
+  {
+   "operationId": "listGcCandidates",
+   "method": "get",
+   "path": "/api/v1/gc/runs/{run_id}/candidates"
+  }
+ ],
  "deferred": [
   {
    "operationId": "changeMyPassword",

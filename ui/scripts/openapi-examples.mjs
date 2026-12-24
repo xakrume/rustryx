@@ -1,5 +1,5 @@
-// Pulls one success response example per operation out of a parsed OpenAPI document, and the
-// operations the node does not serve yet out of the deferred list next to it.
+// Pulls one success response example per operation out of a parsed OpenAPI document, and splits
+// its operations into served and not served yet by the deferred list next to it.
 // Pure (no I/O) so it is unit tested. The mock server (src/mocks) answers every operation
 // that has an example with it, so the UI runs end to end with no backend.
 
@@ -122,6 +122,27 @@ function deferredIssues(list) {
   return issues
 }
 
+/** Every operation of the contract as { operationId, method, path }, in the order of the contract. */
+function contractRoutes(spec) {
+  return Object.entries(spec.paths ?? {}).flatMap(([path, item]) =>
+    METHODS.filter((method) => item[method]?.operationId).map((method) => ({
+      operationId: item[method].operationId,
+      method,
+      path,
+    })),
+  )
+}
+
+/**
+ * The operations the node serves: those the deferred list does not name, as
+ * { operationId, method, path }. Unlike `extractOperations` it also has the ones without a
+ * response example (a redirect, for instance), because the node routes them all the same.
+ */
+export function extractServed(spec, list) {
+  const issues = deferredIssues(list)
+  return contractRoutes(spec).filter((route) => !issues.has(route.operationId))
+}
+
 /**
  * The operations of docs/openapi/deferred-operations.yaml with the method and path the contract
  * gives them: { operationId, method, path, issue }. Order follows the contract, not the list, so
@@ -129,14 +150,9 @@ function deferredIssues(list) {
  */
 export function extractDeferred(spec, list) {
   const issues = deferredIssues(list)
-  const out = []
-  for (const [path, item] of Object.entries(spec.paths ?? {})) {
-    for (const method of METHODS) {
-      const operationId = item[method]?.operationId
-      if (!issues.has(operationId)) continue
-      out.push({ operationId, method, path, issue: issues.get(operationId) })
-    }
-  }
+  const out = contractRoutes(spec)
+    .filter((route) => issues.has(route.operationId))
+    .map((route) => ({ ...route, issue: issues.get(route.operationId) }))
   const found = new Set(out.map((op) => op.operationId))
   const unknown = [...issues.keys()].filter((id) => !found.has(id))
   if (unknown.length > 0) throw new Error(`deferred but not in the contract: ${unknown.join(', ')}`)

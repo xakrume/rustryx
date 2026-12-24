@@ -2,8 +2,8 @@ import { http, type HttpHandler } from 'msw'
 import { requireSession } from './auth-guard'
 import {
   deferredOperations,
-  operations,
-  type ContractOperation,
+  servedOperations,
+  type ContractRoute,
   type DeferredOperation,
 } from './contract'
 import { problem } from './problem'
@@ -45,7 +45,7 @@ function matches(path: string, pathname: string): boolean {
  * The `Allow` header of a path the node serves with other methods, or null when it serves none.
  * axum writes the methods without spaces and lists HEAD next to GET; OPTIONS is not in it.
  */
-function allowedMethods(path: string, served: readonly ContractOperation[]): string | null {
+function allowedMethods(path: string, served: readonly ContractRoute[]): string | null {
   const methods = served
     .filter((op) => routeOf(op.path) === routeOf(path))
     .flatMap((op) => (op.method === 'get' ? ['GET', 'HEAD'] : [op.method.toUpperCase()]))
@@ -78,10 +78,8 @@ function nodeAnswer(request: Request, allow: string | null): Response {
  */
 export function deferredHandler(
   deferred: readonly DeferredOperation[] = deferredOperations,
-  known: readonly ContractOperation[] = operations,
+  served: readonly ContractRoute[] = servedOperations,
 ): HttpHandler {
-  const ids = new Set(deferred.map((op) => op.operationId))
-  const served = known.filter((op) => !ids.has(op.operationId))
   // `/selectors/language` also matches `/selectors/{id}`: the literal path wins, as on the node.
   const ordered = [...deferred].sort((a, b) => parameterCount(a.path) - parameterCount(b.path))
   const find = (request: Request): DeferredOperation | undefined => {
