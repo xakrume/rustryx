@@ -62,7 +62,7 @@ async fn every_port_reports_a_closed_pool_as_unavailable() {
     unavailable("store get", store.blob_stores.get(store_id).await);
     unavailable("store by name", store.blob_stores.get_by_name("x").await);
     unavailable("store list", store.blob_stores.list().await);
-    unavailable("store update", store.blob_stores.update(&def).await);
+    unavailable("store update", store.blob_stores.update(&def, 1).await);
     unavailable("store delete", store.blob_stores.delete(store_id).await);
 
     // Blobs.

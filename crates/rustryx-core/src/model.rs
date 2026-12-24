@@ -13,11 +13,13 @@ use crate::ids::{
     AssetId, BlobId, BlobStoreId, CleanupPolicyId, ComponentId, ProjectId, RegistryId,
     RepositoryId, RoutingRuleId, TrustedCertificateId, UserId,
 };
-use crate::lifecycle::SoftQuota;
 use crate::names::RepoName;
 use crate::project::{ProjectName, ProjectVisibility};
 use crate::secret::Secret;
-use crate::storage::BlobGroupConfig;
+
+mod blob_store;
+
+pub use blob_store::{BlobStoreDef, BlobStoreKind};
 
 /// Package format served by a repository.
 ///
@@ -321,70 +323,6 @@ impl Repository {
             project: None,
             created_at: now,
             updated_at: now,
-        }
-    }
-}
-
-/// Kind of a blob store.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-#[non_exhaustive]
-pub enum BlobStoreKind {
-    /// Local filesystem directory.
-    Local,
-    /// S3-compatible object storage.
-    S3,
-    /// Azure Blob Storage. Created only after the `BlobGroupsAndAzure` gate opens.
-    Azure,
-    /// A group of member stores. Created only after the `BlobGroupsAndAzure` gate opens.
-    Group,
-}
-
-/// A configured blob store.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct BlobStoreDef {
-    /// Identifier.
-    pub id: BlobStoreId,
-    /// Unique name.
-    pub name: String,
-    /// Local, S3, Azure or group.
-    pub kind: BlobStoreKind,
-    /// Kind specific settings (path, bucket, endpoint, ...). Secrets are not stored here, only
-    /// references to them.
-    pub config: serde_json::Value,
-    /// Optional hard size limit in bytes.
-    pub quota_bytes: Option<u64>,
-    /// Alert only quota.
-    #[serde(default)]
-    pub soft_quota: Option<SoftQuota>,
-    /// `Some` exactly for `kind = Group`; the members are rows of `blob_store_members`.
-    #[serde(default)]
-    pub group: Option<BlobGroupConfig>,
-    /// Creation time.
-    #[serde(with = "crate::rfc3339")]
-    pub created_at: OffsetDateTime,
-}
-
-impl BlobStoreDef {
-    /// A store without hard quota, soft quota or group configuration.
-    #[must_use]
-    pub fn new(
-        id: BlobStoreId,
-        name: impl Into<String>,
-        kind: BlobStoreKind,
-        config: serde_json::Value,
-        now: OffsetDateTime,
-    ) -> Self {
-        Self {
-            id,
-            name: name.into(),
-            kind,
-            config,
-            quota_bytes: None,
-            soft_quota: None,
-            group: None,
-            created_at: now,
         }
     }
 }

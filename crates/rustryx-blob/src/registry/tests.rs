@@ -54,7 +54,7 @@ impl BlobStoreRepo for FakeRepo {
         Ok(self.defs.lock().unwrap().values().cloned().collect())
     }
 
-    async fn update(&self, store: &BlobStoreDef) -> Result<(), StoreError> {
+    async fn update(&self, store: &BlobStoreDef, _: i64) -> Result<(), StoreError> {
         self.defs.lock().unwrap().insert(store.id, store.clone());
         Ok(())
     }
@@ -361,7 +361,7 @@ async fn the_definition_is_read_once_and_kept_with_the_store() {
     // An edit reaches the node as an invalidation; the next read sees the new quota.
     let mut edited = definition.clone();
     edited.quota_bytes = Some(8192);
-    repo.update(&edited).await.unwrap();
+    repo.update(&edited, definition.version).await.unwrap();
     assert_eq!(
         registry
             .definition(definition.id)

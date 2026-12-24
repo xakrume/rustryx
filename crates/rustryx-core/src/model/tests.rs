@@ -207,6 +207,22 @@ fn blob_store_def_constructor_and_wire_form() {
     let json = round_trip_json(&def);
     assert_eq!(json["created_at"], "2026-10-24T10:00:00Z");
     assert_eq!(json["kind"], "local");
+    assert_eq!(json["version"], 1);
+}
+
+#[test]
+fn a_blob_store_def_written_before_the_version_reads_as_version_one() {
+    let def = BlobStoreDef::new(
+        BlobStoreId::generate(),
+        "default",
+        BlobStoreKind::Local,
+        serde_json::json!({}),
+        at(),
+    );
+    let mut json = serde_json::to_value(&def).expect("serialize");
+    json.as_object_mut().expect("object").remove("version");
+    let back: BlobStoreDef = serde_json::from_value(json).expect("N-1 JSON parses");
+    assert_eq!(back.version, 1);
 }
 
 #[test]

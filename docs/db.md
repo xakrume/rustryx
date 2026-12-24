@@ -483,8 +483,12 @@ before the table existed (none of which can be a valid reference).
 
 **ADR-DB-16: `BlobStoreRepo::update` publishes `Reset`.** No dedicated event exists and a registry
 cache that rebuilds a store is the only consumer; the edit is rare, so dropping every cache is
-cheap. Name and kind are identity (a mismatch is `Conflict`), and soft quota and group settings,
-which have no column yet, are refused with `Invalid` instead of being dropped silently.
+cheap. Name and kind are identity (a mismatch is `Conflict`). The edit names the version it read
+(`blob_stores.version`, migration 0036), and the `UPDATE` itself compares and moves it: of two edits
+made from one state the second is `Conflict`, which the API answers with 412. A binary of the
+release before 0036 edits without moving the version, so during a rolling update its edits do not
+invalidate a tag. Soft quota and group settings, which have no column yet, are refused with
+`Invalid` instead of being dropped silently.
 
 ## 12. Tests
 

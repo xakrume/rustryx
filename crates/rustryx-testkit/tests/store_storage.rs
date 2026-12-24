@@ -68,7 +68,7 @@ async fn blob_store_updates_keep_the_kind_and_tell_the_bus() {
     edited.quota_bytes = Some(1000);
     edited.config = serde_json::json!({ "path": "/elsewhere" });
     edited.created_at = T0 + time::Duration::days(9);
-    store.blob_stores().update(&edited).await.unwrap();
+    store.blob_stores().update(&edited, 1).await.unwrap();
     assert_eq!(events.next().await, Some(InvalidationEvent::Reset));
     let stored = store.blob_stores().get(created.id).await.unwrap().unwrap();
     assert_eq!(stored.quota_bytes, Some(1000));
@@ -77,10 +77,12 @@ async fn blob_store_updates_keep_the_kind_and_tell_the_bus() {
         "the creation time is not editable"
     );
 
+    // The current version, so that the refusals below are not about a stale one.
+    let current = stored.version;
     let mut other_kind = created.clone();
     other_kind.kind = BlobStoreKind::S3;
     assert!(matches!(
-        store.blob_stores().update(&other_kind).await,
+        store.blob_stores().update(&other_kind, current).await,
         Err(StoreError::Conflict(_))
     ));
     store
@@ -91,15 +93,49 @@ async fn blob_store_updates_keep_the_kind_and_tell_the_bus() {
     let mut renamed = created.clone();
     renamed.name = "taken".to_owned();
     assert!(matches!(
-        store.blob_stores().update(&renamed).await,
+        store.blob_stores().update(&renamed, current).await,
         Err(StoreError::Conflict(_))
     ));
     let mut ghost = created.clone();
     ghost.id = BlobStoreId::generate();
     assert!(matches!(
-        store.blob_stores().update(&ghost).await,
+        store.blob_stores().update(&ghost, current).await,
         Err(StoreError::NotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn a_blob_store_update_needs_the_current_version_and_moves_it() {
+    let env = env();
+    let created = plain_store("versioned");
+    env.store.blob_stores().create(&created).await.unwrap();
+    let read = async || {
+        let row = env.store.blob_stores().get(created.id).await.unwrap();
+        row.unwrap()
+    };
+    assert_eq!(read().await.version, 1);
+
+    let mut first = created.clone();
+    first.quota_bytes = Some(1);
+    // The version inside the definition is not an input: only the argument counts.
+    first.version = 40;
+    env.store.blob_stores().update(&first, 1).await.unwrap();
+    assert_eq!(read().await.version, 2);
+
+    let mut second = created.clone();
+    second.quota_bytes = Some(2);
+    for stale in [1, 3] {
+        assert!(matches!(
+            env.store.blob_stores().update(&second, stale).await,
+            Err(StoreError::Conflict(_))
+        ));
+    }
+    let kept = read().await;
+    assert_eq!((kept.version, kept.quota_bytes), (2, Some(1)));
+
+    env.store.blob_stores().update(&second, 2).await.unwrap();
+    let moved = read().await;
+    assert_eq!((moved.version, moved.quota_bytes), (3, Some(2)));
 }
 
 // groups

@@ -17,7 +17,7 @@ use crate::error::map_err;
 macro_rules! select {
     ($($tail:literal),*) => {
         concat!(
-            "SELECT id, name, kind, config, quota_bytes, created_at FROM blob_stores ",
+            "SELECT id, name, kind, config, quota_bytes, version, created_at FROM blob_stores ",
             $($tail),*
         )
     };
@@ -44,6 +44,7 @@ struct Row {
     kind: String,
     config: serde_json::Value,
     quota_bytes: Option<i64>,
+    version: i64,
     created_at: OffsetDateTime,
 }
 
@@ -74,6 +75,17 @@ fn reject_unpersisted(store: &BlobStoreDef) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Why an update matched no row, from the version the row has now.
+fn refusal(found: Option<i64>, expected_version: i64) -> StoreError {
+    match found {
+        None => StoreError::NotFound("blob store".to_owned()),
+        Some(version) if version != expected_version => {
+            StoreError::Conflict("blob store was changed by someone else".to_owned())
+        }
+        Some(_) => StoreError::Conflict("name and kind of a blob store cannot change".to_owned()),
+    }
+}
+
 impl Row {
     fn into_def(self) -> Result<BlobStoreDef, StoreError> {
         let kind = match self.kind.as_str() {
@@ -94,6 +106,7 @@ impl Row {
             .quota_bytes
             .map(|q| to_u64(q, "read blob store"))
             .transpose()?;
+        def.version = self.version;
         Ok(def)
     }
 }
@@ -105,14 +118,15 @@ impl BlobStoreRepo for PgBlobStoreRepo {
         let kind = kind_label(store.kind)?;
         let quota = store.quota_bytes.map(to_i64).transpose()?;
         sqlx::query(
-            "INSERT INTO blob_stores (id, name, kind, config, quota_bytes, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO blob_stores (id, name, kind, config, quota_bytes, version, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(store.id.as_uuid())
         .bind(&store.name)
         .bind(kind)
         .bind(&store.config)
         .bind(quota)
+        .bind(store.version)
         .bind(store.created_at)
         .execute(&self.pool)
         .await
@@ -150,14 +164,16 @@ impl BlobStoreRepo for PgBlobStoreRepo {
             .collect()
     }
 
-    /// Replaces `config` and `quota_bytes`. `name` and `kind` say what the store IS (every blob
+    /// Replaces `config` and `quota_bytes` and moves `version`. The statement that changes the
+    /// row also compares its version, so of two writers that read one state the second gets
+    /// `Conflict`. `name` and `kind` say what the store IS (every blob
     /// key and every repository points at it), so the statement matches on them and a caller
     /// that changed one gets `Conflict` instead of a silent rewrite; `name` also stays out of
     /// the `SET` list on purpose, because a unique index column there turns the row lock into
     /// a KEY lock that blocks the foreign key checks of concurrent blob inserts (db.md
     /// section 6). Other nodes learn of the change through a `Reset` on the bus: the registry
     /// cache must rebuild the store, and there is no finer grained event for it yet.
-    async fn update(&self, store: &BlobStoreDef) -> Result<(), StoreError> {
+    async fn update(&self, store: &BlobStoreDef, expected_version: i64) -> Result<(), StoreError> {
         reject_unpersisted(store)?;
         let kind = kind_label(store.kind)?;
         let quota = store.quota_bytes.map(to_i64).transpose()?;
@@ -167,29 +183,26 @@ impl BlobStoreRepo for PgBlobStoreRepo {
             .await
             .map_err(|e| map_err("update blob store", e))?;
         let result = sqlx::query(
-            "UPDATE blob_stores SET config = $4, quota_bytes = $5 \
-             WHERE id = $1 AND name = $2 AND kind = $3",
+            "UPDATE blob_stores SET config = $4, quota_bytes = $5, version = version + 1 \
+             WHERE id = $1 AND name = $2 AND kind = $3 AND version = $6",
         )
         .bind(store.id.as_uuid())
         .bind(&store.name)
         .bind(kind)
         .bind(&store.config)
         .bind(quota)
+        .bind(expected_version)
         .execute(&mut *tx)
         .await
         .map_err(|e| map_err("update blob store", e))?;
         if result.rows_affected() == 0 {
-            let exists: bool =
-                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM blob_stores WHERE id = $1)")
+            let found: Option<i64> =
+                sqlx::query_scalar("SELECT version FROM blob_stores WHERE id = $1")
                     .bind(store.id.as_uuid())
-                    .fetch_one(&mut *tx)
+                    .fetch_optional(&mut *tx)
                     .await
                     .map_err(|e| map_err("update blob store", e))?;
-            return Err(if exists {
-                StoreError::Conflict("name and kind of a blob store cannot change".to_owned())
-            } else {
-                StoreError::NotFound("blob store".to_owned())
-            });
+            return Err(refusal(found, expected_version));
         }
         notify(&mut tx, &InvalidationEvent::Reset).await?;
         tx.commit()
