@@ -9,23 +9,25 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::header::ETAG;
+use axum::http::header::{ETAG, LOCATION};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use http::{HeaderMap, StatusCode};
+use http::{HeaderMap, HeaderValue, StatusCode};
 use rustryx_api::{
     AdminGrant, ApiError, ApiJson, ApiPath, ApiQuery, Authorized, Requires, RouteModule, RouteSet,
 };
-use rustryx_core::ids::{CleanupPolicyId, GcRunId, LifecycleRunId};
+use rustryx_core::audit::{AuditEvent, AuditKind};
+use rustryx_core::ids::{CleanupPolicyId, GcRunId, LifecycleRunId, TaskDefinitionId};
 use rustryx_core::lifecycle::{
     CleanupCriteria, CleanupPolicy, GcRun, ItemDecision, LifecycleItem, LifecycleKind,
     LifecycleRun, ReleaseType,
 };
 use rustryx_core::model::RepoFormat;
 use rustryx_core::ports::{
-    CleanupPolicyRepo, Clock, GcRunRepo, LifecycleRunRepo, PageRequest, PolicyRef, RepositoryRepo,
+    AuditSink, CleanupPolicyRepo, Clock, GcRunRepo, LifecycleRunRepo, PageRequest, PolicyRef,
+    RepositoryRepo, TaskDefinitionRepo, TaskRunRepo,
 };
-use rustryx_core::tasks::TaskRunStatus;
+use rustryx_core::tasks::{NewTaskRun, TaskRun, TaskRunStatus, TaskTrigger};
 use rustryx_db::repos::cleanup::PgCleanupPolicyRepo;
 use rustryx_db::repos::gc::PgGcRunRepo;
 use rustryx_db::repos::lifecycle::PgLifecycleRunRepo;
@@ -49,6 +51,12 @@ pub struct OpsDeps {
     pub clock: Arc<dyn Clock>,
     /// Starts garbage collection runs (`POST /api/v1/gc/runs`).
     pub gc: Arc<GcStarter>,
+    /// Task definitions, for a manual run.
+    pub definitions: Arc<dyn TaskDefinitionRepo>,
+    /// Task runs, for a manual run.
+    pub task_runs: Arc<dyn TaskRunRepo>,
+    /// The `task.run` record.
+    pub audit: Arc<dyn AuditSink>,
 }
 
 /// Operations routes.
@@ -70,6 +78,9 @@ impl OpsModule {
                 repositories: deps.repositories,
                 clock: deps.clock,
                 pool,
+                definitions: deps.definitions,
+                task_runs: deps.task_runs,
+                audit: deps.audit,
             },
             gc: deps.gc,
         }
@@ -152,6 +163,11 @@ impl RouteModule for OpsModule {
                 get(get_task).with_state(state.clone()),
             )
             .route(
+                "/api/v1/tasks/{task_id}/actions/run",
+                Requires::Admin,
+                post(run_task).with_state(state.clone()),
+            )
+            .route(
                 "/api/v1/tasks/{task_id}/runs",
                 Requires::Admin,
                 get(list_task_runs).with_state(state.clone()),
@@ -177,6 +193,9 @@ struct OpsApi {
     repositories: Arc<dyn RepositoryRepo>,
     clock: Arc<dyn Clock>,
     pool: sqlx::PgPool,
+    definitions: Arc<dyn TaskDefinitionRepo>,
+    task_runs: Arc<dyn TaskRunRepo>,
+    audit: Arc<dyn AuditSink>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -976,6 +995,116 @@ async fn get_task(
         .await?
         .ok_or_else(ApiError::route_not_found)?;
     Ok(Json(task_view(&row, latest_run(&api.pool, id).await?)))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunTaskBody {
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn run_task(
+    State(api): State<OpsApi>,
+    proof: Authorized<AdminGrant>,
+    ApiPath(path): ApiPath<TaskPath>,
+    body: axum::body::Bytes,
+) -> Result<Response, ApiError> {
+    let id = parse_uuid(&path.task_id)?;
+    let definition = api
+        .definitions
+        .get(TaskDefinitionId::from_uuid(id))
+        .await?
+        .ok_or_else(ApiError::route_not_found)?;
+    let dry_run = parse_run_body(&body)?;
+    let queued = api
+        .task_runs
+        .enqueue(&NewTaskRun {
+            task_id: Some(definition.id),
+            kind: definition.kind.clone(),
+            scope_key: definition.id.as_uuid().to_string(),
+            trigger: TaskTrigger::Manual,
+            dry_run,
+            params: definition.params.clone(),
+        })
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "run_in_progress",
+                "A run of this task is already in progress",
+            )
+        })?;
+    record_task_run(
+        &api,
+        proof.principal(),
+        &definition.name,
+        queued.id,
+        dry_run,
+    )
+    .await;
+    let mut response = (StatusCode::ACCEPTED, Json(task_run_json(&queued))).into_response();
+    let location = format!(
+        "/api/v1/tasks/{}/runs/{}",
+        definition.id.as_uuid(),
+        queued.id.as_uuid()
+    );
+    if let Ok(value) = HeaderValue::from_str(&location) {
+        response.headers_mut().insert(LOCATION, value);
+    }
+    Ok(response)
+}
+
+fn parse_run_body(body: &[u8]) -> Result<bool, ApiError> {
+    if body.is_empty() {
+        return Ok(false);
+    }
+    let parsed: RunTaskBody = serde_json::from_slice(body)
+        .map_err(|_| ApiError::bad_request("invalid_json", "The request body is not valid JSON"))?;
+    Ok(parsed.dry_run)
+}
+
+async fn record_task_run(
+    api: &OpsApi,
+    principal: &rustryx_core::identity::Principal,
+    name: &str,
+    run: rustryx_core::ids::TaskRunId,
+    dry_run: bool,
+) {
+    let mut event = AuditEvent::new(
+        AuditKind::ConfigChange,
+        principal.username.clone(),
+        "task.run",
+        "success",
+    );
+    event.at = api.clock.now();
+    event.actor_id = principal.user_id;
+    event.actor_kind = principal.actor_kind();
+    event.target = Some(name.to_owned());
+    event.detail = json!({ "run_id": run.as_uuid(), "dry_run": dry_run });
+    if let Err(error) = api.audit.record(event).await {
+        tracing::error!(%error, "task run audit record failed");
+    }
+}
+
+fn task_run_json(run: &TaskRun) -> Value {
+    json!({
+        "id": run.id.as_uuid(),
+        "task_id": run.task_id.map(|id| id.as_uuid()),
+        "status": serde_json::to_value(run.status).unwrap_or(Value::Null),
+        "dry_run": run.dry_run,
+        "trigger": serde_json::to_value(run.trigger).unwrap_or(Value::Null),
+        "triggered_by": Value::Null,
+        "node": run.node_id,
+        "queued_at": opt_stamp(Some(run.queued_at)),
+        "started_at": opt_stamp(run.started_at),
+        "finished_at": opt_stamp(run.finished_at),
+        "duration_ms": Value::Null,
+        "summary": run.summary,
+        "error_code": run.error,
+        "log_available": true,
+        "log_expires_at": Value::Null,
+    })
 }
 
 async fn list_task_runs(

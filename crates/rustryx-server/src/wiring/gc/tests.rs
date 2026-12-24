@@ -415,6 +415,7 @@ fn starter(world: &World, audit: &MemAuditSink) -> GcStarter {
         audit: Arc::new(audit.clone()),
         clock: world.clock.clone(),
         min_age_secs: DAY,
+        enabled: true,
     }
 }
 

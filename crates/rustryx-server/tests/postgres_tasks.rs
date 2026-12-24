@@ -22,6 +22,7 @@ use rustryx_config::{AppConfig, BlobConfig, ConfigSecret};
 use rustryx_core::Secret;
 use rustryx_core::ports::{
     BlobStoreRepo, LockBackend, LoginAttemptRepo, LoginKey, RevokedTokenRepo, SystemClock,
+    TaskDefinitionRepo,
 };
 use rustryx_db::{AeadSealer, KeyEntry, PgLockBackend, PgStore};
 use rustryx_observability::MetricsHandle;
@@ -95,6 +96,8 @@ fn bootstrap(env: &Env, admin: Option<(&str, &str)>) -> Bootstrap {
             Arc::new(EnvSecretResolver),
         )),
         clock: Arc::new(SystemClock),
+        tasks: Arc::new(env.store.task_definitions.clone()) as Arc<dyn TaskDefinitionRepo>,
+        gc_interval_secs: 3600,
     }
 }
 

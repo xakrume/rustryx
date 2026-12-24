@@ -127,8 +127,9 @@ rules:
       - format-raw
       - observability
       - rbac
+      - tasks
       - testkit
-    because: the binary is the composition root; testkit is only reached from its tests
+    because: the binary is the composition root and wires task handlers; testkit is only reached from its tests
 
   ui:
     may_depend_on: [ui-api, ui-mocks]
