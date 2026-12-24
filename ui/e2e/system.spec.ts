@@ -6,9 +6,7 @@ test.describe('system status', () => {
     await signIn(page, 'admin', '/admin/system/status')
     await setStatusScenario(page, 'dependencies-down')
     await page.reload()
-    const readiness = page
-      .getByRole('heading', { name: 'Readiness of this node' })
-      .locator('xpath=ancestor::div[contains(@class,"rounded-lg")][1]')
+    const readiness = page.getByRole('region', { name: 'Readiness of this node' })
     await expect(readiness.getByText('Ready', { exact: true })).toBeVisible()
     await expect(page.getByText('Not ready')).toHaveCount(0)
     const deps = page.getByRole('list', { name: 'Dependency health' })

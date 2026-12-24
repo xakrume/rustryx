@@ -183,11 +183,13 @@ test.describe('shell smoke test (mock backend, production CSP)', () => {
     })
   })
 
-  test('gallery: no horizontal page scroll at 375, 768 and 1440 in both themes', async ({
-    page,
-  }) => {
-    await signIn(page)
-    for (const theme of ['light', 'dark'] as const) {
+  // One test per theme: the six loads of the gallery together ran into the test timeout on a busy
+  // machine.
+  for (const theme of ['light', 'dark'] as const) {
+    test(`gallery: no horizontal page scroll at 375, 768 and 1440, ${theme} theme`, async ({
+      page,
+    }) => {
+      await signIn(page)
       await page.evaluate((value) => window.localStorage.setItem('rustryx.theme', value), theme)
       for (const width of [375, 768, 1440]) {
         await page.setViewportSize({ width, height: 900 })
@@ -199,6 +201,6 @@ test.describe('shell smoke test (mock backend, production CSP)', () => {
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
         expect(await hasHorizontalScroll(page), `${theme} ${width}px`).toBe(false)
       }
-    }
-  })
+    })
+  }
 })

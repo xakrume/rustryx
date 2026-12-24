@@ -23,10 +23,7 @@ beforeEach(() => {
 })
 
 async function readiness() {
-  const card = (await screen.findByRole('heading', { name: 'Readiness of this node' })).closest(
-    'div.rounded-xl',
-  ) as HTMLElement
-  return within(card)
+  return within(await screen.findByRole('region', { name: 'Readiness of this node' }))
 }
 
 describe('system status page', () => {

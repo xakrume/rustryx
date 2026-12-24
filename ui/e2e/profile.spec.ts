@@ -19,7 +19,7 @@ test.describe('own profile (keyboard only)', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Profile' })).toBeFocused()
     const main = page.getByRole('main')
     await expect(main.getByText('nx-admin').first()).toBeVisible()
-    await expect(main.getByText('Manual')).toBeVisible()
+    await expect(main.getByText('Manual', { exact: true })).toBeVisible()
     await expect(main.getByText(/You hold nx-admin/)).toBeVisible()
     await expect(main.getByText('Audit log', { exact: true })).toBeVisible()
   })

@@ -91,9 +91,11 @@ test.describe('tasks and lifecycle runs', () => {
     })
   }
 
-  test('has no horizontal scroll at phone, tablet and desktop widths', async ({ page }) => {
-    await signIn(page, 'admin', '/admin/tasks')
-    for (const size of WIDTHS) {
+  // One test per width: the twelve page loads of all three widths together left no margin under
+  // the test timeout on a busy machine.
+  for (const size of WIDTHS) {
+    test(`has no horizontal scroll at ${size.name}px`, async ({ page }) => {
+      await signIn(page, 'admin', '/admin/tasks')
       await page.setViewportSize({ width: size.width, height: size.height })
       for (const path of [
         '/admin/tasks',
@@ -106,8 +108,8 @@ test.describe('tasks and lifecycle runs', () => {
         await page.waitForTimeout(400)
         expect(await hasHorizontalScroll(page), `${path} at ${size.name}`).toBe(false)
       }
-    }
-  })
+    })
+  }
 })
 
 test.describe('tasks review screenshots', () => {

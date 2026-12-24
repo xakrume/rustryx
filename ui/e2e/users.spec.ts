@@ -16,12 +16,12 @@ test.describe('users (keyboard only)', () => {
   }) => {
     await signIn(page, 'admin', '/admin/users')
     const main = page.getByRole('main')
-    await activate(page, main.getByRole('link', { name: 'bob' }))
+    await activate(page, main.getByRole('link', { name: 'bob', exact: true }))
     await expect(page.getByRole('heading', { level: 1, name: 'bob' })).toBeFocused()
 
     await activate(page, main.getByRole('button', { name: 'Edit manual roles' }))
     const roles = page.getByRole('dialog', { name: 'Manual roles of bob' })
-    await activate(page, roles.getByRole('checkbox', { name: 'ci-bots' }), 'Space')
+    await activate(page, roles.getByRole('checkbox', { name: 'ci-bots', exact: true }), 'Space')
     await activate(page, roles.getByRole('button', { name: 'Save roles' }))
     await expect(page.getByText('Roles of bob saved').first()).toBeVisible()
     await expect(main.getByText('ci-bots')).toBeVisible()
@@ -70,7 +70,7 @@ test.describe('users (keyboard only)', () => {
     await signIn(page, 'admin', ALICE)
     const main = page.getByRole('main')
     await expect(main.getByText('OIDC group').first()).toBeVisible()
-    await expect(main.getByText('Manual')).toBeVisible()
+    await expect(main.getByText('Manual', { exact: true })).toBeVisible()
     await expect(main.getByText('Managed by the identity provider')).toBeVisible()
     await expect(main.getByRole('button', { name: 'Reset password' })).toHaveCount(0)
   })
@@ -79,9 +79,11 @@ test.describe('users (keyboard only)', () => {
     test(`has no accessibility violations, ${theme} theme`, async ({ page }) => {
       await preferTheme(page, theme)
       await signIn(page, 'admin', '/admin/users')
-      await expect(page.getByRole('main').getByRole('link', { name: 'alice' })).toBeVisible()
+      await expect(
+        page.getByRole('main').getByRole('link', { name: 'alice', exact: true }),
+      ).toBeVisible()
       await expectNoViolations(page, `users ${theme}`)
-      await page.getByRole('main').getByRole('link', { name: 'alice' }).press('Enter')
+      await page.getByRole('main').getByRole('link', { name: 'alice', exact: true }).press('Enter')
       await expect(page.getByRole('heading', { level: 1, name: 'alice' })).toBeVisible()
       await expectNoViolations(page, `user detail ${theme}`)
     })
@@ -93,7 +95,9 @@ screenshotSuite('users', [
     name: 'list',
     path: '/admin/users',
     ready: async (page) => {
-      await expect(page.getByRole('main').getByRole('link', { name: 'alice' })).toBeVisible()
+      await expect(
+        page.getByRole('main').getByRole('link', { name: 'alice', exact: true }),
+      ).toBeVisible()
     },
   },
   {

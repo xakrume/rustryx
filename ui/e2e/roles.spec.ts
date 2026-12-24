@@ -17,10 +17,10 @@ test.describe('roles (keyboard only)', () => {
     await activate(page, main.getByRole('button', { name: 'Create role' }))
     const dialog = page.getByRole('dialog', { name: 'Create role' })
     await dialog.getByLabel(/^Name/).fill('qa-team')
-    await activate(page, dialog.getByRole('checkbox', { name: 'npm-read' }), 'Space')
+    await activate(page, dialog.getByRole('checkbox', { name: 'npm-read', exact: true }), 'Space')
     await activate(page, dialog.getByRole('button', { name: 'Create role' }))
     await expect(page.getByText('Role qa-team created').first()).toBeVisible()
-    await expect(main.getByRole('button', { name: 'qa-team' })).toBeVisible()
+    await expect(main.getByRole('button', { name: 'qa-team', exact: true })).toBeVisible()
     // The save leaves a clean form: closing must not ask to discard anything.
     await expect(page.getByRole('alertdialog')).toHaveCount(0)
   })
@@ -43,9 +43,14 @@ test.describe('roles (keyboard only)', () => {
 
   test('does not offer a nested role that would form a cycle, and says why', async ({ page }) => {
     await signIn(page, 'admin', '/admin/roles')
-    await activate(page, page.getByRole('main').getByRole('button', { name: 'maven-publishers' }))
+    await activate(
+      page,
+      page.getByRole('main').getByRole('button', { name: 'maven-publishers', exact: true }),
+    )
     const dialog = page.getByRole('dialog', { name: /Edit role maven-publishers/ })
-    await expect(dialog.getByRole('checkbox', { name: 'release-managers' })).toBeDisabled()
+    await expect(
+      dialog.getByRole('checkbox', { name: 'release-managers', exact: true }),
+    ).toBeDisabled()
     await expect(
       dialog.getByText('Would create a cycle: release-managers includes maven-publishers'),
     ).toBeVisible()
@@ -61,7 +66,10 @@ test.describe('roles (keyboard only)', () => {
 
   test('asks before discarding edits and keeps them when told to stay', async ({ page }) => {
     await signIn(page, 'admin', '/admin/roles')
-    await activate(page, page.getByRole('main').getByRole('button', { name: 'npm-readers' }))
+    await activate(
+      page,
+      page.getByRole('main').getByRole('button', { name: 'npm-readers', exact: true }),
+    )
     const dialog = page.getByRole('dialog', { name: /Edit role npm-readers/ })
     await dialog.getByLabel('Description').fill('changed')
     await activate(page, dialog.getByRole('button', { name: 'Cancel' }))
@@ -76,10 +84,13 @@ test.describe('roles (keyboard only)', () => {
       await preferTheme(page, theme)
       await signIn(page, 'admin', '/admin/roles')
       await expect(
-        page.getByRole('main').getByRole('button', { name: 'maven-publishers' }),
+        page.getByRole('main').getByRole('button', { name: 'maven-publishers', exact: true }),
       ).toBeVisible()
       await expectNoViolations(page, `roles ${theme}`)
-      await activate(page, page.getByRole('main').getByRole('button', { name: 'release-managers' }))
+      await activate(
+        page,
+        page.getByRole('main').getByRole('button', { name: 'release-managers', exact: true }),
+      )
       await expect(page.getByRole('dialog', { name: /Edit role release-managers/ })).toBeVisible()
       await expectNoViolations(page, `role editor ${theme}`)
     })
@@ -92,7 +103,7 @@ screenshotSuite('roles', [
     path: '/admin/roles',
     ready: async (page) => {
       await expect(
-        page.getByRole('main').getByRole('button', { name: 'maven-publishers' }),
+        page.getByRole('main').getByRole('button', { name: 'maven-publishers', exact: true }),
       ).toBeVisible()
     },
   },
@@ -100,7 +111,10 @@ screenshotSuite('roles', [
     name: 'editor',
     path: RELEASE_MANAGERS,
     ready: async (page) => {
-      await page.getByRole('dialog').getByRole('checkbox', { name: 'maven-publishers' }).waitFor()
+      await page
+        .getByRole('dialog')
+        .getByRole('checkbox', { name: 'maven-publishers', exact: true })
+        .waitFor()
     },
   },
 ])
