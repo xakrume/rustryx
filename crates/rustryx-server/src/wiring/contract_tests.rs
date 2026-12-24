@@ -24,7 +24,7 @@ use std::path::PathBuf;
 
 use axum::body::Body;
 use http::{Method, Request, StatusCode, header};
-use rustryx_api::{Lifecycle, Requires, RouteCatalog, RouterBuilder};
+use rustryx_api::{Lifecycle, Requires, RouteCatalog, RouteDecl, RouterBuilder};
 use rustryx_observability::MetricsHandle;
 use serde::Deserialize;
 use tower::ServiceExt as _;
@@ -162,10 +162,13 @@ fn deferred(document: &str) -> Result<BTreeMap<String, u32>, String> {
 }
 
 /// What the node serves under [`API_PREFIX`], read from the router itself.
+///
+/// A route declared with `Requires::Delegated` carries its path like any other. Only a whole
+/// router merged with `RouteSet::delegated` does not: its declaration holds the reason instead,
+/// which the prefix leaves out, so a route such a router had under `/api/v1/` would be missed.
 async fn served(router: &axum::Router, catalog: &RouteCatalog) -> BTreeSet<Operation> {
     let templates: BTreeSet<&str> = catalog
         .all()
-        .filter(|route| !matches!(route.requires, Requires::Delegated(_)))
         .map(|route| route.path.as_str())
         .filter(|path| path.starts_with(API_PREFIX))
         .collect();
@@ -352,6 +355,31 @@ fn a_served_route_the_contract_does_not_describe_is_reported() {
         [format!(
             "the node serves POST /api/v1/repositories/{{}}/actions/sync, which {CONTRACT} \
              does not describe"
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_delegated_route_the_contract_does_not_describe_is_reported() {
+    let path = "/api/v1/uploads/{name}";
+    let router = axum::Router::new().route(path, axum::routing::post(|| async {}));
+    let catalog = RouteCatalog {
+        api: vec![RouteDecl {
+            path: path.to_owned(),
+            requires: Requires::Delegated("fixture engine"),
+        }],
+        // What `RouteSet::delegated` declares: the reason in place of a path.
+        artifacts: vec![RouteDecl {
+            path: "fixture engine".to_owned(),
+            requires: Requires::Delegated("fixture engine"),
+        }],
+    };
+    let served = served(&router, &catalog).await;
+    let found = disagreements(&BTreeMap::new(), &served, &BTreeMap::new());
+    assert_eq!(
+        found,
+        [format!(
+            "the node serves POST /api/v1/uploads/{{}}, which {CONTRACT} does not describe"
         )]
     );
 }
