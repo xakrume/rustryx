@@ -451,7 +451,10 @@ fn management_modules(
             blob_stores: Arc::clone(&repos.blob_stores),
             blobs: Arc::clone(&repos.blobs),
             audit: Arc::clone(&repos.audit_read),
+            tokens: Arc::clone(&repos.tokens),
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
+            clock: Arc::clone(&repos.clock),
+            base_url_configured: config.server.base_url.is_some(),
         })),
         Arc::new(settings::SettingsModule::new(config)),
         Arc::new(projects::ProjectsModule::new(projects::ProjectsDeps {

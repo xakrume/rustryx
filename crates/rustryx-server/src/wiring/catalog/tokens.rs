@@ -21,6 +21,9 @@ use crate::wiring::mutation_audit::{AuditedCaller, Change, Unrecorded};
 /// every scope.
 const MAX_TOKEN_SCOPES: usize = 64;
 
+/// `state` of a token that can be used.
+const ACTIVE: &str = "active";
+
 #[derive(Debug, Deserialize)]
 pub(super) struct TokenBody {
     name: String,
@@ -110,17 +113,24 @@ async fn withdraw(api: &CatalogApi, token: &ApiToken, unrecorded: Unrecorded) ->
     }
 }
 
-fn token_view(token: &ApiToken, user: Option<&User>) -> Value {
-    let state = if token.revoked_at.is_some() {
+/// The `state` of a token in the contract. A token is expired from the instant `expires_at`
+/// on, the same boundary the authenticator refuses it at.
+fn token_state(token: &ApiToken, now: OffsetDateTime) -> &'static str {
+    if token.revoked_at.is_some() {
         "revoked"
-    } else if token
-        .expires_at
-        .is_some_and(|expires| expires < OffsetDateTime::now_utc())
-    {
+    } else if token.expires_at.is_some_and(|expires| expires <= now) {
         "expired"
     } else {
-        "active"
-    };
+        ACTIVE
+    }
+}
+
+/// True for a token the list shows as `active`: neither revoked nor expired at `now`.
+pub(in crate::wiring) fn token_is_active(token: &ApiToken, now: OffsetDateTime) -> bool {
+    token_state(token, now) == ACTIVE
+}
+
+fn token_view(token: &ApiToken, user: Option<&User>) -> Value {
     json!({
         "id": token.id.to_string(),
         "user_id": token.user_id.to_string(),
@@ -132,7 +142,7 @@ fn token_view(token: &ApiToken, user: Option<&User>) -> Value {
         "last_used_at": token.last_used_at.map(stamp),
         "created_at": stamp(token.created_at),
         "kind": "personal",
-        "state": state,
+        "state": token_state(token, OffsetDateTime::now_utc()),
         "owner": user.map(|user| json!({
             "id": user.id.to_string(),
             "username": user.username,

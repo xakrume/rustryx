@@ -7,22 +7,28 @@ use rustryx_api::{ApiSettings, AppState, RouterBuilder};
 use rustryx_core::audit::{AuditEvent, AuditKind};
 use rustryx_core::error::AuthError;
 use rustryx_core::identity::{
-    Action, AuthContext, AuthMethod, Credentials, Principal, RoleRef, UserSource,
+    Action, ApiToken, AuthContext, AuthMethod, Credentials, Principal, RoleRef, UserSource,
 };
-use rustryx_core::ids::RoleId;
+use rustryx_core::ids::{ApiTokenId, RoleId, UserId};
 use rustryx_core::model::{NewAsset, RepoFormat, RepoType};
 use rustryx_core::ports::{
     AssetRepo, AuditSink, Authenticator, Decision, RbacChecker, RepositoryRepo, ResourceRef,
+    TokenRepo,
 };
-use rustryx_testkit::MemStore;
 use rustryx_testkit::fixtures::{blob_record, repository};
-use serde_json::Value;
+use rustryx_testkit::{FixedClock, MemStore};
+use serde_json::{Value, json};
+use time::macros::datetime;
+use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 
 use super::{DashboardDeps, DashboardModule};
 
 const ADMIN: &str = "Basic YWRtaW46eA==";
 const READER: &str = "Basic cmVhZGVyOng=";
+
+/// The time of every request.
+const NOW: OffsetDateTime = datetime!(2026-12-06 06:00 UTC);
 
 struct Gate;
 
@@ -56,7 +62,9 @@ impl RbacChecker for Gate {
 }
 
 /// `admin` holds `nx-admin`; `reader` is a signed in account without it.
-struct TwoAccounts;
+struct TwoAccounts {
+    admin_id: Option<UserId>,
+}
 
 #[async_trait]
 impl Authenticator for TwoAccounts {
@@ -71,10 +79,13 @@ impl Authenticator for TwoAccounts {
         let mut principal =
             Principal::new(username.clone(), UserSource::Local, AuthMethod::BasicLocal);
         match username.as_str() {
-            "admin" => principal.roles.push(RoleRef {
-                id: RoleId::generate(),
-                name: "nx-admin".to_owned(),
-            }),
+            "admin" => {
+                principal.user_id = self.admin_id;
+                principal.roles.push(RoleRef {
+                    id: RoleId::generate(),
+                    name: "nx-admin".to_owned(),
+                });
+            }
             "reader" => {}
             _ => return Err(AuthError::InvalidCredentials),
         }
@@ -82,8 +93,37 @@ impl Authenticator for TwoAccounts {
     }
 }
 
-/// One raw repository that holds a 100 byte file, and one audit event.
+/// What the setup checklist depends on.
+#[derive(Default)]
+struct Node {
+    base_url_configured: bool,
+    admin_id: Option<UserId>,
+    tokens: Vec<ApiToken>,
+}
+
+/// A token of `owner` that never expires and is not revoked.
+fn token(owner: UserId) -> ApiToken {
+    let id = ApiTokenId::generate();
+    ApiToken {
+        id,
+        user_id: owner,
+        name: "ci".to_owned(),
+        token_hash: format!("hash-{id}"),
+        display_prefix: "ryx_AbCd".to_owned(),
+        scopes: Vec::new(),
+        expires_at: None,
+        revoked_at: None,
+        last_used_at: None,
+        created_at: NOW - Duration::days(2),
+    }
+}
+
 async fn app() -> axum::Router {
+    app_with(Node::default()).await
+}
+
+/// One raw repository that holds a 100 byte file, one audit event, and the tokens of `node`.
+async fn app_with(node: Node) -> axum::Router {
     let store = MemStore::with_builtin_roles().with_default_blob_store();
     let repo = repository("raw-hosted", RepoFormat::Raw, RepoType::Hosted);
     RepositoryRepo::create(&store, &repo).await.expect("repo");
@@ -100,19 +140,27 @@ async fn app() -> axum::Router {
     )
     .await
     .expect("audit");
+    for token in &node.tokens {
+        TokenRepo::create(&store, token).await.expect("token");
+    }
     let gate = Arc::new(Gate);
     let module = DashboardModule::new(DashboardDeps {
         repositories: Arc::new(store.clone()),
         blob_stores: Arc::new(store.clone()),
         blobs: Arc::new(store.clone()),
-        audit: Arc::new(store),
+        audit: Arc::new(store.clone()),
+        tokens: Arc::new(store),
         rbac: gate.clone(),
+        clock: Arc::new(FixedClock::new(NOW)),
+        base_url_configured: node.base_url_configured,
     });
     let mut settings = ApiSettings::default();
     settings.require_https = false;
     let state = AppState::unwired()
         .with_settings(settings)
-        .with_authenticator(Arc::new(TwoAccounts))
+        .with_authenticator(Arc::new(TwoAccounts {
+            admin_id: node.admin_id,
+        }))
         .with_rbac(gate);
     RouterBuilder::new(state).module(Arc::new(module)).build()
 }
@@ -168,4 +216,113 @@ async fn an_anonymous_caller_sees_only_the_repository_counts() {
     assert_eq!(body["public_only"], true);
     assert!(body["storage"].is_null());
     assert!(body["recent_activity"].is_null());
+}
+
+/// The checklist step `id`, as the administrator of `node` sees it.
+async fn step(node: Node, id: &str) -> Value {
+    let router = app_with(node).await;
+    let (status, body) = summary(&router, Some(ADMIN)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["setup_checklist"]
+        .as_array()
+        .expect("checklist")
+        .iter()
+        .find(|step| step["id"] == id)
+        .cloned()
+        .expect("step")
+}
+
+/// `create_token.done` for an administrator with the account `admin` and these tokens stored.
+async fn token_step_done(admin: UserId, tokens: Vec<ApiToken>) -> Value {
+    let node = Node {
+        admin_id: Some(admin),
+        tokens,
+        ..Node::default()
+    };
+    step(node, "create_token").await["done"].clone()
+}
+
+#[tokio::test]
+async fn the_base_url_step_follows_the_configuration_and_links_to_the_settings_page() {
+    for configured in [false, true] {
+        let node = Node {
+            base_url_configured: configured,
+            ..Node::default()
+        };
+        assert_eq!(
+            step(node, "set_base_url").await,
+            json!({ "id": "set_base_url", "done": configured, "link": "/admin/settings" })
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_active_token_of_the_administrator_completes_the_token_step() {
+    let admin = UserId::generate();
+    assert_eq!(token_step_done(admin, vec![token(admin)]).await, true);
+
+    let expires_later = ApiToken {
+        expires_at: Some(NOW + Duration::hours(1)),
+        ..token(admin)
+    };
+    let revoked = ApiToken {
+        revoked_at: Some(NOW - Duration::hours(1)),
+        ..token(admin)
+    };
+    assert_eq!(
+        token_step_done(admin, vec![revoked, expires_later]).await,
+        true
+    );
+}
+
+#[tokio::test]
+async fn the_token_step_is_open_without_a_token() {
+    assert_eq!(token_step_done(UserId::generate(), Vec::new()).await, false);
+}
+
+#[tokio::test]
+async fn a_revoked_token_leaves_the_token_step_open() {
+    let admin = UserId::generate();
+    let revoked = ApiToken {
+        expires_at: Some(NOW + Duration::hours(1)),
+        revoked_at: Some(NOW - Duration::hours(1)),
+        ..token(admin)
+    };
+    assert_eq!(token_step_done(admin, vec![revoked]).await, false);
+}
+
+#[tokio::test]
+async fn an_expired_token_leaves_the_token_step_open() {
+    let admin = UserId::generate();
+    let expired = ApiToken {
+        expires_at: Some(NOW - Duration::hours(1)),
+        ..token(admin)
+    };
+    assert_eq!(token_step_done(admin, vec![expired]).await, false);
+}
+
+/// The authenticator refuses a token from the instant it expires, so the step does too.
+#[tokio::test]
+async fn a_token_that_expires_at_this_instant_leaves_the_token_step_open() {
+    let admin = UserId::generate();
+    let expiring = ApiToken {
+        expires_at: Some(NOW),
+        ..token(admin)
+    };
+    assert_eq!(token_step_done(admin, vec![expiring]).await, false);
+}
+
+#[tokio::test]
+async fn a_token_of_another_account_leaves_the_token_step_open() {
+    let tokens = vec![token(UserId::generate())];
+    assert_eq!(token_step_done(UserId::generate(), tokens).await, false);
+}
+
+#[tokio::test]
+async fn an_administrator_without_an_account_id_has_no_token() {
+    let node = Node {
+        tokens: vec![token(UserId::generate())],
+        ..Node::default()
+    };
+    assert_eq!(step(node, "create_token").await["done"], false);
 }

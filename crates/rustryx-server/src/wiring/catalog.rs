@@ -39,6 +39,8 @@ mod routing_rules;
 mod tokens;
 mod users;
 
+pub(super) use tokens::token_is_active;
+
 /// Ports the menu routes read.
 pub struct CatalogDeps {
     /// Accounts.
