@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { extractOperations, resolveRef } from './openapi-examples.mjs'
+import { extractDeferred, extractOperations, resolveRef } from './openapi-examples.mjs'
 
 const spec = {
   security: [{ sessionCookie: [] }],
@@ -30,7 +30,13 @@ const spec = {
       },
     },
     '/api/v1/things/{id}': {
-      delete: { operationId: 'deleteThing', responses: { 204: { description: 'gone' } } },
+      parameters: [{ $ref: '#/components/parameters/IfMatch' }],
+      delete: {
+        operationId: 'deleteThing',
+        parameters: [{ $ref: '#/components/parameters/IfMatchOptional' }],
+        responses: { 204: { description: 'gone' } },
+      },
+      patch: { operationId: 'patchThing', responses: { 204: { description: 'changed' } } },
       get: {
         operationId: 'getThing',
         responses: {
@@ -51,6 +57,10 @@ const spec = {
     schemas: {
       ThingPage: { example: { items: [{ id: 1 }], next: null } },
       Thing: { example: { id: 1 } },
+    },
+    parameters: {
+      IfMatch: { name: 'If-Match', in: 'header', required: true },
+      IfMatchOptional: { name: 'If-Match', in: 'header' },
     },
     responses: { Boom: { description: 'x' } },
   },
@@ -84,8 +94,39 @@ describe('extractOperations', () => {
     expect(byId.createThing?.anonymous).toBe(false)
   })
 
+  it('records where If-Match is required, optional or not declared', () => {
+    expect(byId.patchThing?.ifMatch).toBe('required')
+    // The parameter of the operation wins over the one of its path.
+    expect(byId.deleteThing?.ifMatch).toBe('optional')
+    expect(byId.createThing).not.toHaveProperty('ifMatch')
+  })
+
   it('must_not_follow_a_reference_outside_the_document', () => {
     expect(() => resolveRef(spec, 'https://evil.example/schema.json')).toThrow()
     expect(() => resolveRef(spec, '#/components/schemas/Missing')).toThrow()
+  })
+})
+
+describe('extractDeferred', () => {
+  it('adds the method and path of the contract, in the order of the contract', () => {
+    const list = {
+      deferred: [
+        { issue: 7, operations: ['noExample', 'createThing'] },
+        { issue: 9, operations: ['deleteThing'] },
+      ],
+    }
+    expect(extractDeferred(spec, list)).toEqual([
+      { operationId: 'createThing', method: 'post', path: '/api/v1/things', issue: 7 },
+      { operationId: 'noExample', method: 'put', path: '/api/v1/things/{id}', issue: 7 },
+      { operationId: 'deleteThing', method: 'delete', path: '/api/v1/things/{id}', issue: 9 },
+    ])
+  })
+
+  it('must_not_accept_an_unknown_or_repeated_operation_or_a_file_without_the_list', () => {
+    const unknown = { deferred: [{ issue: 7, operations: ['gone'] }] }
+    expect(() => extractDeferred(spec, unknown)).toThrow(/not in the contract: gone/)
+    const twice = { deferred: [{ issue: 7, operations: ['getThing', 'getThing'] }] }
+    expect(() => extractDeferred(spec, twice)).toThrow(/deferred twice: getThing/)
+    expect(() => extractDeferred(spec, {})).toThrow(/deferred/)
   })
 })

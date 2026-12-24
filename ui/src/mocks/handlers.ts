@@ -1,6 +1,7 @@
 import { delay, http, type HttpHandler } from 'msw'
 import { requireSession } from './auth-guard'
 import { MOCK_PASSWORD, MOCK_USERS } from './data'
+import { deferredHandler } from './deferred-handler'
 import { generatedHandlers } from './generated-handlers'
 import { problem } from './problem'
 import { json, LATENCY_MS, visibleRepositories } from './store'
@@ -182,10 +183,12 @@ const featureModules = import.meta.glob<{ handlers: HttpHandler[] }>('../feature
 const featureHandlers = Object.values(featureModules).flatMap((module) => module.handlers)
 
 /**
- * First match wins, so the order is the priority: a feature may override the core flows, the
- * core flows override the generated examples, and the generated examples answer the rest.
+ * First match wins, so the order is the priority: an operation the node does not serve yet is
+ * refused before any mock of it can answer, a feature may override the core flows, the core
+ * flows override the generated examples, and the generated examples answer the rest.
  */
 export const handlers: HttpHandler[] = [
+  deferredHandler(),
   ...featureHandlers,
   ...authHandlers,
   ...dataHandlers,

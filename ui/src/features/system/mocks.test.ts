@@ -3,6 +3,7 @@ import { api } from '@/api/client'
 import { setCsrfToken } from '@/api/csrf'
 import { handlers } from '@/mocks/handlers'
 import { readSession, startSession } from '@/mocks/session'
+import { serveDeferred } from '@/test/deferred'
 import { server } from '@/test/server'
 import { resetBlobStoreMock } from '@/features/blob-stores/mocks'
 import { resetCleanupMock } from '@/features/cleanup/mocks'
@@ -35,6 +36,15 @@ beforeEach(() => {
   resetRoutingMock()
   resetSettingsMock()
   resetTasksMock()
+  serveDeferred(
+    'createRoutingRule',
+    'getRoutingRule',
+    'updateRoutingRule',
+    'deleteRoutingRule',
+    'validateRoutingPatterns',
+    'testDraftRoutingRule',
+    'testRoutingRule',
+  )
 })
 
 describe('administration mock guards', () => {

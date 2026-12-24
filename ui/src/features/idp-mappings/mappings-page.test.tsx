@@ -3,10 +3,19 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { identity, resetIdentity } from '@/features/roles/mock-store'
+import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import '@/features/roles/test-timeouts'
 
-beforeEach(() => resetIdentity())
+beforeEach(() => {
+  resetIdentity()
+  serveDeferred(
+    'createIdpGroupMapping',
+    'updateIdpGroupMapping',
+    'deleteIdpGroupMapping',
+    'testIdpGroupMappings',
+  )
+})
 
 const inMain = async () => within(await screen.findByRole('main'))
 const MAPPING = (group: string) => identity().mappings.find((m) => m.external_group === group)

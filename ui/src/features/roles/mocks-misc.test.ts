@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { nth } from '@/test/api-json'
+import { serveDeferred } from '@/test/deferred'
 import { commit, identity } from './mock-store'
 import { call, protectRepositories, useIdentityMock } from './test-support'
 
@@ -7,6 +8,13 @@ let restore: () => void
 beforeEach(() => {
   useIdentityMock()
   restore = protectRepositories()
+  serveDeferred(
+    'updateAnonymousAccess',
+    'setAnonymousRepositories',
+    'createRole',
+    'getAuditEvent',
+    'exportAuditEvents',
+  )
 })
 afterEach(() => restore())
 

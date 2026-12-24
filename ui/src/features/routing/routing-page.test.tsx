@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mockId } from '@/features/system/mock-kit'
+import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import { resetRoutingMock } from './mocks'
 
@@ -19,7 +20,17 @@ const envelope = (code: string, message: string, status: number, details?: unkno
 const BLOCK_INTERNAL = mockId(9, 1)
 const FREE_RULE = mockId(9, 3)
 
-beforeEach(() => resetRoutingMock())
+beforeEach(() => {
+  resetRoutingMock()
+  serveDeferred(
+    'createRoutingRule',
+    'getRoutingRule',
+    'updateRoutingRule',
+    'deleteRoutingRule',
+    'validateRoutingPatterns',
+    'testDraftRoutingRule',
+  )
+})
 
 describe('routing rule list', () => {
   it('lists the rules with mode in words, patterns and assigned repositories', async () => {

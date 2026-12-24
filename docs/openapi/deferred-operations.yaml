@@ -9,8 +9,11 @@
 #   - a listed operation is served, or the contract no longer has it;
 #   - the node serves a route under /api/v1 that the contract does not describe.
 #
-# The mock of the web UI still answers these operations, so a page that works against the mock
-# may fail against a node.
+# The mock of the web UI answers these operations the way the node does: 405 with `Allow` when the
+# node serves the path with another method, 404 `route_not_found` otherwise. Its copy of this list
+# is generated: after an edit here run `npm run gen:api` in ui/ and commit the result, or the CI
+# job `ui` fails. Tests that opted into a removed operation (`serveDeferred`) fail until they drop
+# it. See docs/ui-architecture.md, section 4.1.
 deferred:
 # TEN-04: project robots (4)
 - issue: 14

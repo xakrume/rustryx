@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { createApiClient } from '@/api/client'
 import { setCsrfToken } from '@/api/csrf'
+import { serveDeferred } from '@/test/deferred'
 import { server } from '@/test/server'
+import { deferredOperations, operations } from './contract'
+import { DEFERRED_SWITCH } from './deferred-handler'
 import { handlers } from './handlers'
 import { readSession } from './session'
 
@@ -54,9 +57,9 @@ describe('mock API', () => {
     server.use(...handlers)
     await signIn()
     setCsrfToken('wrong')
-    const bad = await api().POST('/api/v1/me/actions/sign-out-everywhere')
+    const bad = await api().POST('/api/v1/auth/session/refresh')
     // The client repairs a csrf_rejected once by asking /auth/csrf, so the retry succeeds.
-    expect(bad.response.status).toBe(204)
+    expect(bad.response.status).toBe(200)
   })
 
   it('pages the repository list with opaque keyset tokens, filters and sorts', async () => {
@@ -124,22 +127,56 @@ describe('mock API', () => {
     expect(roles.data?.items.length).toBeGreaterThan(0)
   })
 
-  it('requires If-Match on PUT and answers 412 for a stale ETag', async () => {
+  it('requires If-Match where the contract does and answers 412 for a stale ETag', async () => {
     server.use(...handlers)
     await signIn()
-    const missing = await api().PUT('/api/v1/roles/{role_id}', {
+    const path = { project_id: '0192f6c4-5a1e-7000-8000-0000000000c9' }
+    const missing = await api().PATCH('/api/v1/projects/{project_id}', {
       // The generated types require the header; a client bug is exactly omitting it.
-      params: { path: { role_id: '0192f6c4-5a1e-7000-8000-00000000000b' }, header: {} as never },
+      params: { path, header: {} as never },
       body: {} as never,
     })
     expect(missing.response.status).toBe(428)
-    const stale = await api().PUT('/api/v1/roles/{role_id}', {
-      params: {
-        path: { role_id: '0192f6c4-5a1e-7000-8000-00000000000b' },
-        header: { 'If-Match': '"stale"' },
-      },
+    const stale = await api().PATCH('/api/v1/projects/{project_id}', {
+      params: { path, header: { 'If-Match': '"stale"' } },
       body: {} as never,
     })
     expect(stale.response.status).toBe(412)
+  })
+
+  it('must_not_ask_for_if_match_where_the_contract_does_not_declare_it', async () => {
+    server.use(...handlers)
+    await signIn()
+    const { response } = await api().PUT('/api/v1/repositories/{name}/actions/sync-filter', {
+      params: { path: { name: 'rpm-proxy' } },
+      body: {} as never,
+    })
+    expect(response.status).toBe(200)
+  })
+})
+
+describe('operations the node does not serve yet', () => {
+  it('must_not_answer_a_deferred_operation_better_than_the_node_does', async () => {
+    server.use(...handlers)
+    const deferred = new Set(deferredOperations.map((op) => op.operationId))
+    const urlOf = (path: string) => `${BASE}${path.replace(/\{[^}]+\}/g, 'x')}`
+    const served = new Set(
+      operations.filter((op) => !deferred.has(op.operationId)).map((op) => urlOf(op.path)),
+    )
+    for (const { operationId, method, path } of deferredOperations) {
+      const url = urlOf(path)
+      const response = await fetch(url, { method: method.toUpperCase() })
+      const { error } = (await response.json()) as { error: { code: string } }
+      expect({ operationId, status: response.status, code: error.code }).toEqual(
+        served.has(url)
+          ? { operationId, status: 405, code: 'method_not_allowed' }
+          : { operationId, status: 404, code: 'route_not_found' },
+      )
+    }
+  })
+
+  it('must_not_let_a_test_opt_into_an_operation_that_is_not_deferred', () => {
+    expect(() => serveDeferred('listRepositories')).toThrow(/listRepositories/)
+    expect(window.sessionStorage.getItem(DEFERRED_SWITCH)).toBeNull()
   })
 })

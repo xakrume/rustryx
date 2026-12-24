@@ -28,6 +28,8 @@ export const test = base.extend<{ problems: string[] }>({
           window.__cspViolations ??= []
           window.__cspViolations.push(`${event.violatedDirective}: ${event.blockedURI}`)
         })
+        // The specs cover pages whose operations the node does not serve yet (src/mocks).
+        window.sessionStorage.setItem('ryx-mock-deferred', '*')
       })
       await use(problems)
       const violations = await page.evaluate(() => window.__cspViolations ?? []).catch(() => [])

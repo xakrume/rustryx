@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { resetContent } from '@/features/components/mock-content'
+import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import { repositories } from '@/mocks/store'
 import { bumpVersion, replaceRepository, resetRepositories } from './mock-state'
@@ -16,6 +17,7 @@ configure({ asyncUtilTimeout: 10_000 })
 beforeEach(() => {
   resetRepositories()
   resetContent()
+  serveDeferred('patchRepository')
 })
 
 describe('repository detail', () => {

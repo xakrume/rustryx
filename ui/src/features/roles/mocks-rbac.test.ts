@@ -1,8 +1,30 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { nth } from '@/test/api-json'
+import { serveDeferred } from '@/test/deferred'
 import { call, idOf, readEtag, useIdentityMock } from './test-support'
 
-beforeEach(() => useIdentityMock())
+beforeEach(() => {
+  useIdentityMock()
+  serveDeferred(
+    'createRole',
+    'getRole',
+    'updateRole',
+    'deleteRole',
+    'getRoleEffectivePrivileges',
+    'createPrivilege',
+    'getPrivilege',
+    'updatePrivilege',
+    'deletePrivilege',
+    'createContentSelector',
+    'getContentSelector',
+    'updateContentSelector',
+    'deleteContentSelector',
+    'validateContentSelector',
+    'testContentSelector',
+    'previewContentSelector',
+    'getSelectorLanguage',
+  )
+})
 
 async function roleId(name: string): Promise<string> {
   return idOf(name, (await call('GET', '/api/v1/roles')).json.items)

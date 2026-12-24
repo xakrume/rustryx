@@ -3,12 +3,16 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { identity, resetIdentity } from '@/features/roles/mock-store'
+import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import { meBody } from '@/mocks/session'
 import { readSession } from '@/mocks/session'
 import '@/features/roles/test-timeouts'
 
-beforeEach(() => resetIdentity())
+beforeEach(() => {
+  resetIdentity()
+  serveDeferred('changeMyPassword', 'signOutEverywhere')
+})
 
 const inMain = async () => within(await screen.findByRole('main'))
 const NEW_PASSWORD = 'a brand new password 1'

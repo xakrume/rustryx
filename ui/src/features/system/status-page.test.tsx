@@ -2,6 +2,7 @@ import { configure, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 
 // The whole suite runs in parallel workers: the first render of a page loads a route chunk and
@@ -16,7 +17,10 @@ const envelope = (code: string, message: string, status: number) =>
 
 const scenario = (name: string) => window.sessionStorage.setItem('ryx-mock-status', name)
 
-beforeEach(() => window.sessionStorage.removeItem('ryx-mock-status'))
+beforeEach(() => {
+  window.sessionStorage.removeItem('ryx-mock-status')
+  serveDeferred('listNodes', 'getSystemInfoDetails', 'getMetricsSummary')
+})
 
 async function readiness() {
   const card = (await screen.findByRole('heading', { name: 'Readiness of this node' })).closest(

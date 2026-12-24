@@ -604,6 +604,7 @@
    "path": "/api/v1/users/{user_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-000000000005",
     "username": "alice",
@@ -644,7 +645,8 @@
    "method": "delete",
    "path": "/api/v1/users/{user_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "setUserRoles",
@@ -652,6 +654,7 @@
    "path": "/api/v1/users/{user_id}/roles",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-000000000005",
     "username": "alice",
@@ -802,6 +805,7 @@
    "path": "/api/v1/privileges/{privilege_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-000000000047",
     "name": "maven-releases-write",
@@ -831,7 +835,8 @@
    "method": "delete",
    "path": "/api/v1/privileges/{privilege_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "listRoles",
@@ -946,6 +951,7 @@
    "path": "/api/v1/roles/{role_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-00000000000c",
     "name": "maven-publishers",
@@ -979,7 +985,8 @@
    "method": "delete",
    "path": "/api/v1/roles/{role_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "getRoleEffectivePrivileges",
@@ -1157,6 +1164,7 @@
    "path": "/api/v1/content-selectors/{selector_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-000000000051",
     "name": "internal-libs",
@@ -1176,7 +1184,8 @@
    "method": "delete",
    "path": "/api/v1/content-selectors/{selector_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "listIdpGroupMappings",
@@ -1249,6 +1258,7 @@
    "path": "/api/v1/idp-group-mappings/{mapping_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-000000000065",
     "provider": "oidc",
@@ -1266,7 +1276,8 @@
    "method": "delete",
    "path": "/api/v1/idp-group-mappings/{mapping_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "getAnonymousAccess",
@@ -1291,6 +1302,7 @@
    "path": "/api/v1/anonymous-access",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "global_enabled": false,
     "global_editable": false,
@@ -1539,6 +1551,7 @@
    "path": "/api/v1/repositories/{name}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-00000000001f",
     "name": "maven-releases",
@@ -1610,7 +1623,8 @@
    "method": "delete",
    "path": "/api/v1/repositories/{name}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "invalidateRepositoryCache",
@@ -1881,6 +1895,7 @@
    "path": "/api/v1/blob-stores/{blob_store_name}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-000000000029",
     "name": "default",
@@ -1911,7 +1926,8 @@
    "method": "delete",
    "path": "/api/v1/blob-stores/{blob_store_name}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "getBlobStoreUsage",
@@ -2188,7 +2204,8 @@
    "method": "delete",
    "path": "/api/v1/components/{component_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "listAssets",
@@ -2261,7 +2278,8 @@
    "method": "delete",
    "path": "/api/v1/assets/{asset_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "getRepositoryTree",
@@ -2508,6 +2526,7 @@
    "path": "/api/v1/cleanup-policies/{policy_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-00000000006f",
     "name": "maven-old-snapshots",
@@ -2545,7 +2564,8 @@
    "method": "delete",
    "path": "/api/v1/cleanup-policies/{policy_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "previewCleanupPolicy",
@@ -2795,6 +2815,7 @@
    "path": "/api/v1/routing-rules/{rule_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-000000000079",
     "name": "block-snapshots",
@@ -2820,7 +2841,8 @@
    "method": "delete",
    "path": "/api/v1/routing-rules/{rule_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "testRoutingRule",
@@ -3003,6 +3025,7 @@
    "path": "/api/v1/tasks/{task_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-000000000097",
     "name": "Blob garbage collection",
@@ -3053,7 +3076,8 @@
    "method": "delete",
    "path": "/api/v1/tasks/{task_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "listTaskRuns",
@@ -3401,6 +3425,7 @@
    "path": "/api/v1/settings/{section}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "section": "security",
     "values": {
@@ -3536,6 +3561,7 @@
    "path": "/api/v1/projects/{project_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-0000000000c9",
     "name": "payments",
@@ -3562,7 +3588,8 @@
    "method": "delete",
    "path": "/api/v1/projects/{project_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "listProjectRepositories",
@@ -3758,6 +3785,7 @@
    "path": "/api/v1/projects/{project_id}/members/{member_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-0000000000d3",
     "type": "group",
@@ -3978,6 +4006,7 @@
    "path": "/api/v1/labels/{label_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-0000000000dd",
     "name": "release-2026-10",
@@ -3995,7 +4024,8 @@
    "method": "delete",
    "path": "/api/v1/labels/{label_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "listRetentionPolicies",
@@ -4134,6 +4164,7 @@
    "path": "/api/v1/retention-policies/{policy_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-0000000000e7",
     "scope": {
@@ -4175,7 +4206,8 @@
    "method": "delete",
    "path": "/api/v1/retention-policies/{policy_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "dryRunRetentionPolicy",
@@ -4337,6 +4369,7 @@
    "path": "/api/v1/immutability-rules/{rule_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-0000000000f1",
     "scope": {
@@ -4363,7 +4396,8 @@
    "method": "delete",
    "path": "/api/v1/immutability-rules/{rule_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "testImmutabilityRules",
@@ -4427,6 +4461,7 @@
    "path": "/api/v1/quotas/{quota_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-0000000000fb",
     "scope": {
@@ -4584,6 +4619,7 @@
    "path": "/api/v1/scanners/{scanner_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-00000000012d",
     "name": "trivy",
@@ -4614,7 +4650,8 @@
    "method": "delete",
    "path": "/api/v1/scanners/{scanner_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "testScanner",
@@ -5224,6 +5261,7 @@
    "path": "/api/v1/webhooks/{webhook_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-000000000169",
     "name": "ci-notify",
@@ -5249,7 +5287,8 @@
    "method": "delete",
    "path": "/api/v1/webhooks/{webhook_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "rotateWebhookSecret",
@@ -5420,6 +5459,7 @@
    "path": "/api/v1/registries/{registry_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-00000000017d",
     "name": "docker-hub",
@@ -5441,7 +5481,8 @@
    "method": "delete",
    "path": "/api/v1/registries/{registry_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "testRegistry",
@@ -5574,6 +5615,7 @@
    "path": "/api/v1/replication-rules/{rule_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-000000000187",
     "name": "payments-to-dr",
@@ -5609,7 +5651,8 @@
    "method": "delete",
    "path": "/api/v1/replication-rules/{rule_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "runReplicationRule",
@@ -5877,6 +5920,7 @@
    "path": "/api/v1/trust-policies/{policy_id}",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "id": "0192f6c4-5a1e-7000-8000-0000000001af",
     "scope": {
@@ -5908,7 +5952,8 @@
    "method": "delete",
    "path": "/api/v1/trust-policies/{policy_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "listGcRuns",
@@ -6105,7 +6150,8 @@
    "method": "delete",
    "path": "/api/v1/trusted-certificates/{certificate_id}",
    "status": 204,
-   "anonymous": false
+   "anonymous": false,
+   "ifMatch": "optional"
   },
   {
    "operationId": "listNodes",
@@ -6287,6 +6333,7 @@
    "path": "/api/v1/blob-stores/{blob_store_name}/members",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "fill_policy": "round_robin",
     "members": [
@@ -6362,6 +6409,7 @@
    "path": "/api/v1/auth/providers/oidc",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "source": "file",
     "editable": false,
@@ -6412,6 +6460,7 @@
    "path": "/api/v1/auth/providers/ldap",
    "status": 200,
    "anonymous": false,
+   "ifMatch": "required",
    "example": {
     "source": "file",
     "editable": false,
@@ -6533,6 +6582,1088 @@
     "log_available": true,
     "log_expires_at": "2026-11-23T09:15:30Z"
    }
+  }
+ ],
+ "deferred": [
+  {
+   "operationId": "changeMyPassword",
+   "method": "put",
+   "path": "/api/v1/me/password",
+   "issue": 61
+  },
+  {
+   "operationId": "signOutEverywhere",
+   "method": "post",
+   "path": "/api/v1/me/actions/sign-out-everywhere",
+   "issue": 61
+  },
+  {
+   "operationId": "revokeMyToken",
+   "method": "post",
+   "path": "/api/v1/me/tokens/{token_id}/actions/revoke",
+   "issue": 61
+  },
+  {
+   "operationId": "listApiTokens",
+   "method": "get",
+   "path": "/api/v1/api-tokens",
+   "issue": 61
+  },
+  {
+   "operationId": "createRobotToken",
+   "method": "post",
+   "path": "/api/v1/api-tokens",
+   "issue": 14
+  },
+  {
+   "operationId": "getApiToken",
+   "method": "get",
+   "path": "/api/v1/api-tokens/{token_id}",
+   "issue": 61
+  },
+  {
+   "operationId": "revokeApiToken",
+   "method": "post",
+   "path": "/api/v1/api-tokens/{token_id}/actions/revoke",
+   "issue": 61
+  },
+  {
+   "operationId": "createUser",
+   "method": "post",
+   "path": "/api/v1/users",
+   "issue": 60
+  },
+  {
+   "operationId": "getUser",
+   "method": "get",
+   "path": "/api/v1/users/{user_id}",
+   "issue": 60
+  },
+  {
+   "operationId": "patchUser",
+   "method": "patch",
+   "path": "/api/v1/users/{user_id}",
+   "issue": 60
+  },
+  {
+   "operationId": "deleteUser",
+   "method": "delete",
+   "path": "/api/v1/users/{user_id}",
+   "issue": 60
+  },
+  {
+   "operationId": "setUserRoles",
+   "method": "put",
+   "path": "/api/v1/users/{user_id}/roles",
+   "issue": 60
+  },
+  {
+   "operationId": "resetUserPassword",
+   "method": "post",
+   "path": "/api/v1/users/{user_id}/actions/reset-password",
+   "issue": 60
+  },
+  {
+   "operationId": "signOutUser",
+   "method": "post",
+   "path": "/api/v1/users/{user_id}/actions/sign-out",
+   "issue": 60
+  },
+  {
+   "operationId": "createPrivilege",
+   "method": "post",
+   "path": "/api/v1/privileges",
+   "issue": 60
+  },
+  {
+   "operationId": "getPrivilege",
+   "method": "get",
+   "path": "/api/v1/privileges/{privilege_id}",
+   "issue": 60
+  },
+  {
+   "operationId": "updatePrivilege",
+   "method": "put",
+   "path": "/api/v1/privileges/{privilege_id}",
+   "issue": 60
+  },
+  {
+   "operationId": "deletePrivilege",
+   "method": "delete",
+   "path": "/api/v1/privileges/{privilege_id}",
+   "issue": 60
+  },
+  {
+   "operationId": "createRole",
+   "method": "post",
+   "path": "/api/v1/roles",
+   "issue": 60
+  },
+  {
+   "operationId": "getRole",
+   "method": "get",
+   "path": "/api/v1/roles/{role_id}",
+   "issue": 60
+  },
+  {
+   "operationId": "updateRole",
+   "method": "put",
+   "path": "/api/v1/roles/{role_id}",
+   "issue": 60
+  },
+  {
+   "operationId": "deleteRole",
+   "method": "delete",
+   "path": "/api/v1/roles/{role_id}",
+   "issue": 60
+  },
+  {
+   "operationId": "getRoleEffectivePrivileges",
+   "method": "get",
+   "path": "/api/v1/roles/{role_id}/effective-privileges",
+   "issue": 60
+  },
+  {
+   "operationId": "createContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors",
+   "issue": 63
+  },
+  {
+   "operationId": "validateContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors/validate",
+   "issue": 63
+  },
+  {
+   "operationId": "testContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors/test",
+   "issue": 63
+  },
+  {
+   "operationId": "previewContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors/preview",
+   "issue": 63
+  },
+  {
+   "operationId": "getSelectorLanguage",
+   "method": "get",
+   "path": "/api/v1/content-selectors/language",
+   "issue": 63
+  },
+  {
+   "operationId": "getContentSelector",
+   "method": "get",
+   "path": "/api/v1/content-selectors/{selector_id}",
+   "issue": 63
+  },
+  {
+   "operationId": "updateContentSelector",
+   "method": "put",
+   "path": "/api/v1/content-selectors/{selector_id}",
+   "issue": 63
+  },
+  {
+   "operationId": "deleteContentSelector",
+   "method": "delete",
+   "path": "/api/v1/content-selectors/{selector_id}",
+   "issue": 63
+  },
+  {
+   "operationId": "createIdpGroupMapping",
+   "method": "post",
+   "path": "/api/v1/idp-group-mappings",
+   "issue": 63
+  },
+  {
+   "operationId": "testIdpGroupMappings",
+   "method": "post",
+   "path": "/api/v1/idp-group-mappings/test",
+   "issue": 63
+  },
+  {
+   "operationId": "updateIdpGroupMapping",
+   "method": "put",
+   "path": "/api/v1/idp-group-mappings/{mapping_id}",
+   "issue": 63
+  },
+  {
+   "operationId": "deleteIdpGroupMapping",
+   "method": "delete",
+   "path": "/api/v1/idp-group-mappings/{mapping_id}",
+   "issue": 63
+  },
+  {
+   "operationId": "updateAnonymousAccess",
+   "method": "put",
+   "path": "/api/v1/anonymous-access",
+   "issue": 63
+  },
+  {
+   "operationId": "setAnonymousRepositories",
+   "method": "put",
+   "path": "/api/v1/anonymous-access/repositories",
+   "issue": 63
+  },
+  {
+   "operationId": "patchRepository",
+   "method": "patch",
+   "path": "/api/v1/repositories/{name}",
+   "issue": 59
+  },
+  {
+   "operationId": "deleteRepository",
+   "method": "delete",
+   "path": "/api/v1/repositories/{name}",
+   "issue": 59
+  },
+  {
+   "operationId": "invalidateRepositoryCache",
+   "method": "post",
+   "path": "/api/v1/repositories/{name}/actions/invalidate-cache",
+   "issue": 59
+  },
+  {
+   "operationId": "setRepositoryBlocked",
+   "method": "post",
+   "path": "/api/v1/repositories/{name}/actions/set-blocked",
+   "issue": 59
+  },
+  {
+   "operationId": "listAssets",
+   "method": "get",
+   "path": "/api/v1/assets",
+   "issue": 62
+  },
+  {
+   "operationId": "getAsset",
+   "method": "get",
+   "path": "/api/v1/assets/{asset_id}",
+   "issue": 62
+  },
+  {
+   "operationId": "deleteAsset",
+   "method": "delete",
+   "path": "/api/v1/assets/{asset_id}",
+   "issue": 62
+  },
+  {
+   "operationId": "createRoutingRule",
+   "method": "post",
+   "path": "/api/v1/routing-rules",
+   "issue": 63
+  },
+  {
+   "operationId": "validateRoutingPatterns",
+   "method": "post",
+   "path": "/api/v1/routing-rules/validate",
+   "issue": 63
+  },
+  {
+   "operationId": "testDraftRoutingRule",
+   "method": "post",
+   "path": "/api/v1/routing-rules/test",
+   "issue": 63
+  },
+  {
+   "operationId": "getRoutingRule",
+   "method": "get",
+   "path": "/api/v1/routing-rules/{rule_id}",
+   "issue": 63
+  },
+  {
+   "operationId": "updateRoutingRule",
+   "method": "put",
+   "path": "/api/v1/routing-rules/{rule_id}",
+   "issue": 63
+  },
+  {
+   "operationId": "deleteRoutingRule",
+   "method": "delete",
+   "path": "/api/v1/routing-rules/{rule_id}",
+   "issue": 63
+  },
+  {
+   "operationId": "testRoutingRule",
+   "method": "post",
+   "path": "/api/v1/routing-rules/{rule_id}/test",
+   "issue": 63
+  },
+  {
+   "operationId": "createTask",
+   "method": "post",
+   "path": "/api/v1/tasks",
+   "issue": 97
+  },
+  {
+   "operationId": "updateTask",
+   "method": "put",
+   "path": "/api/v1/tasks/{task_id}",
+   "issue": 97
+  },
+  {
+   "operationId": "deleteTask",
+   "method": "delete",
+   "path": "/api/v1/tasks/{task_id}",
+   "issue": 97
+  },
+  {
+   "operationId": "exportAuditEvents",
+   "method": "get",
+   "path": "/api/v1/audit-events/export",
+   "issue": 95
+  },
+  {
+   "operationId": "getAuditEvent",
+   "method": "get",
+   "path": "/api/v1/audit-events/{event_id}",
+   "issue": 95
+  },
+  {
+   "operationId": "getMetricsSummary",
+   "method": "get",
+   "path": "/api/v1/system/metrics/summary",
+   "issue": 95
+  },
+  {
+   "operationId": "getOpenApiDocument",
+   "method": "get",
+   "path": "/api/v1/openapi.json",
+   "issue": 95
+  },
+  {
+   "operationId": "checkProxyUpstream",
+   "method": "post",
+   "path": "/api/v1/upstream-checks",
+   "issue": 59
+  },
+  {
+   "operationId": "deleteProject",
+   "method": "delete",
+   "path": "/api/v1/projects/{project_id}",
+   "issue": 94
+  },
+  {
+   "operationId": "listProjectRepositories",
+   "method": "get",
+   "path": "/api/v1/projects/{project_id}/repositories",
+   "issue": 94
+  },
+  {
+   "operationId": "getProjectSummary",
+   "method": "get",
+   "path": "/api/v1/projects/{project_id}/summary",
+   "issue": 94
+  },
+  {
+   "operationId": "listProjectMembers",
+   "method": "get",
+   "path": "/api/v1/projects/{project_id}/members",
+   "issue": 90
+  },
+  {
+   "operationId": "addProjectMember",
+   "method": "post",
+   "path": "/api/v1/projects/{project_id}/members",
+   "issue": 90
+  },
+  {
+   "operationId": "updateProjectMember",
+   "method": "put",
+   "path": "/api/v1/projects/{project_id}/members/{member_id}",
+   "issue": 90
+  },
+  {
+   "operationId": "removeProjectMember",
+   "method": "delete",
+   "path": "/api/v1/projects/{project_id}/members/{member_id}",
+   "issue": 90
+  },
+  {
+   "operationId": "rotateApiToken",
+   "method": "post",
+   "path": "/api/v1/api-tokens/{token_id}/actions/rotate",
+   "issue": 97
+  },
+  {
+   "operationId": "setApiTokenEnabled",
+   "method": "post",
+   "path": "/api/v1/api-tokens/{token_id}/actions/set-enabled",
+   "issue": 14
+  },
+  {
+   "operationId": "purgeExpiredApiTokens",
+   "method": "post",
+   "path": "/api/v1/api-tokens/actions/purge-expired",
+   "issue": 97
+  },
+  {
+   "operationId": "listProjectRobots",
+   "method": "get",
+   "path": "/api/v1/projects/{project_id}/robots",
+   "issue": 14
+  },
+  {
+   "operationId": "createProjectRobot",
+   "method": "post",
+   "path": "/api/v1/projects/{project_id}/robots",
+   "issue": 14
+  },
+  {
+   "operationId": "listLabels",
+   "method": "get",
+   "path": "/api/v1/labels",
+   "issue": 97
+  },
+  {
+   "operationId": "createLabel",
+   "method": "post",
+   "path": "/api/v1/labels",
+   "issue": 97
+  },
+  {
+   "operationId": "getLabel",
+   "method": "get",
+   "path": "/api/v1/labels/{label_id}",
+   "issue": 97
+  },
+  {
+   "operationId": "updateLabel",
+   "method": "put",
+   "path": "/api/v1/labels/{label_id}",
+   "issue": 97
+  },
+  {
+   "operationId": "deleteLabel",
+   "method": "delete",
+   "path": "/api/v1/labels/{label_id}",
+   "issue": 97
+  },
+  {
+   "operationId": "listComponentLabels",
+   "method": "get",
+   "path": "/api/v1/components/{component_id}/labels",
+   "issue": 97
+  },
+  {
+   "operationId": "setComponentLabels",
+   "method": "put",
+   "path": "/api/v1/components/{component_id}/labels",
+   "issue": 97
+  },
+  {
+   "operationId": "listRetentionPolicies",
+   "method": "get",
+   "path": "/api/v1/retention-policies",
+   "issue": 32
+  },
+  {
+   "operationId": "createRetentionPolicy",
+   "method": "post",
+   "path": "/api/v1/retention-policies",
+   "issue": 32
+  },
+  {
+   "operationId": "getRetentionPolicy",
+   "method": "get",
+   "path": "/api/v1/retention-policies/{policy_id}",
+   "issue": 32
+  },
+  {
+   "operationId": "updateRetentionPolicy",
+   "method": "put",
+   "path": "/api/v1/retention-policies/{policy_id}",
+   "issue": 32
+  },
+  {
+   "operationId": "deleteRetentionPolicy",
+   "method": "delete",
+   "path": "/api/v1/retention-policies/{policy_id}",
+   "issue": 32
+  },
+  {
+   "operationId": "dryRunRetentionPolicy",
+   "method": "post",
+   "path": "/api/v1/retention-policies/{policy_id}/actions/dry-run",
+   "issue": 32
+  },
+  {
+   "operationId": "runRetentionPolicy",
+   "method": "post",
+   "path": "/api/v1/retention-policies/{policy_id}/actions/run",
+   "issue": 32
+  },
+  {
+   "operationId": "listImmutabilityRules",
+   "method": "get",
+   "path": "/api/v1/immutability-rules",
+   "issue": 18
+  },
+  {
+   "operationId": "createImmutabilityRule",
+   "method": "post",
+   "path": "/api/v1/immutability-rules",
+   "issue": 18
+  },
+  {
+   "operationId": "getImmutabilityRule",
+   "method": "get",
+   "path": "/api/v1/immutability-rules/{rule_id}",
+   "issue": 18
+  },
+  {
+   "operationId": "updateImmutabilityRule",
+   "method": "put",
+   "path": "/api/v1/immutability-rules/{rule_id}",
+   "issue": 18
+  },
+  {
+   "operationId": "deleteImmutabilityRule",
+   "method": "delete",
+   "path": "/api/v1/immutability-rules/{rule_id}",
+   "issue": 18
+  },
+  {
+   "operationId": "testImmutabilityRules",
+   "method": "post",
+   "path": "/api/v1/immutability-rules/test",
+   "issue": 18
+  },
+  {
+   "operationId": "listQuotas",
+   "method": "get",
+   "path": "/api/v1/quotas",
+   "issue": 30
+  },
+  {
+   "operationId": "getQuota",
+   "method": "get",
+   "path": "/api/v1/quotas/{quota_id}",
+   "issue": 30
+  },
+  {
+   "operationId": "updateQuota",
+   "method": "put",
+   "path": "/api/v1/quotas/{quota_id}",
+   "issue": 30
+  },
+  {
+   "operationId": "recountQuota",
+   "method": "post",
+   "path": "/api/v1/quotas/{quota_id}/actions/recount",
+   "issue": 30
+  },
+  {
+   "operationId": "getProjectQuota",
+   "method": "get",
+   "path": "/api/v1/projects/{project_id}/quota",
+   "issue": 30
+  },
+  {
+   "operationId": "listScanners",
+   "method": "get",
+   "path": "/api/v1/scanners",
+   "issue": 36
+  },
+  {
+   "operationId": "createScanner",
+   "method": "post",
+   "path": "/api/v1/scanners",
+   "issue": 36
+  },
+  {
+   "operationId": "getScanner",
+   "method": "get",
+   "path": "/api/v1/scanners/{scanner_id}",
+   "issue": 36
+  },
+  {
+   "operationId": "updateScanner",
+   "method": "put",
+   "path": "/api/v1/scanners/{scanner_id}",
+   "issue": 36
+  },
+  {
+   "operationId": "deleteScanner",
+   "method": "delete",
+   "path": "/api/v1/scanners/{scanner_id}",
+   "issue": 36
+  },
+  {
+   "operationId": "testScanner",
+   "method": "post",
+   "path": "/api/v1/scanners/{scanner_id}/actions/test",
+   "issue": 36
+  },
+  {
+   "operationId": "listScans",
+   "method": "get",
+   "path": "/api/v1/scans",
+   "issue": 36
+  },
+  {
+   "operationId": "startScans",
+   "method": "post",
+   "path": "/api/v1/scans",
+   "issue": 36
+  },
+  {
+   "operationId": "scanAll",
+   "method": "post",
+   "path": "/api/v1/scans/actions/scan-all",
+   "issue": 36
+  },
+  {
+   "operationId": "stopAllScans",
+   "method": "post",
+   "path": "/api/v1/scans/actions/stop-all",
+   "issue": 36
+  },
+  {
+   "operationId": "getScan",
+   "method": "get",
+   "path": "/api/v1/scans/{scan_id}",
+   "issue": 36
+  },
+  {
+   "operationId": "getScanLog",
+   "method": "get",
+   "path": "/api/v1/scans/{scan_id}/log",
+   "issue": 36
+  },
+  {
+   "operationId": "stopScan",
+   "method": "post",
+   "path": "/api/v1/scans/{scan_id}/actions/stop",
+   "issue": 36
+  },
+  {
+   "operationId": "listComponentVulnerabilities",
+   "method": "get",
+   "path": "/api/v1/components/{component_id}/vulnerabilities",
+   "issue": 36
+  },
+  {
+   "operationId": "getComponentVulnerabilitySummary",
+   "method": "get",
+   "path": "/api/v1/components/{component_id}/vulnerabilities/summary",
+   "issue": 36
+  },
+  {
+   "operationId": "searchVulnerabilities",
+   "method": "get",
+   "path": "/api/v1/vulnerabilities",
+   "issue": 36
+  },
+  {
+   "operationId": "getSecurityOverview",
+   "method": "get",
+   "path": "/api/v1/vulnerabilities/overview",
+   "issue": 36
+  },
+  {
+   "operationId": "createVulnerabilityExport",
+   "method": "post",
+   "path": "/api/v1/vulnerabilities/exports",
+   "issue": 36
+  },
+  {
+   "operationId": "getVulnerabilityExport",
+   "method": "get",
+   "path": "/api/v1/vulnerabilities/exports/{export_id}",
+   "issue": 36
+  },
+  {
+   "operationId": "downloadVulnerabilityExport",
+   "method": "get",
+   "path": "/api/v1/vulnerabilities/exports/{export_id}/download",
+   "issue": 36
+  },
+  {
+   "operationId": "listCveAllowlist",
+   "method": "get",
+   "path": "/api/v1/cve-allowlists",
+   "issue": 40
+  },
+  {
+   "operationId": "addCveAllowlistEntries",
+   "method": "post",
+   "path": "/api/v1/cve-allowlists",
+   "issue": 40
+  },
+  {
+   "operationId": "deleteCveAllowlistEntry",
+   "method": "delete",
+   "path": "/api/v1/cve-allowlists/{entry_id}",
+   "issue": 40
+  },
+  {
+   "operationId": "copySystemCveAllowlist",
+   "method": "post",
+   "path": "/api/v1/cve-allowlists/actions/copy-from-system",
+   "issue": 40
+  },
+  {
+   "operationId": "getComponentSbom",
+   "method": "get",
+   "path": "/api/v1/components/{component_id}/sbom",
+   "issue": 38
+  },
+  {
+   "operationId": "downloadComponentSbom",
+   "method": "get",
+   "path": "/api/v1/components/{component_id}/sbom/download",
+   "issue": 38
+  },
+  {
+   "operationId": "generateComponentSbom",
+   "method": "post",
+   "path": "/api/v1/components/{component_id}/sbom/actions/generate",
+   "issue": 38
+  },
+  {
+   "operationId": "listComponentAccessories",
+   "method": "get",
+   "path": "/api/v1/components/{component_id}/accessories",
+   "issue": 38
+  },
+  {
+   "operationId": "deleteAccessory",
+   "method": "delete",
+   "path": "/api/v1/components/{component_id}/accessories/{accessory_id}",
+   "issue": 38
+  },
+  {
+   "operationId": "getRepositoryHealth",
+   "method": "get",
+   "path": "/api/v1/repositories/{name}/health",
+   "issue": 45
+  },
+  {
+   "operationId": "listWebhooks",
+   "method": "get",
+   "path": "/api/v1/webhooks",
+   "issue": 42
+  },
+  {
+   "operationId": "createWebhook",
+   "method": "post",
+   "path": "/api/v1/webhooks",
+   "issue": 42
+  },
+  {
+   "operationId": "getWebhook",
+   "method": "get",
+   "path": "/api/v1/webhooks/{webhook_id}",
+   "issue": 42
+  },
+  {
+   "operationId": "updateWebhook",
+   "method": "put",
+   "path": "/api/v1/webhooks/{webhook_id}",
+   "issue": 42
+  },
+  {
+   "operationId": "deleteWebhook",
+   "method": "delete",
+   "path": "/api/v1/webhooks/{webhook_id}",
+   "issue": 42
+  },
+  {
+   "operationId": "rotateWebhookSecret",
+   "method": "post",
+   "path": "/api/v1/webhooks/{webhook_id}/actions/rotate-secret",
+   "issue": 42
+  },
+  {
+   "operationId": "listWebhookDeliveries",
+   "method": "get",
+   "path": "/api/v1/webhook-deliveries",
+   "issue": 42
+  },
+  {
+   "operationId": "redeliverWebhook",
+   "method": "post",
+   "path": "/api/v1/webhook-deliveries/{delivery_id}/actions/redeliver",
+   "issue": 42
+  },
+  {
+   "operationId": "testWebhook",
+   "method": "post",
+   "path": "/api/v1/webhooks/{webhook_id}/actions/test",
+   "issue": 42
+  },
+  {
+   "operationId": "listRegistries",
+   "method": "get",
+   "path": "/api/v1/registries",
+   "issue": 41
+  },
+  {
+   "operationId": "createRegistry",
+   "method": "post",
+   "path": "/api/v1/registries",
+   "issue": 41
+  },
+  {
+   "operationId": "getRegistry",
+   "method": "get",
+   "path": "/api/v1/registries/{registry_id}",
+   "issue": 41
+  },
+  {
+   "operationId": "updateRegistry",
+   "method": "put",
+   "path": "/api/v1/registries/{registry_id}",
+   "issue": 41
+  },
+  {
+   "operationId": "deleteRegistry",
+   "method": "delete",
+   "path": "/api/v1/registries/{registry_id}",
+   "issue": 41
+  },
+  {
+   "operationId": "testRegistry",
+   "method": "post",
+   "path": "/api/v1/registries/{registry_id}/actions/test",
+   "issue": 41
+  },
+  {
+   "operationId": "listReplicationRules",
+   "method": "get",
+   "path": "/api/v1/replication-rules",
+   "issue": 41
+  },
+  {
+   "operationId": "createReplicationRule",
+   "method": "post",
+   "path": "/api/v1/replication-rules",
+   "issue": 41
+  },
+  {
+   "operationId": "getReplicationRule",
+   "method": "get",
+   "path": "/api/v1/replication-rules/{rule_id}",
+   "issue": 41
+  },
+  {
+   "operationId": "updateReplicationRule",
+   "method": "put",
+   "path": "/api/v1/replication-rules/{rule_id}",
+   "issue": 41
+  },
+  {
+   "operationId": "deleteReplicationRule",
+   "method": "delete",
+   "path": "/api/v1/replication-rules/{rule_id}",
+   "issue": 41
+  },
+  {
+   "operationId": "runReplicationRule",
+   "method": "post",
+   "path": "/api/v1/replication-rules/{rule_id}/actions/run",
+   "issue": 41
+  },
+  {
+   "operationId": "listReplicationExecutions",
+   "method": "get",
+   "path": "/api/v1/replication-executions",
+   "issue": 41
+  },
+  {
+   "operationId": "getReplicationExecution",
+   "method": "get",
+   "path": "/api/v1/replication-executions/{execution_id}",
+   "issue": 41
+  },
+  {
+   "operationId": "listReplicationTasks",
+   "method": "get",
+   "path": "/api/v1/replication-executions/{execution_id}/tasks",
+   "issue": 41
+  },
+  {
+   "operationId": "stopReplicationExecution",
+   "method": "post",
+   "path": "/api/v1/replication-executions/{execution_id}/actions/stop",
+   "issue": 41
+  },
+  {
+   "operationId": "createPromotion",
+   "method": "post",
+   "path": "/api/v1/promotions",
+   "issue": 97
+  },
+  {
+   "operationId": "getPromotion",
+   "method": "get",
+   "path": "/api/v1/promotions/{promotion_id}",
+   "issue": 97
+  },
+  {
+   "operationId": "listTrustPolicies",
+   "method": "get",
+   "path": "/api/v1/trust-policies",
+   "issue": 39
+  },
+  {
+   "operationId": "createTrustPolicy",
+   "method": "post",
+   "path": "/api/v1/trust-policies",
+   "issue": 39
+  },
+  {
+   "operationId": "getTrustPolicy",
+   "method": "get",
+   "path": "/api/v1/trust-policies/{policy_id}",
+   "issue": 39
+  },
+  {
+   "operationId": "updateTrustPolicy",
+   "method": "put",
+   "path": "/api/v1/trust-policies/{policy_id}",
+   "issue": 39
+  },
+  {
+   "operationId": "deleteTrustPolicy",
+   "method": "delete",
+   "path": "/api/v1/trust-policies/{policy_id}",
+   "issue": 39
+  },
+  {
+   "operationId": "verifyEmailSettings",
+   "method": "post",
+   "path": "/api/v1/settings/email/verify",
+   "issue": 97
+  },
+  {
+   "operationId": "listTrustedCertificates",
+   "method": "get",
+   "path": "/api/v1/trusted-certificates",
+   "issue": 97
+  },
+  {
+   "operationId": "createTrustedCertificate",
+   "method": "post",
+   "path": "/api/v1/trusted-certificates",
+   "issue": 97
+  },
+  {
+   "operationId": "deleteTrustedCertificate",
+   "method": "delete",
+   "path": "/api/v1/trusted-certificates/{certificate_id}",
+   "issue": 97
+  },
+  {
+   "operationId": "listNodes",
+   "method": "get",
+   "path": "/api/v1/system/nodes",
+   "issue": 97
+  },
+  {
+   "operationId": "getSystemInfoDetails",
+   "method": "get",
+   "path": "/api/v1/system/info/details",
+   "issue": 97
+  },
+  {
+   "operationId": "listMySessions",
+   "method": "get",
+   "path": "/api/v1/me/sessions",
+   "issue": 97
+  },
+  {
+   "operationId": "revokeMySession",
+   "method": "delete",
+   "path": "/api/v1/me/sessions/{session_id}",
+   "issue": 97
+  },
+  {
+   "operationId": "getOciConfig",
+   "method": "get",
+   "path": "/api/v1/components/{component_id}/config",
+   "issue": 97
+  },
+  {
+   "operationId": "listOciChildren",
+   "method": "get",
+   "path": "/api/v1/components/{component_id}/children",
+   "issue": 97
+  },
+  {
+   "operationId": "listOciTags",
+   "method": "get",
+   "path": "/api/v1/components/{component_id}/tags",
+   "issue": 97
+  },
+  {
+   "operationId": "putOciTag",
+   "method": "put",
+   "path": "/api/v1/components/{component_id}/tags/{tag}",
+   "issue": 97
+  },
+  {
+   "operationId": "deleteOciTag",
+   "method": "delete",
+   "path": "/api/v1/components/{component_id}/tags/{tag}",
+   "issue": 97
+  },
+  {
+   "operationId": "listBlobStoreMembers",
+   "method": "get",
+   "path": "/api/v1/blob-stores/{blob_store_name}/members",
+   "issue": 97
+  },
+  {
+   "operationId": "setBlobStoreMembers",
+   "method": "put",
+   "path": "/api/v1/blob-stores/{blob_store_name}/members",
+   "issue": 97
+  },
+  {
+   "operationId": "removeBlobStoreMember",
+   "method": "delete",
+   "path": "/api/v1/blob-stores/{blob_store_name}/members/{member_name}",
+   "issue": 97
+  },
+  {
+   "operationId": "convertBlobStoreToGroup",
+   "method": "post",
+   "path": "/api/v1/blob-stores/{blob_store_name}/actions/convert-to-group",
+   "issue": 97
+  },
+  {
+   "operationId": "updateOidcProvider",
+   "method": "put",
+   "path": "/api/v1/auth/providers/oidc",
+   "issue": 52
+  },
+  {
+   "operationId": "updateLdapProvider",
+   "method": "put",
+   "path": "/api/v1/auth/providers/ldap",
+   "issue": 52
+  },
+  {
+   "operationId": "verifyLdapProvider",
+   "method": "post",
+   "path": "/api/v1/auth/providers/ldap/verify",
+   "issue": 52
+  },
+  {
+   "operationId": "runTask",
+   "method": "post",
+   "path": "/api/v1/tasks/{task_id}/actions/run",
+   "issue": 64
+  },
+  {
+   "operationId": "stopTaskRun",
+   "method": "post",
+   "path": "/api/v1/tasks/{task_id}/runs/{run_id}/actions/stop",
+   "issue": 97
   }
  ]
 }

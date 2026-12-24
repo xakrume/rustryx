@@ -2,11 +2,15 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import { commit, identity, resetIdentity } from './mock-store'
 import '@/features/roles/test-timeouts'
 
-beforeEach(() => resetIdentity())
+beforeEach(() => {
+  resetIdentity()
+  serveDeferred('createRole', 'getRole', 'updateRole', 'deleteRole', 'getRoleEffectivePrivileges')
+})
 
 const main = () => within(screen.getByRole('main'))
 const inMain = async () => within(await screen.findByRole('main'))
