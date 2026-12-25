@@ -5,7 +5,6 @@
 //! and attributes, and search returns `items` plus `continuationToken`. This is
 //! not the native `/api/v1` contract.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -21,7 +20,7 @@ use rustryx_core::error::StoreError;
 use rustryx_core::identity::{Action, Principal};
 use rustryx_core::ids::RepositoryId;
 use rustryx_core::model::{
-    Component, GroupConfig, ProxyConfig, RepoFormat, RepoType, Repository, WritePolicy,
+    GroupConfig, ProxyConfig, RepoFormat, RepoType, Repository, WritePolicy,
 };
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
@@ -297,23 +296,27 @@ async fn find_components(
     query: &SearchQuery,
     require_visible: bool,
 ) -> Result<Value, CompatFail> {
-    let repository_id = match &query.repository {
-        Some(name) => Some(visible(api, principal, name).await?.id),
-        None => None,
-    };
-    if require_visible && repository_id.is_none() {
+    if require_visible && query.repository.is_none() {
         return Err(fail(StatusCode::BAD_REQUEST, "repository is required"));
     }
+    let repos = match &query.repository {
+        Some(name) => vec![visible(api, principal, name).await?],
+        None => browsable(api, principal).await?,
+    };
+    let within: Vec<RepositoryId> = repos.iter().map(|repository| repository.id).collect();
     let filter = ComponentFilter {
-        repository_id,
+        repository_id: None,
         group_id: query.group.clone(),
         name: query.name.clone(),
         version: query.version.clone(),
         query: query.query.clone(),
     };
+    // The restriction to what the caller may browse is part of the query: a page is full, and
+    // neither its length nor its token tells how many components of other repositories match.
     let page = api
         .components
-        .list(
+        .list_within(
+            &within,
             &filter,
             &PageRequest {
                 limit: 100,
@@ -322,42 +325,14 @@ async fn find_components(
         )
         .await
         .map_err(store)?;
-    let items = shown(api, principal, &page.items).await?;
-    Ok(json!({
-        "items": items,
-        "continuationToken": page.next,
-    }))
-}
-
-/// The components of a page that sit in a repository the caller may browse, in the compat shape.
-/// A hit in any other repository is dropped, so a page may hold fewer items than its limit, as in
-/// the native search. Without this a search that names no repository listed every repository.
-async fn shown(
-    api: &CompatApi,
-    principal: &Principal,
-    components: &[Component],
-) -> Result<Vec<Value>, CompatFail> {
-    let repos = api.repositories.list().await.map_err(store)?;
-    let mut browsable: HashMap<RepositoryId, bool> = HashMap::new();
-    let mut items = Vec::new();
-    for component in components {
-        let Some(repository) = repos
-            .iter()
-            .find(|repository| repository.id == component.repository_id)
-        else {
-            continue;
-        };
-        let allowed = if let Some(known) = browsable.get(&repository.id) {
-            *known
-        } else {
-            let answer = may_browse(api, principal, repository)
-                .await
-                .map_err(|error| CompatFail::Stored(Box::new(error)))?;
-            browsable.insert(repository.id, answer);
-            answer
-        };
-        if allowed {
-            items.push(json!({
+    let items = page
+        .items
+        .iter()
+        .filter_map(|component| {
+            let repository = repos
+                .iter()
+                .find(|repository| repository.id == component.repository_id)?;
+            Some(json!({
                 "id": component.id.to_string(),
                 "repository": repository.name.as_str(),
                 "format": component.format.as_str(),
@@ -365,10 +340,28 @@ async fn shown(
                 "name": component.name,
                 "version": component.version,
                 "assets": [],
-            }));
+            }))
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "items": items,
+        "continuationToken": page.next,
+    }))
+}
+
+/// The repositories the caller may browse. A search that names no repository covers these and
+/// no other: without the restriction it listed the components of every repository.
+async fn browsable(api: &CompatApi, principal: &Principal) -> Result<Vec<Repository>, CompatFail> {
+    let mut allowed = Vec::new();
+    for repository in api.repositories.list().await.map_err(store)? {
+        if may_browse(api, principal, &repository)
+            .await
+            .map_err(|error| CompatFail::Stored(Box::new(error)))?
+        {
+            allowed.push(repository);
         }
     }
-    Ok(items)
+    Ok(allowed)
 }
 
 async fn build(

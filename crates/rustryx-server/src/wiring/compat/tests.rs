@@ -252,3 +252,25 @@ async fn must_not_show_in_search_a_component_of_a_repository_the_caller_may_not_
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
 }
+
+#[tokio::test]
+async fn must_not_tell_through_the_page_token_how_many_hidden_components_match() {
+    let store = MemStore::with_builtin_roles().with_default_blob_store();
+    let repo = repository("raw-private", RepoFormat::Raw, RepoType::Hosted);
+    RepositoryRepo::create(&store, &repo).await.expect("repo");
+    // More than one page of 100, so a page cut before the filter would carry a token.
+    for index in 0..101 {
+        let name = format!("junit-{index}");
+        ComponentRepo::find_or_create(&store, &NewComponent::new(repo.id, RepoFormat::Raw, name))
+            .await
+            .expect("component");
+    }
+    let app = router_over(store);
+    let (status, hidden) = call(&app, "GET", "/service/rest/v1/search", None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hidden["items"].as_array().map(Vec::len), Some(0));
+    assert!(hidden["continuationToken"].is_null(), "{hidden}");
+    let (_, full) = call(&app, "GET", "/service/rest/v1/search", None, true).await;
+    assert_eq!(full["items"].as_array().map(Vec::len), Some(100));
+    assert!(full["continuationToken"].is_string());
+}
