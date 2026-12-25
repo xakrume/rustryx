@@ -2,7 +2,7 @@
 //! exercises every group, and helpers to drive the router in process.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -494,6 +494,26 @@ impl LogCapture {
     }
 }
 
+/// A second dispatcher that stays registered for the whole process.
+///
+/// While at most one dispatcher is registered, tracing-core caches the interest of a new
+/// callsite from the default of the thread that hits it first. A test thread without a
+/// subscriber then caches "never" for the whole process and a capturing test loses the
+/// line. With two registered dispatchers every live one is consulted instead, so the
+/// callsite stays enabled and each event is decided by its own thread.
+static KEEP_ALIVE: LazyLock<tracing::Dispatch> =
+    LazyLock::new(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+
+/// Makes `subscriber` the default of this thread until the guard drops. Tests that read
+/// captured logs install it through here, never with `set_default` directly.
+pub(crate) fn install_subscriber<S>(subscriber: S) -> tracing::subscriber::DefaultGuard
+where
+    S: tracing::Subscriber + Send + Sync + 'static,
+{
+    LazyLock::force(&KEEP_ALIVE);
+    tracing::subscriber::set_default(subscriber)
+}
+
 /// Installs a JSON subscriber on this thread until the guard drops.
 pub(crate) fn capture_logs(filter: &str) -> (LogCapture, tracing::subscriber::DefaultGuard) {
     let capture = LogCapture::default();
@@ -503,5 +523,5 @@ pub(crate) fn capture_logs(filter: &str) -> (LogCapture, tracing::subscriber::De
     };
     let subscriber = rustryx_observability::build_subscriber(&options, capture.clone(), None)
         .expect("subscriber");
-    (capture, tracing::subscriber::set_default(subscriber))
+    (capture, install_subscriber(subscriber))
 }
