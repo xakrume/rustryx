@@ -1,7 +1,7 @@
 //! Five-field cron in UTC: minute, hour, day of month, month, day of week.
 //!
 //! Supported atoms are `*`, a number, a range `a-b`, a step `*/n` or `a-b/n`, and a
-//! comma-separated list of those. Day of week is `0`–`7` with both `0` and `7` as Sunday.
+//! comma-separated list of those. Day of week is `0` to `7` with both `0` and `7` as Sunday.
 //! When both the day of month and the day of week are restricted, a timestamp matches if
 //! either field matches, which is the usual crontab rule.
 

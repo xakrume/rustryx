@@ -16,7 +16,7 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use rustryx_api::{
     AdminGrant, ApiError, ApiJson, ApiPath, ApiQuery, Authorized, Requires, RouteModule, RouteSet,
 };
-use rustryx_core::audit::{AuditEvent, AuditKind};
+use rustryx_core::audit::AuditKind;
 use rustryx_core::ids::{CleanupPolicyId, GcRunId, LifecycleRunId, TaskDefinitionId};
 use rustryx_core::lifecycle::{
     CleanupCriteria, CleanupPolicy, GcRun, ItemDecision, LifecycleItem, LifecycleKind,
@@ -40,6 +40,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::gc::start::{GcStarter, start_gc};
 use super::if_match;
+use super::mutation_audit::{AuditedCaller, Change};
 
 /// Ports the operations pages share.
 pub struct OpsDeps {
@@ -1006,7 +1007,7 @@ struct RunTaskBody {
 
 async fn run_task(
     State(api): State<OpsApi>,
-    proof: Authorized<AdminGrant>,
+    caller: AuditedCaller,
     ApiPath(path): ApiPath<TaskPath>,
     body: axum::body::Bytes,
 ) -> Result<Response, ApiError> {
@@ -1035,14 +1036,14 @@ async fn run_task(
                 "A run of this task is already in progress",
             )
         })?;
-    record_task_run(
-        &api,
-        proof.principal(),
-        &definition.name,
-        queued.id,
-        dry_run,
-    )
-    .await;
+    caller
+        .record(
+            api.audit.as_ref(),
+            api.clock.now(),
+            Change::new(AuditKind::ConfigChange, "task.run", definition.name.clone())
+                .with_detail(json!({ "run_id": queued.id.as_uuid(), "dry_run": dry_run })),
+        )
+        .await?;
     let mut response = (StatusCode::ACCEPTED, Json(task_run_json(&queued))).into_response();
     let location = format!(
         "/api/v1/tasks/{}/runs/{}",
@@ -1062,29 +1063,6 @@ fn parse_run_body(body: &[u8]) -> Result<bool, ApiError> {
     let parsed: RunTaskBody = serde_json::from_slice(body)
         .map_err(|_| ApiError::bad_request("invalid_json", "The request body is not valid JSON"))?;
     Ok(parsed.dry_run)
-}
-
-async fn record_task_run(
-    api: &OpsApi,
-    principal: &rustryx_core::identity::Principal,
-    name: &str,
-    run: rustryx_core::ids::TaskRunId,
-    dry_run: bool,
-) {
-    let mut event = AuditEvent::new(
-        AuditKind::ConfigChange,
-        principal.username.clone(),
-        "task.run",
-        "success",
-    );
-    event.at = api.clock.now();
-    event.actor_id = principal.user_id;
-    event.actor_kind = principal.actor_kind();
-    event.target = Some(name.to_owned());
-    event.detail = json!({ "run_id": run.as_uuid(), "dry_run": dry_run });
-    if let Err(error) = api.audit.record(event).await {
-        tracing::error!(%error, "task run audit record failed");
-    }
 }
 
 fn task_run_json(run: &TaskRun) -> Value {
@@ -1225,6 +1203,8 @@ async fn task_log(
 
 #[cfg(test)]
 mod if_match_tests;
+#[cfg(test)]
+mod run_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

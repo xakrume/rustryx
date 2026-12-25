@@ -1,10 +1,10 @@
 //! The schedule tick.
 //!
-//! Every few seconds a pass lists definitions whose `next_run_at` has arrived, enqueues one
-//! run, then moves `next_run_at` with compare-and-set. A second node that loses the
-//! compare-and-set does not start another copy. While a run is queued or running, a second
-//! enqueue of the same kind and scope is refused, including after a restart puts the same
-//! row back in the queue.
+//! Every few seconds a pass lists definitions whose `next_run_at` has arrived, moves
+//! `next_run_at` with compare-and-set, and enqueues one run only when that compare-and-set
+//! wins. A second node that loses does not start another copy, even after the first run
+//! has already finished. While a run is queued or running, a second enqueue of the same
+//! kind and scope is refused, including after a restart puts the same row back in the queue.
 //!
 //! After the enqueue, the same pass claims queued runs and hands each to its handler. A kind
 //! with no handler is logged as an error and finished as `failed` with the reason
@@ -153,24 +153,9 @@ pub(crate) async fn fire_due(
                 .await?;
             continue;
         }
-        let run = NewTaskRun {
-            task_id: Some(definition.id),
-            kind: definition.kind.clone(),
-            scope_key: definition.id.as_uuid().to_string(),
-            trigger: TaskTrigger::Schedule,
-            dry_run: false,
-            params: definition.params.clone(),
-        };
-        if runs.enqueue(&run).await?.is_some() {
+        if fire_one(definitions, runs, now, definition).await? {
             started += 1;
         }
-        definitions
-            .advance(
-                definition.id,
-                definition.next_run_at,
-                next_after(&definition.schedule, now),
-            )
-            .await?;
     }
     let catalog = definitions.list(None).await?;
     let kinds: Vec<&str> = catalog
@@ -179,6 +164,34 @@ pub(crate) async fn fire_due(
         .collect();
     runs.reap_expired(now, &kinds).await?;
     Ok(started)
+}
+
+/// Wins the due time, then enqueues. A lost compare-and-set starts nothing.
+async fn fire_one(
+    definitions: &dyn TaskDefinitionRepo,
+    runs: &dyn TaskRunRepo,
+    now: OffsetDateTime,
+    definition: &rustryx_core::tasks::TaskDefinition,
+) -> Result<bool, StoreError> {
+    let won = definitions
+        .advance(
+            definition.id,
+            definition.next_run_at,
+            next_after(&definition.schedule, now),
+        )
+        .await?;
+    if !won {
+        return Ok(false);
+    }
+    let run = NewTaskRun {
+        task_id: Some(definition.id),
+        kind: definition.kind.clone(),
+        scope_key: definition.id.as_uuid().to_string(),
+        trigger: TaskTrigger::Schedule,
+        dry_run: false,
+        params: definition.params.clone(),
+    };
+    Ok(runs.enqueue(&run).await?.is_some())
 }
 
 /// Claims queued runs of `kinds` and runs each handler. A missing handler is `failed`.
@@ -324,7 +337,9 @@ mod tests {
     use rustryx_testkit::{FixedClock, MemStore};
     use tokio_util::sync::CancellationToken;
 
-    use super::{execute_runs, fire_due};
+    use rustryx_tasks::next_after;
+
+    use super::{execute_runs, fire_due, fire_one};
 
     struct OkHandler;
 
@@ -556,5 +571,73 @@ mod tests {
         };
         assert!(store.enqueue(&run).await.unwrap().is_some());
         assert!(store.enqueue(&run).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_stale_due_list_does_not_start_a_second_run() {
+        let store = Arc::new(MemStore::new());
+        let clock = FixedClock::default();
+        let now = clock.now();
+        let mut definition = TaskDefinition::new(
+            TaskDefinitionId::generate(),
+            "blob_gc",
+            "gc",
+            Schedule::Every { secs: 3600 },
+            now,
+        );
+        definition.next_run_at = Some(now);
+        store.create(&definition).await.unwrap();
+
+        let stale = TaskDefinitionRepo::due(store.as_ref(), now, 32)
+            .await
+            .unwrap();
+        assert_eq!(stale.len(), 1);
+        assert_eq!(
+            fire_due(store.as_ref(), store.as_ref(), now).await.unwrap(),
+            1
+        );
+
+        let mut registry = Registry::new();
+        registry.register(Arc::new(OkHandler));
+        let cancel = CancellationToken::new();
+        let runs: Arc<dyn TaskRunRepo> = store.clone();
+        execute_runs(
+            Arc::clone(&runs),
+            "node-a",
+            &["blob_gc"],
+            &registry,
+            &metrics(),
+            &cancel,
+        )
+        .await
+        .unwrap();
+
+        // Node B still holds the list it read before A moved `next_run_at`.
+        assert!(
+            !fire_one(store.as_ref(), store.as_ref(), now, &stale[0])
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            fire_due(store.as_ref(), store.as_ref(), now).await.unwrap(),
+            0
+        );
+        let page = TaskRunRepo::list(
+            store.as_ref(),
+            Some(definition.id),
+            &PageRequest {
+                limit: 10,
+                after: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].status, TaskRunStatus::Succeeded);
+        let stored = TaskDefinitionRepo::get(store.as_ref(), definition.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.next_run_at, next_after(&definition.schedule, now));
     }
 }

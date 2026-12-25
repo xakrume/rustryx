@@ -8046,12 +8046,6 @@
    "issue": 52
   },
   {
-   "operationId": "runTask",
-   "method": "post",
-   "path": "/api/v1/tasks/{task_id}/actions/run",
-   "issue": 64
-  },
-  {
    "operationId": "stopTaskRun",
    "method": "post",
    "path": "/api/v1/tasks/{task_id}/runs/{run_id}/actions/stop",

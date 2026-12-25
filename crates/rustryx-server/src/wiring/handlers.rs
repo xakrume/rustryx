@@ -206,15 +206,15 @@ impl TaskHandler for AuditRotationHandler {
         if cx.cancel.is_cancelled() {
             return Err(HandlerError::new("cancelled"));
         }
-        if !schema_is_serving(&self.pool).await {
-            return Ok(HandlerSuccess::skipped("schema not ready"));
-        }
         let policy = AuditMaintenance::default();
         if cx.dry_run {
             return Ok(HandlerSuccess::done(json!({
                 "dry_run": true,
                 "retention_days": policy.retention_days,
             })));
+        }
+        if !schema_is_serving(&self.pool).await {
+            return Ok(HandlerSuccess::skipped("schema not ready"));
         }
         let now = self.clock.now();
         let created = rustryx_db::maintenance::ensure_audit_partitions(
@@ -240,12 +240,18 @@ impl TaskHandler for AuditRotationHandler {
 
 #[cfg(test)]
 mod tests {
-    use rustryx_core::ports::TaskDefinitionRepo;
-    use rustryx_testkit::{FixedClock, MemStore};
-    use time::OffsetDateTime;
+    use std::sync::Arc;
 
-    use super::{AUDIT_ROTATION, BLOB_GC, CLEANUP, builtin_definitions, seed};
-    use rustryx_core::ports::Clock;
+    use rustryx_core::ports::{Clock, TaskDefinitionRepo};
+    use rustryx_tasks::{RunContext, TaskHandler};
+    use rustryx_testkit::{FixedClock, MemStore};
+    use serde_json::json;
+    use time::OffsetDateTime;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{
+        AUDIT_ROTATION, AuditRotationHandler, BLOB_GC, CLEANUP, builtin_definitions, seed,
+    };
 
     #[tokio::test]
     async fn seed_inserts_the_three_builtin_kinds_once() {
@@ -265,5 +271,27 @@ mod tests {
             rustryx_core::tasks::Schedule::Cron { .. }
         ));
         let _ = builtin_definitions(OffsetDateTime::UNIX_EPOCH, 3600);
+    }
+
+    #[tokio::test]
+    async fn audit_rotation_dry_run_writes_nothing() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://app:pw@127.0.0.1:1/rustryx")
+            .expect("lazy pool");
+        let handler = AuditRotationHandler {
+            pool,
+            clock: Arc::new(FixedClock::default()),
+        };
+        let outcome = handler
+            .run(&RunContext {
+                dry_run: true,
+                params: json!({}),
+                cancel: CancellationToken::new(),
+            })
+            .await
+            .expect("dry run");
+        assert!(!outcome.skipped);
+        assert_eq!(outcome.summary["dry_run"], true);
+        assert_eq!(outcome.summary["retention_days"], 90);
     }
 }
