@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::header::{ETAG, LOCATION};
+use axum::http::header::{ETAG, IF_MATCH, LOCATION};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use http::{HeaderMap, HeaderValue, StatusCode};
@@ -339,7 +339,13 @@ async fn replace(
         expression: input.expression,
         updated_at: api.clock.now().max(after_current),
     };
-    api.selectors.update(&next).await.map_err(write_refusal)?;
+    // The store compares the change time inside the write: of two requests that passed the
+    // check above with the same state, the second finds it moved.
+    let seen = current.updated_at;
+    let written = api.selectors.update_seen(&next, seen).await;
+    if !written.map_err(write_refusal)? {
+        return Err(if_match::stale(RESOURCE));
+    }
     let detail = update_detail(&current, &next);
     record(&api, &caller, "content_selector.update", &next, detail).await?;
     respond(&api, next.id, StatusCode::OK).await
@@ -376,8 +382,18 @@ async fn remove(
     if !users.is_empty() {
         return Err(in_use(users));
     }
-    match api.selectors.delete(current.id).await {
-        Ok(()) => {}
+    // A caller that named a version deletes that version only; one that named none asked for
+    // the selector to go, whatever it holds.
+    let deleted = if headers.contains_key(IF_MATCH) {
+        api.selectors
+            .delete_seen(current.id, current.updated_at)
+            .await
+    } else {
+        api.selectors.delete(current.id).await.map(|()| true)
+    };
+    match deleted {
+        Ok(true) => {}
+        Ok(false) => return Err(if_match::stale(RESOURCE)),
         Err(StoreError::NotFound(_)) => return Err(not_found()),
         // A privilege took the selector after the check above.
         Err(StoreError::Conflict(_)) => return Err(in_use(users_of(&api, current.id).await?)),

@@ -12,6 +12,8 @@ use rustryx_core::ports::{
     IdpMappingRepo, InvalidationEvent, PrivilegeRepo, RoleRepo, SelectorRepo,
 };
 
+use time::OffsetDateTime;
+
 use super::state::State;
 use super::{MemStore, conflict, not_found};
 
@@ -253,9 +255,43 @@ impl SelectorRepo for MemStore {
     }
 
     async fn update(&self, selector: &ContentSelector) -> Result<(), StoreError> {
+        self.replace_selector(selector, None).map(|_| ())
+    }
+
+    async fn delete(&self, id: ContentSelectorId) -> Result<(), StoreError> {
+        self.remove_selector(id, None).map(|_| ())
+    }
+
+    async fn update_seen(
+        &self,
+        selector: &ContentSelector,
+        seen: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        self.replace_selector(selector, Some(seen))
+    }
+
+    async fn delete_seen(
+        &self,
+        id: ContentSelectorId,
+        seen: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        self.remove_selector(id, Some(seen))
+    }
+}
+
+impl MemStore {
+    /// Replaces the selector; with `seen`, only while its change time is that one.
+    fn replace_selector(
+        &self,
+        selector: &ContentSelector,
+        seen: Option<OffsetDateTime>,
+    ) -> Result<bool, StoreError> {
         let mut state = self.tables()?;
-        if !state.selectors.contains_key(&selector.id) {
+        let Some(stored) = state.selectors.get(&selector.id) else {
             return Err(not_found("content selector", selector.id));
+        };
+        if seen.is_some_and(|seen| stored.updated_at != seen) {
+            return Ok(false);
         }
         let name_taken = state
             .selectors
@@ -270,13 +306,21 @@ impl SelectorRepo for MemStore {
         state.selectors.insert(selector.id, selector.clone());
         drop(state);
         self.notify(InvalidationEvent::Rbac);
-        Ok(())
+        Ok(true)
     }
 
-    async fn delete(&self, id: ContentSelectorId) -> Result<(), StoreError> {
+    /// Deletes the selector; with `seen`, only while its change time is that one.
+    fn remove_selector(
+        &self,
+        id: ContentSelectorId,
+        seen: Option<OffsetDateTime>,
+    ) -> Result<bool, StoreError> {
         let mut state = self.tables()?;
-        if !state.selectors.contains_key(&id) {
+        let Some(stored) = state.selectors.get(&id) else {
             return Err(not_found("content selector", id));
+        };
+        if seen.is_some_and(|seen| stored.updated_at != seen) {
+            return Ok(false);
         }
         let referenced = state.privileges.values().any(|p| {
             matches!(
@@ -290,7 +334,7 @@ impl SelectorRepo for MemStore {
         state.selectors.remove(&id);
         drop(state);
         self.notify(InvalidationEvent::Rbac);
-        Ok(())
+        Ok(true)
     }
 }
 

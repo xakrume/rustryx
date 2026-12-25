@@ -22,6 +22,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tower::ServiceExt;
 
+use crate::wiring::catalog::CatalogModule;
 use crate::wiring::catalog_search_tests::module;
 
 mod anonymous_access;
@@ -78,6 +79,15 @@ async fn node() -> Node {
 
 /// [`node`] over a store and an audit sink of the test.
 async fn node_over(store: MemStore, audit: Arc<dyn AuditSink>) -> Node {
+    node_of(store, audit, module).await
+}
+
+/// [`node_over`] with the module the test builds over the store.
+async fn node_of(
+    store: MemStore,
+    audit: Arc<dyn AuditSink>,
+    module_of: fn(&MemStore, Arc<dyn AuditSink>) -> CatalogModule,
+) -> Node {
     let alice = UserRepo::create(&store, &user("alice", UserSource::Local))
         .await
         .expect("account");
@@ -88,7 +98,7 @@ async fn node_over(store: MemStore, audit: Arc<dyn AuditSink>) -> Node {
         .with_settings(settings)
         .with_authenticator(Arc::new(Callers(alice.clone())))
         .with_rbac(Arc::new(crate::wiring::catalog_search_tests::Gate));
-    let module = module(&store, audit);
+    let module = module_of(&store, audit);
     let (router, catalog) = RouterBuilder::new(state)
         .module(Arc::new(module))
         .build_with_catalog();

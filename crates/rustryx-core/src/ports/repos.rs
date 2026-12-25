@@ -524,6 +524,29 @@ pub trait SelectorRepo: Send + Sync {
     async fn update(&self, selector: &ContentSelector) -> Result<(), StoreError>;
     /// Deletes. `Conflict` while a privilege references it.
     async fn delete(&self, id: ContentSelectorId) -> Result<(), StoreError>;
+    /// Replaces as [`Self::update`], only while the stored change time is `seen`. `false`, and
+    /// nothing written, when the selector changed since. The comparison is part of the write:
+    /// of two callers that read the same state one gets `false`.
+    async fn update_seen(
+        &self,
+        _selector: &ContentSelector,
+        _seen: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        Err(StoreError::Invalid(
+            "update_seen is not supported by this store".to_owned(),
+        ))
+    }
+    /// Deletes as [`Self::delete`], only while the stored change time is `seen`. `false`, and
+    /// nothing deleted, when the selector changed since.
+    async fn delete_seen(
+        &self,
+        _id: ContentSelectorId,
+        _seen: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        Err(StoreError::Invalid(
+            "delete_seen is not supported by this store".to_owned(),
+        ))
+    }
 }
 
 /// API tokens.

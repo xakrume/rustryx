@@ -25,6 +25,7 @@ use super::{Node, node, node_over};
 use crate::wiring::mutation_audit::tests::{BrokenSink, unavailable};
 
 mod helpers;
+mod races;
 
 const URI: &str = "/api/v1/content-selectors";
 
