@@ -15,6 +15,7 @@ use rustryx_core::project::ProjectVisibility;
 use time::OffsetDateTime;
 
 use super::state::State;
+use super::support::bump_version;
 use super::{MemStore, conflict, not_found};
 
 impl State {
@@ -192,12 +193,13 @@ impl BlobStoreRepo for MemStore {
         Ok(all)
     }
 
-    async fn update(&self, store: &BlobStoreDef) -> Result<(), StoreError> {
+    async fn update(&self, store: &BlobStoreDef, expected_version: i64) -> Result<(), StoreError> {
         let mut state = self.tables()?;
         let existing = state
             .blob_stores
             .get(&store.id)
             .ok_or_else(|| not_found("blob store", store.id))?;
+        let version = bump_version(existing.version, expected_version)?;
         // The kind decides which adapter the registry builds and what the config means, so
         // it is fixed at creation, like the format of a repository.
         if existing.kind != store.kind {
@@ -214,6 +216,7 @@ impl BlobStoreRepo for MemStore {
             )));
         }
         let mut next = store.clone();
+        next.version = version;
         next.created_at = existing.created_at;
         state.blob_stores.insert(next.id, next);
         drop(state);

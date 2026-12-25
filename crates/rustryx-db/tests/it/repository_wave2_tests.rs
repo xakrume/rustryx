@@ -327,7 +327,7 @@ async fn a_blob_store_update_replaces_config_and_quota_and_announces_a_reset() {
     let mut listener = listen_rbac(&db).await;
     def.config = serde_json::json!({ "path": "/mnt/blobs-2" });
     def.quota_bytes = Some(10_000);
-    store.blob_stores.update(&def).await.unwrap();
+    store.blob_stores.update(&def, 1).await.unwrap();
     let back = store.blob_stores.get(def.id).await.unwrap().unwrap();
     assert_eq!(back.config, def.config);
     assert_eq!(back.quota_bytes, Some(10_000));
@@ -337,7 +337,7 @@ async fn a_blob_store_update_replaces_config_and_quota_and_announces_a_reset() {
     );
 
     def.quota_bytes = None;
-    store.blob_stores.update(&def).await.unwrap();
+    store.blob_stores.update(&def, 2).await.unwrap();
     assert_eq!(
         store
             .blob_stores
@@ -351,6 +351,83 @@ async fn a_blob_store_update_replaces_config_and_quota_and_announces_a_reset() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_blob_store_update_needs_the_current_version_and_moves_it() {
+    let db = TestDb::new().await;
+    let store = db.store().await;
+    let def = blob_store(&unique("versioned"));
+    store.blob_stores.create(&def).await.unwrap();
+    let read = async || store.blob_stores.get(def.id).await.unwrap().unwrap();
+    assert_eq!(read().await.version, 1);
+
+    let mut first = def.clone();
+    first.quota_bytes = Some(1);
+    // The version inside the definition is not an input: only the argument counts.
+    first.version = 40;
+    store.blob_stores.update(&first, 1).await.unwrap();
+    assert_eq!(read().await.version, 2);
+
+    let mut second = def.clone();
+    second.quota_bytes = Some(2);
+    for stale in [1, 3] {
+        let err = store.blob_stores.update(&second, stale).await.unwrap_err();
+        assert!(
+            matches!(err, StoreError::Conflict(ref message) if message.contains("was changed by someone else")),
+            "{err:?}"
+        );
+    }
+    let kept = read().await;
+    assert_eq!((kept.version, kept.quota_bytes), (2, Some(1)));
+
+    store.blob_stores.update(&second, 2).await.unwrap();
+    let moved = read().await;
+    assert_eq!((moved.version, moved.quota_bytes), (3, Some(2)));
+    let by_name = store.blob_stores.get_by_name(&def.name).await.unwrap();
+    assert_eq!(by_name.unwrap().version, 3);
+    let listed = store.blob_stores.list().await.unwrap();
+    assert!(listed.iter().any(|s| s.id == def.id && s.version == 3));
+}
+
+/// Both writers read version 1. The row lock serialises the statements and the second one
+/// compares with the row the first one left.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_concurrent_blob_store_updates_from_one_version_have_one_winner() {
+    let db = TestDb::new().await;
+    let store = db.store().await;
+    let def = blob_store(&unique("contested"));
+    store.blob_stores.create(&def).await.unwrap();
+    let (mut left, mut right) = (def.clone(), def.clone());
+    left.quota_bytes = Some(1);
+    right.quota_bytes = Some(2);
+    let (a, b) = tokio::join!(
+        store.blob_stores.update(&left, 1),
+        store.blob_stores.update(&right, 1)
+    );
+    let winner = match (a, b) {
+        (Ok(()), Err(StoreError::Conflict(_))) => 1,
+        (Err(StoreError::Conflict(_)), Ok(())) => 2,
+        other => panic!("one update must win and one must conflict: {other:?}"),
+    };
+    let stored = store.blob_stores.get(def.id).await.unwrap().unwrap();
+    assert_eq!((stored.version, stored.quota_bytes), (2, Some(winner)));
+}
+
+/// The statement of a binary that does not know the column.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blob_store_row_written_without_a_version_starts_at_one() {
+    let db = TestDb::new().await;
+    let store = db.store().await;
+    let id = BlobStoreId::generate();
+    sqlx::query("INSERT INTO blob_stores (id, name, kind, config) VALUES ($1, $2, 'local', '{}')")
+        .bind(id.as_uuid())
+        .bind(unique("older"))
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let stored = store.blob_stores.get(id).await.unwrap().unwrap();
+    assert_eq!(stored.version, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_blob_store_update_refuses_identity_changes_and_unstored_settings() {
     let db = TestDb::new().await;
     let store = db.store().await;
@@ -359,16 +436,20 @@ async fn a_blob_store_update_refuses_identity_changes_and_unstored_settings() {
 
     let mut renamed = def.clone();
     renamed.name = unique("renamed");
-    let err = store.blob_stores.update(&renamed).await.unwrap_err();
+    let err = store.blob_stores.update(&renamed, 1).await.unwrap_err();
     assert!(matches!(err, StoreError::Conflict(_)), "{err:?}");
     let mut reclassified = def.clone();
     reclassified.kind = BlobStoreKind::S3;
-    let err = store.blob_stores.update(&reclassified).await.unwrap_err();
+    let err = store
+        .blob_stores
+        .update(&reclassified, 1)
+        .await
+        .unwrap_err();
     assert!(matches!(err, StoreError::Conflict(_)), "{err:?}");
 
     let mut ghost = def.clone();
     ghost.id = BlobStoreId::generate();
-    let err = store.blob_stores.update(&ghost).await.unwrap_err();
+    let err = store.blob_stores.update(&ghost, 1).await.unwrap_err();
     assert!(matches!(err, StoreError::NotFound(_)), "{err:?}");
 
     // Settings that have no column yet are refused loudly instead of being dropped.
@@ -377,7 +458,7 @@ async fn a_blob_store_update_refuses_identity_changes_and_unstored_settings() {
         kind: rustryx_core::lifecycle::SoftQuotaKind::MaxUsed,
         bytes: 100,
     });
-    let err = store.blob_stores.update(&soft).await.unwrap_err();
+    let err = store.blob_stores.update(&soft, 1).await.unwrap_err();
     assert!(matches!(err, StoreError::Invalid(_)), "{err:?}");
     let err = store.blob_stores.create(&soft).await.unwrap_err();
     assert!(matches!(err, StoreError::Invalid(_)), "{err:?}");

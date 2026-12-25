@@ -437,7 +437,7 @@ impl BlobStoreRepo for OneStoreRepo {
     async fn list(&self) -> Result<Vec<BlobStoreDef>, StoreError> {
         Ok(vec![self.0.clone()])
     }
-    async fn update(&self, _: &BlobStoreDef) -> Result<(), StoreError> {
+    async fn update(&self, _: &BlobStoreDef, _: i64) -> Result<(), StoreError> {
         Ok(())
     }
     async fn delete(&self, _: BlobStoreId) -> Result<(), StoreError> {

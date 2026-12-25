@@ -98,9 +98,10 @@ pub trait BlobStoreRepo: Send + Sync {
     async fn get_by_name(&self, name: &str) -> Result<Option<BlobStoreDef>, StoreError>;
     /// Lists all.
     async fn list(&self) -> Result<Vec<BlobStoreDef>, StoreError>;
-    /// Replaces the editable fields (config, quotas, group settings). `NotFound` when absent.
-    /// The registry cache is told through the invalidation bus.
-    async fn update(&self, store: &BlobStoreDef) -> Result<(), StoreError>;
+    /// Replaces the editable fields (config, quotas, group settings) and moves the version.
+    /// `NotFound` when absent, `Conflict` on a stale `expected_version`; `store.version` is not
+    /// read. The registry cache is told through the invalidation bus.
+    async fn update(&self, store: &BlobStoreDef, expected_version: i64) -> Result<(), StoreError>;
     /// Deletes. `Conflict` when a repository still uses it.
     async fn delete(&self, id: BlobStoreId) -> Result<(), StoreError>;
 }
