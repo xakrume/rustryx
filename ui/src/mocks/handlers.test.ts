@@ -3,7 +3,7 @@ import { createApiClient } from '@/api/client'
 import { setCsrfToken } from '@/api/csrf'
 import { serveDeferred } from '@/test/deferred'
 import { server } from '@/test/server'
-import { deferredOperations, operations } from './contract'
+import { deferredOperations, servedOperations } from './contract'
 import { DEFERRED_SWITCH } from './deferred-handler'
 import { handlers } from './handlers'
 import { readSession } from './session'
@@ -158,11 +158,8 @@ describe('mock API', () => {
 describe('operations the node does not serve yet', () => {
   it('must_not_answer_a_deferred_operation_better_than_the_node_does', async () => {
     server.use(...handlers)
-    const deferred = new Set(deferredOperations.map((op) => op.operationId))
     const urlOf = (path: string) => `${BASE}${path.replace(/\{[^}]+\}/g, 'x')}`
-    const served = new Set(
-      operations.filter((op) => !deferred.has(op.operationId)).map((op) => urlOf(op.path)),
-    )
+    const served = new Set(servedOperations.map((op) => urlOf(op.path)))
     for (const { operationId, method, path } of deferredOperations) {
       const url = urlOf(path)
       const response = await fetch(url, { method: method.toUpperCase() })

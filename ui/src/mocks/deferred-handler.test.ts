@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { server } from '@/test/server'
-import type { ContractOperation, DeferredOperation } from './contract'
+import { operations, type ContractOperation, type DeferredOperation } from './contract'
 import { DEFERRED_SWITCH, deferredHandler } from './deferred-handler'
 import { generatedHandlers } from './generated-handlers'
 import { startSession } from './session'
@@ -28,9 +28,12 @@ const KNOWN = [
   known('getWidget', 'get', '/api/v1/widgets/{widget_id}'),
   known('getWidgetHelp', 'get', '/api/v1/widgets/help'),
 ]
-const DEFERRED: DeferredOperation[] = KNOWN.filter((op) =>
-  ['createThing', 'deleteThing', 'getWidget', 'getWidgetHelp'].includes(op.operationId),
-).map(({ operationId, method, path }) => ({ operationId, method, path, issue: 1 }))
+const isDeferred = (op: ContractOperation): boolean =>
+  ['createThing', 'deleteThing', 'getWidget', 'getWidgetHelp'].includes(op.operationId)
+const SERVED = KNOWN.filter((op) => !isDeferred(op))
+const DEFERRED: DeferredOperation[] = KNOWN.filter(isDeferred).map(
+  ({ operationId, method, path }) => ({ operationId, method, path, issue: 1 }),
+)
 
 interface Body {
   from?: string
@@ -47,7 +50,7 @@ async function send(method: string, path: string, headers: Record<string, string
 }
 
 beforeEach(() => {
-  server.use(deferredHandler(DEFERRED, KNOWN), ...generatedHandlers(KNOWN))
+  server.use(deferredHandler(DEFERRED, SERVED), ...generatedHandlers(KNOWN))
 })
 
 describe('deferred operations in the mock', () => {
@@ -71,6 +74,16 @@ describe('deferred operations in the mock', () => {
     expect(create.headers.get('cache-control')).toBe('no-store')
     // The parameter has another name there; it is the same route all the same.
     expect((await send('DELETE', '/things/1')).headers.get('allow')).toBe('GET,HEAD,PATCH')
+  })
+
+  it('answers 405 when the only served operation of the path has no example', async () => {
+    // The generated contract on purpose: a redirect has no JSON answer to mock, yet it is served.
+    expect(operations.map((op) => op.operationId)).not.toContain('startOidcLogin')
+    const path = '/api/v1/auth/oidc/login'
+    server.use(deferredHandler([{ operationId: 'probe', method: 'post', path, issue: 1 }]))
+    const { status, headers } = await send('POST', '/auth/oidc/login')
+    expect(status).toBe(405)
+    expect(headers.get('allow')).toBe('GET,HEAD')
   })
 
   it('refuses a session without its CSRF token before the 405', async () => {

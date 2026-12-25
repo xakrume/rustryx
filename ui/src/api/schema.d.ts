@@ -973,7 +973,7 @@ export interface paths {
         };
         /**
          * Progress of a proxy synchronization
-         * @description Progress of the last synchronization of the repository on this node. The state is kept in the memory of the node that runs it, so it is lost on restart, and a repository that never ran a synchronization on this node, or that does not exist, answers `idle` with zero counters.
+         * @description Progress of the last synchronization of the repository on this node. The state is kept in the memory of the node that runs it, so it is lost on restart, and a repository that never ran a synchronization on this node, or that does not exist, answers `idle` with zero counters. The type and the format of the repository are not checked either. One that is not an RPM, APT or APK proxy also answers `idle`, although `startRepositorySync` refuses it with 400 `format_not_syncable`.
          */
         get: operations["getRepositorySync"];
         put?: never;
