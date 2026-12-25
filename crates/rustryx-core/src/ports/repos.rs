@@ -388,6 +388,15 @@ pub trait AssetRepo: Send + Sync {
             "asset search is not supported by this store".to_owned(),
         ))
     }
+    /// The token [`Self::search`] takes as `after` to go on behind `asset` in `order`. It is
+    /// made of that asset alone, so whoever was shown the asset learns nothing from it, and no
+    /// second read can put another row in its place. Provided: the default fails with
+    /// `StoreError::Invalid`.
+    fn search_position(&self, _order: AssetOrder, _asset: &Asset) -> Result<String, StoreError> {
+        Err(StoreError::Invalid(
+            "asset search is not supported by this store".to_owned(),
+        ))
+    }
     /// Deletes by path and returns the blob that lost its reference. The SQL guards apply: a
     /// violation surfaces as `StoreError::Conflict`.
     async fn delete_by_path(

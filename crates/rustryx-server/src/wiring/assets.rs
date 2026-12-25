@@ -4,9 +4,10 @@
 //! The repositories the caller may browse are found first and the store searches only those, so
 //! a file of a hidden repository never enters a page. Where the caller holds less than the whole
 //! repository (a content selector, a project role), every file is asked about with its own path
-//! and the page is filled from the rows that follow. A page token is the position of a file of
-//! the page, so it never names a row the caller may not browse; a listing that cannot go on
-//! without such a position is refused with 400. By id a file the caller may not browse
+//! and the page is filled from the rows that follow. A page token is made of the last file of
+//! the page, so it never names a row the caller may not browse, and it is offered when another
+//! file the caller may browse follows; a listing that cannot go on without the position of a
+//! hidden row is refused with 400. By id a file the caller may not browse
 //! answers exactly like one that does not exist: 404 `asset_not_found`. A filter that names a
 //! hidden, an unknown or an empty repository gives an empty page, which says nothing about which
 //! of the three it is.
@@ -26,13 +27,14 @@ use axum::extract::State;
 use axum::routing::get;
 use http::HeaderMap;
 use rustryx_api::{ApiError, ApiQuery, RequestPrincipal, Requires, RouteModule, RouteSet};
+use rustryx_core::error::StoreError;
 use rustryx_core::identity::Principal;
 use rustryx_core::ids::RepositoryId;
 use rustryx_core::model::{Asset, RepoFormat, Repository};
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AssetFilter, AssetOrder, AssetRepo, BlobRepo, BlobStoreRepo, DownloadStatsRepo, Page,
-    PageRequest, RbacChecker, RepositoryRepo, UserRepo,
+    AssetFilter, AssetRepo, BlobRepo, BlobStoreRepo, DownloadStatsRepo, Page, PageRequest,
+    RbacChecker, RepositoryRepo, UserRepo,
 };
 use rustryx_format_core::context::BlobStoreRegistry;
 use serde::Serialize;
@@ -48,99 +50,76 @@ const MAX_HITS: u32 = 1000;
 /// How far one request reads while it passes over files a narrower grant leaves out.
 #[derive(Debug, Clone, Copy)]
 pub struct ScanBudget {
-    /// Store reads while a page that already holds a file is filled. Each asks for what the
-    /// page still lacks.
-    pub fill_reads: usize,
-    /// Store reads while no file was found yet. After them the request is refused: an empty
-    /// page with a position would name a row the caller may not browse.
-    pub empty_reads: usize,
-    /// Rows of one read while no file was found yet.
+    /// Store reads of one request. The first asks for the page and one file more.
+    pub reads: usize,
+    /// Rows of every later read.
     pub scan_rows: u32,
 }
 
 impl Default for ScanBudget {
     fn default() -> Self {
         Self {
-            fill_reads: 8,
-            empty_reads: 10,
+            reads: 10,
             scan_rows: 1000,
         }
     }
 }
 
-/// A page while it is filled.
+/// A page while it is filled. One file more than the page holds is looked for: `next` is
+/// offered when a file the caller may browse follows, so it does not tell that rows the caller
+/// may not browse do.
 struct Filling {
-    limit: u32,
+    limit: usize,
     items: Vec<Asset>,
-    last: Option<LastShown>,
-}
-
-/// The last file of a page: where the next page starts.
-struct LastShown {
-    /// Where the read that returned the file started.
-    after: Option<String>,
-    /// Rows of that read up to and including the file.
-    rows: u32,
-    /// The position after the file, known when it was the last row of its read.
-    token: Option<String>,
-}
-
-impl LastShown {
-    /// Reads up to the file again: the store then answers with its position.
-    async fn position(
-        self,
-        api: &AssetsApi,
-        filter: &AssetFilter,
-        order: AssetOrder,
-    ) -> Result<Option<String>, ApiError> {
-        let request = PageRequest {
-            limit: self.rows,
-            after: self.after,
-        };
-        Ok(api.0.assets.search(filter, order, &request).await?.next)
-    }
 }
 
 impl Filling {
-    const fn new(limit: u32) -> Self {
+    fn new(limit: u32) -> Self {
         Self {
-            limit,
+            limit: usize::try_from(limit).unwrap_or(usize::MAX),
             items: Vec::new(),
-            last: None,
         }
     }
 
-    fn held(&self) -> u32 {
-        u32::try_from(self.items.len()).unwrap_or(u32::MAX)
+    /// The page and the file behind it are found.
+    fn is_complete(&self) -> bool {
+        self.items.len() > self.limit
     }
 
-    fn is_full(&self) -> bool {
-        self.held() >= self.limit
-    }
-
-    /// What the page lacks, or a wider read once a first one found nothing.
     fn read_size(&self, reads: usize, budget: ScanBudget) -> u32 {
-        if self.items.is_empty() && reads > 0 {
+        if reads == 0 {
+            u32::try_from(self.limit)
+                .unwrap_or(u32::MAX)
+                .saturating_add(1)
+        } else {
             budget.scan_rows.max(1)
-        } else {
-            self.limit.saturating_sub(self.held()).max(1)
         }
     }
 
-    fn spent(&self, reads: usize, budget: ScanBudget) -> bool {
-        if self.items.is_empty() {
-            reads >= budget.empty_reads
-        } else {
-            reads >= budget.fill_reads
+    /// The page. `ended`: the store has no row left. `position` makes the token of a file.
+    fn finish(
+        mut self,
+        ended: bool,
+        position: impl Fn(&Asset) -> Result<String, StoreError>,
+    ) -> Result<Page<Asset>, ApiError> {
+        let follows = self.is_complete();
+        self.items.truncate(self.limit);
+        if ended && !follows {
+            return Ok(Page {
+                items: self.items,
+                next: None,
+            });
         }
-    }
-
-    /// The listing is over: nothing follows.
-    fn ended(self) -> Page<Asset> {
-        Page {
+        // A file follows, or the budget ran out before the end. Without a file on the page
+        // there is nothing a position could be made of.
+        let Some(last) = self.items.last() else {
+            return Err(too_far());
+        };
+        let next = Some(position(last)?);
+        Ok(Page {
             items: self.items,
-            next: None,
-        }
+            next,
+        })
     }
 }
 
@@ -350,10 +329,17 @@ impl Scope {
         Ok(Self(browsable))
     }
 
+    /// True when the caller holds every repository of the scope as a whole.
+    fn is_whole(&self) -> bool {
+        self.0
+            .values()
+            .all(|(_, sight)| matches!(sight, Sight::Whole))
+    }
+
     /// The files of the page the caller may browse. Rows a narrower grant leaves out are passed
-    /// over and the store is read again, within the budget. `next` is the position of the last
-    /// file of the page, never of a row the caller may not browse: such a position would name
-    /// that row.
+    /// over and the store is read again, within the budget. `next` is made of the last file of
+    /// the page, never of a row the caller may not browse, and is offered when another file
+    /// the caller may browse was found behind the page or the budget ran out first.
     async fn page(
         &self,
         api: &AssetsApi,
@@ -366,68 +352,51 @@ impl Scope {
             ..wanted.filter
         };
         let order = wanted.listing.order();
+        if self.is_whole() {
+            // Every row is the caller's to see: the page of the store is the answer.
+            let request = PageRequest {
+                limit: wanted.limit,
+                after,
+            };
+            return Ok(api.0.assets.search(&filter, order, &request).await?);
+        }
         let budget = api.0.budget;
         let mut filling = Filling::new(wanted.limit);
         let mut cursor = after;
         let mut reads = 0;
-        loop {
+        let ended = loop {
             let request = PageRequest {
                 limit: filling.read_size(reads, budget),
-                after: cursor.clone(),
+                after: cursor,
             };
-            let page = api.0.assets.search(&filter, order, &request).await?;
+            let Page { items, next } = api.0.assets.search(&filter, order, &request).await?;
             reads += 1;
-            let next = page.next.clone();
-            let read_all = self
-                .take(api, principal, &mut filling, cursor.as_deref(), page)
-                .await?;
-            if read_all && next.is_none() {
-                return Ok(filling.ended());
-            }
-            if filling.is_full() || filling.spent(reads, budget) {
-                break;
+            self.take(api, principal, &mut filling, items).await?;
+            if filling.is_complete() || next.is_none() || reads >= budget.reads {
+                break next.is_none();
             }
             cursor = next;
-        }
-        let Some(last) = filling.last.take() else {
-            return Err(too_far());
         };
-        let next = if last.token.is_some() {
-            last.token
-        } else {
-            last.position(api, &filter, order).await?
-        };
-        Ok(Page {
-            items: filling.items,
-            next,
-        })
+        filling.finish(ended, |asset| api.0.assets.search_position(order, asset))
     }
 
-    /// Moves the files of one read the caller may browse into the page, until it is full. True
-    /// when every row of the read was looked at.
+    /// Moves the files of one read the caller may browse into the page, until it is complete.
     async fn take(
         &self,
         api: &AssetsApi,
         principal: &Principal,
         filling: &mut Filling,
-        started: Option<&str>,
-        page: Page<Asset>,
-    ) -> Result<bool, ApiError> {
-        let rows = u32::try_from(page.items.len()).unwrap_or(u32::MAX);
-        for (looked_at, asset) in (1..=rows).zip(page.items) {
-            if filling.is_full() {
-                return Ok(false);
+        rows: Vec<Asset>,
+    ) -> Result<(), ApiError> {
+        for asset in rows {
+            if filling.is_complete() {
+                break;
             }
             if self.shows(api, principal, &asset).await? {
                 filling.items.push(asset);
-                filling.last = Some(LastShown {
-                    after: started.map(str::to_owned),
-                    rows: looked_at,
-                    token: page.next.clone().filter(|_| looked_at == rows),
-                });
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     async fn shows(

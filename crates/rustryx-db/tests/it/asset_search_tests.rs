@@ -67,6 +67,46 @@ async fn search_pages_over_the_named_repositories_only_in_both_directions() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_position_of_an_asset_continues_the_search_behind_it() {
+    let db = TestDb::new().await;
+    let store = db.store().await;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let (bs, repo) = seed_repository(&store).await;
+        for path in ["a", "a/b", "a_b", "Z"] {
+            publish(&store, repo.id, bs.id, path).await;
+        }
+        ids.push(repo.id);
+    }
+    let filter = scope(&ids);
+    for order in [AssetOrder::Path, AssetOrder::PathDescending] {
+        let all = PageRequest::default();
+        let rows = store
+            .assets
+            .search(&filter, order, &all)
+            .await
+            .unwrap()
+            .items;
+        let token = store.assets.search_position(order, &rows[3]).unwrap();
+        // The same token the store hands out for a page that ends with that asset.
+        let first = PageRequest {
+            limit: 4,
+            after: None,
+        };
+        let page = store.assets.search(&filter, order, &first).await.unwrap();
+        assert_eq!(page.next.as_deref(), Some(token.as_str()), "{order:?}");
+        let behind = PageRequest {
+            limit: 100,
+            after: Some(token),
+        };
+        let rest = store.assets.search(&filter, order, &behind).await.unwrap();
+        let seen: Vec<_> = rest.items.iter().map(|asset| asset.id).collect();
+        let expected: Vec<_> = rows[4..].iter().map(|asset| asset.id).collect();
+        assert_eq!(seen, expected, "{order:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn search_matches_component_path_and_checksum() {
     let db = TestDb::new().await;
     let store = db.store().await;

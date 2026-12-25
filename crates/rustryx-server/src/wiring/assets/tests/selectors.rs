@@ -102,6 +102,20 @@ async fn a_listing_says_so_when_too_many_files_outside_the_grant_lie_ahead() {
 }
 
 #[tokio::test]
+async fn must_not_offer_a_next_page_when_only_files_outside_the_grant_follow() {
+    let node = with_files(true).await;
+    for uri in [
+        "/api/v1/assets?repository=hidden-raw&limit=1",
+        "/api/v1/search/assets?repository=hidden-raw&limit=1",
+    ] {
+        // Two files below `lib/` follow the one `docs-only` may browse.
+        let page = node.get(uri, Some("docs-only")).await;
+        assert_eq!(page.files(), [DOCS], "{uri}");
+        assert!(page.body["next"].is_null(), "{uri}: {}", page.body);
+    }
+}
+
+#[tokio::test]
 async fn must_not_tell_an_anonymous_caller_that_a_closed_repository_holds_files() {
     let node = with_files(true).await;
     for index in 0..10 {

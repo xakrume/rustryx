@@ -53,9 +53,17 @@ pub(super) async fn search(
         .into_iter()
         .map(AssetRow::into_asset)
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(cursor::finish(items, limit, kind, |a| {
-        format!("{}:{}", a.repository_id, a.path)
-    }))
+    Ok(cursor::finish(items, limit, kind, key))
+}
+
+/// What a token holds of a row.
+fn key(asset: &Asset) -> String {
+    format!("{}:{}", asset.repository_id, asset.path)
+}
+
+/// The token that continues a search behind `asset`: the one a page ending with it carries.
+pub(super) fn position_of(order: AssetOrder, asset: &Asset) -> String {
+    cursor::encode(kind(order), &key(asset))
 }
 
 /// The token kind, one per direction: a position read in the other direction would skip rows.

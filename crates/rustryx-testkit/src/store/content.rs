@@ -353,6 +353,10 @@ impl AssetRepo for MemStore {
         asset_search::search(&*self.tables()?, filter, order, page)
     }
 
+    fn search_position(&self, _order: AssetOrder, asset: &Asset) -> Result<String, StoreError> {
+        Ok(asset_search::position_of(asset))
+    }
+
     async fn delete_by_path(
         &self,
         repository_id: RepositoryId,

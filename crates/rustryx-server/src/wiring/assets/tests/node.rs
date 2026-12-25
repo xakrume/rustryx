@@ -351,8 +351,7 @@ fn router(
         require_https: false,
         // Small, so a few files show what happens at its end.
         budget: ScanBudget {
-            fill_reads: 8,
-            empty_reads: 3,
+            reads: 3,
             scan_rows: 5,
         },
     });

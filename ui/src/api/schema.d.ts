@@ -1237,7 +1237,7 @@ export interface paths {
         };
         /**
          * List assets
-         * @description Assets of one repository (or one component) ordered by path in byte order. Browse tree and checksum lookups use this endpoint. At least one of `repository`, `component_id`, `sha256`, `sha1` and `md5` is required (400 `invalid_query`). A group repository lists the files of its members the caller may browse. A repository or component that does not exist or is hidden from the caller gives an empty page. Where the caller holds less than the whole repository (a content selector), every file is checked by its path; a page may then hold fewer items than `limit`. `next` is the position of a file of the page. When too many files outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the listing with `prefix`.
+         * @description Assets of one repository (or one component) ordered by path in byte order. Browse tree and checksum lookups use this endpoint. At least one of `repository`, `component_id`, `sha256`, `sha1` and `md5` is required (400 `invalid_query`). A group repository lists the files of its members the caller may browse. A repository or component that does not exist or is hidden from the caller gives an empty page. Where the caller holds less than the whole repository (a content selector), every file is checked by its path; a page may then hold fewer items than `limit`. `next` is the position of the last file of the page. It is absent when the request found that no further file the caller may browse follows. When too many files outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the listing with `prefix`.
          */
         get: operations["listAssets"];
         put?: never;
@@ -1321,7 +1321,7 @@ export interface paths {
         };
         /**
          * Search assets
-         * @description Files of the repositories the caller may browse, by keyword, component, path or checksum. Only the first 1000 hits per query are reachable (`truncated` on the last page). A query without any criterion is 400 `invalid_query`. A search without a hit is 200 with an empty page, also when the named repository does not exist or is hidden. A group repository means its members. Where the caller holds less than the whole repository (a content selector), every file is checked by its path; a page may then hold fewer items than `limit`. `next` is the position of a file of the page. When too many files outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the search with `path`.
+         * @description Files of the repositories the caller may browse, by keyword, component, path or checksum. Only the first 1000 hits per query are reachable (`truncated` on the last page). A query without any criterion is 400 `invalid_query`. A search without a hit is 200 with an empty page, also when the named repository does not exist or is hidden. A group repository means its members. Where the caller holds less than the whole repository (a content selector), every file is checked by its path; a page may then hold fewer items than `limit`. `next` is the position of the last file of the page. It is absent when the request found that no further file the caller may browse follows. When too many files outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the search with `path`.
          */
         get: operations["searchAssets"];
         put?: never;

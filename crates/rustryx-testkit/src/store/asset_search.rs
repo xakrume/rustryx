@@ -4,7 +4,7 @@ use rustryx_core::error::StoreError;
 use rustryx_core::model::{Asset, Component};
 use rustryx_core::ports::{AssetFilter, AssetOrder, Page, PageRequest, TextMatch};
 
-use super::paging::paginate_towards;
+use super::paging::{encode, paginate_towards};
 use super::state::State;
 
 /// The page of the assets that match, by `(path, repository)`.
@@ -21,11 +21,20 @@ pub(super) fn search(
             let component = asset.component_id.and_then(|id| state.components.get(&id));
             asset_matches(asset, filter) && component_matches(asset, component, filter)
         })
-        // NUL sorts before every character a path can hold, so the joined key keeps the order
-        // of the pair.
-        .map(|a| (format!("{}\0{}", a.path, a.repository_id), a.clone()))
+        .map(|a| (key(a), a.clone()))
         .collect();
     paginate_towards(rows, page, order == AssetOrder::PathDescending)
+}
+
+/// NUL sorts before every character a path can hold, so the joined key keeps the order of the
+/// pair.
+fn key(asset: &Asset) -> String {
+    format!("{}\0{}", asset.path, asset.repository_id)
+}
+
+/// The token that continues a search behind `asset`: the one a page ending with it carries.
+pub(super) fn position_of(asset: &Asset) -> String {
+    encode(&key(asset))
 }
 
 fn asset_matches(asset: &Asset, filter: &AssetFilter) -> bool {

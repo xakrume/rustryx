@@ -61,6 +61,36 @@ async fn pages_follow_path_and_repository_in_both_directions() {
 }
 
 #[tokio::test]
+async fn the_position_of_an_asset_continues_the_search_behind_it() {
+    let (store, ids) = seeded().await;
+    let filter = AssetFilter {
+        repositories: ids,
+        ..AssetFilter::default()
+    };
+    for order in [AssetOrder::Path, AssetOrder::PathDescending] {
+        let all = PageRequest::default();
+        let rows = store.search(&filter, order, &all).await.unwrap().items;
+        let token = store.search_position(order, &rows[3]).unwrap();
+        // The same token the store hands out for a page that ends with that asset.
+        let first = PageRequest {
+            limit: 4,
+            after: None,
+        };
+        let page = store.search(&filter, order, &first).await.unwrap();
+        assert_eq!(page.next.as_deref(), Some(token.as_str()), "{order:?}");
+        let behind = PageRequest {
+            limit: 100,
+            after: Some(token),
+        };
+        let rest = store.search(&filter, order, &behind).await.unwrap().items;
+        let ids = |assets: &[rustryx_core::model::Asset]| -> Vec<_> {
+            assets.iter().map(|asset| asset.id).collect()
+        };
+        assert_eq!(ids(&rest), ids(&rows[4..]), "{order:?}");
+    }
+}
+
+#[tokio::test]
 async fn no_repository_matches_nothing_and_a_bad_token_is_still_refused() {
     let (store, ids) = seeded().await;
     let nothing = AssetFilter::default();

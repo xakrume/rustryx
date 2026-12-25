@@ -11,7 +11,7 @@ pub const MAX_PAGE_LIMIT: u32 = 1000;
 /// Marks tokens of this implementation, so a token from elsewhere is rejected early.
 const TOKEN_PREFIX: &str = "m1.";
 
-fn encode(key: &str) -> String {
+pub(super) fn encode(key: &str) -> String {
     format!("{TOKEN_PREFIX}{}", hex::encode(key))
 }
 

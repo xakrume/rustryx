@@ -185,6 +185,10 @@ impl AssetRepo for PgAssetRepo {
         asset_search::search(&self.pool, filter, order, page).await
     }
 
+    fn search_position(&self, order: AssetOrder, asset: &Asset) -> Result<String, StoreError> {
+        Ok(asset_search::position_of(order, asset))
+    }
+
     /// The phase 1 delete is the typed one with no options: a guard refuses it as a `Conflict`.
     /// Returns the blob only when no other asset references it any more, so GC candidates are
     /// exactly the blobs that lost their last reference.
