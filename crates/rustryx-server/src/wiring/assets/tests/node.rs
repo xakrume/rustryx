@@ -7,6 +7,9 @@
 //! | `hidden-raw` | the administrator |
 //! | `team-raw` | the administrator and `guest`, through the private project `team` |
 //! | `all-raw` | a group of the three, as `open-raw` |
+//!
+//! Two more accounts browse a part of `hidden-raw` through a content selector: `docs-only`
+//! what lies below `/docs/`, `no-docs` everything else.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,14 +20,17 @@ use http::StatusCode;
 use rustryx_api::{ApiSettings, AppState, RouterBuilder};
 use rustryx_core::error::{AuthError, BlobError};
 use rustryx_core::identity::{
-    AuthContext, AuthMethod, Credentials, Principal, ROLE_NX_ADMIN, UserSource,
+    Action, AuthContext, AuthMethod, ContentSelector, Credentials, Principal, Privilege,
+    PrivilegeGrant, ROLE_NX_ADMIN, Role, RoleRef, UserSource,
 };
-use rustryx_core::ids::{BlobStoreId, ComponentId, ProjectMemberId, UserId};
+use rustryx_core::ids::{
+    BlobStoreId, ComponentId, ContentSelectorId, PrivilegeId, ProjectMemberId, RoleId, UserId,
+};
 use rustryx_core::model::{Asset, NewAsset, NewComponent, RepoFormat, RepoType, Repository};
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AssetRepo, Authenticator, BlobStore, ComponentRepo, ProjectMemberRepo, ProjectRepo,
-    RbacChecker, RepositoryRepo, SystemClock, UserRepo,
+    AssetRepo, Authenticator, BlobStore, ComponentRepo, PrivilegeRepo, ProjectMemberRepo,
+    ProjectRepo, RbacChecker, RepositoryRepo, RoleRepo, SelectorRepo, SystemClock, UserRepo,
 };
 use rustryx_core::project::{ProjectMember, ProjectRole, ProjectSubject};
 use rustryx_format_core::context::BlobStoreRegistry;
@@ -178,6 +184,49 @@ async fn account(store: &MemStore, name: &str) -> Principal {
     principal
 }
 
+/// An account whose one role browses the part of `hidden-raw` that `expression` matches.
+async fn selective(store: &MemStore, name: &str, expression: &str) -> Principal {
+    let selector = ContentSelector {
+        id: ContentSelectorId::generate(),
+        name: name.to_owned(),
+        description: String::new(),
+        expression: expression.to_owned(),
+        updated_at: OffsetDateTime::now_utc(),
+    };
+    SelectorRepo::create(store, &selector)
+        .await
+        .expect("selector");
+    let privilege = Privilege {
+        id: PrivilegeId::generate(),
+        name: name.to_owned(),
+        description: String::new(),
+        builtin: false,
+        grant: PrivilegeGrant::RepositoryContentSelector {
+            repository: "hidden-raw".to_owned(),
+            selector_id: selector.id,
+        },
+        actions: vec![Action::Browse, Action::Read],
+    };
+    PrivilegeRepo::create(store, &privilege)
+        .await
+        .expect("privilege");
+    let role = Role {
+        id: RoleId::generate(),
+        name: name.to_owned(),
+        description: String::new(),
+        builtin: false,
+        privilege_ids: vec![privilege.id],
+        nested_role_ids: Vec::new(),
+    };
+    RoleRepo::create(store, &role).await.expect("role");
+    let mut principal = account(store, name).await;
+    principal.roles = vec![RoleRef {
+        id: role.id,
+        name: role.name,
+    }];
+    principal
+}
+
 async fn repositories(store: &MemStore) {
     for (name, anonymous) in [
         ("open-raw", true),
@@ -234,6 +283,14 @@ pub(super) async fn node(anonymous: bool) -> Node {
         ("admin", principal_with_roles(&[ROLE_NX_ADMIN])),
         ("guest", guest),
         ("nobody", account(&store, "nobody").await),
+        (
+            "docs-only",
+            selective(&store, "docs-only", r#"path =~ "^/docs/.*""#).await,
+        ),
+        (
+            "no-docs",
+            selective(&store, "no-docs", r#"!(path =~ "^/docs/.*")"#).await,
+        ),
     ]);
     let objects = Arc::new(MemBlobStore::new());
     let router = router(&store, &objects, tokens, anonymous);

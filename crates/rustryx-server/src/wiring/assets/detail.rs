@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::AssetsApi;
 use crate::wiring::browse::{AssetItem, asset_item};
-use crate::wiring::visibility::may_browse;
+use crate::wiring::visibility::{may_browse_file, sight};
 
 /// Days `download_count_30d` sums, today (UTC) included.
 const COUNTED_DAYS: u32 = 30;
@@ -128,7 +128,11 @@ async fn load_visible(
         .get(asset.repository_id)
         .await?
         .ok_or_else(asset_not_found)?;
-    if may_browse(api.0.rbac.as_ref(), principal, &repository).await? {
+    let rbac = api.0.rbac.as_ref();
+    let Some(sight) = sight(rbac, principal, &repository).await? else {
+        return Err(asset_not_found());
+    };
+    if may_browse_file(rbac, principal, &repository, sight, &asset.path).await? {
         Ok((asset, repository))
     } else {
         Err(asset_not_found())

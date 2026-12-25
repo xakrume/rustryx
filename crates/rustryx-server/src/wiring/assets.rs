@@ -2,9 +2,12 @@
 //! `GET /api/v1/search/assets`.
 //!
 //! The repositories the caller may browse are found first and the store searches only those, so
-//! a file of a hidden repository never enters a page. By id such a file answers exactly like
-//! one that does not exist: 404 `asset_not_found`. A filter that names a hidden, an unknown or
-//! an empty repository gives an empty page, which says nothing about which of the three it is.
+//! a file of a hidden repository never enters a page. Where the caller holds less than the whole
+//! repository (a content selector, a project role), every file is asked about with its own path
+//! and the page is filled from the rows that follow. By id a file the caller may not browse
+//! answers exactly like one that does not exist: 404 `asset_not_found`. A filter that names a
+//! hidden, an unknown or an empty repository gives an empty page, which says nothing about which
+//! of the three it is.
 //!
 //! `query` reads the parameters and the page tokens, `detail` builds the answer for one file.
 
@@ -35,10 +38,15 @@ use url::Url;
 
 use self::query::{ListQuery, Listing, SearchQuery};
 use super::browse::{AssetItem, asset_item};
-use super::visibility::may_browse;
+use super::visibility::{Sight, may_browse_file, sight};
 
 /// Hits of one search a client can reach, whatever the page size.
 const MAX_HITS: u32 = 1000;
+
+/// Store reads one request makes at most while it fills a page past the files a narrower grant
+/// leaves out. Each read asks for what the page still lacks, so a request reads at most this
+/// many times its page size. A page that is still short then carries `next` and may be empty.
+const MAX_READS: usize = 8;
 
 /// What the asset routes read.
 pub struct AssetsDeps {
@@ -142,15 +150,12 @@ async fn list(
     let request = query.read()?;
     let after = Listing::Assets.position(request.after.as_deref())?;
     let scope = Scope::of(&api, &principal, request.repository.as_ref(), None).await?;
-    let page = scope
-        .page(
-            &api,
-            request.filter,
-            Listing::Assets,
-            request.limit,
-            after.token,
-        )
-        .await?;
+    let wanted = Wanted {
+        filter: request.filter,
+        listing: Listing::Assets,
+        limit: request.limit,
+    };
+    let page = scope.page(&api, &principal, wanted, after.token).await?;
     Ok(Json(AssetPage {
         next: page.next.map(|token| Listing::Assets.token(0, &token)),
         items: scope.items(&origin, page.items),
@@ -170,9 +175,12 @@ async fn search(
     let scope = Scope::of(&api, &principal, request.repository.as_ref(), format).await?;
     // `position` refuses a token at or past the cap, so at least one hit is left.
     let limit = request.limit.min(MAX_HITS.saturating_sub(after.seen));
-    let page = scope
-        .page(&api, request.filter, listing, limit, after.token)
-        .await?;
+    let wanted = Wanted {
+        filter: request.filter,
+        listing,
+        limit,
+    };
+    let page = scope.page(&api, &principal, wanted, after.token).await?;
     let returned = u32::try_from(page.items.len()).unwrap_or(MAX_HITS);
     let seen = after.seen.saturating_add(returned);
     let capped = seen >= MAX_HITS;
@@ -187,8 +195,15 @@ async fn search(
     }))
 }
 
-/// The repositories one request searches: all of them may be browsed by the caller.
-struct Scope(HashMap<RepositoryId, Repository>);
+/// What one page is asked for.
+struct Wanted {
+    filter: AssetFilter,
+    listing: Listing,
+    limit: u32,
+}
+
+/// The repositories one request searches, each with how much of it the caller may browse.
+struct Scope(HashMap<RepositoryId, (Repository, Sight)>);
 
 impl Scope {
     /// The repositories the caller may browse, narrowed to `name` and `format`. A group has no
@@ -207,8 +222,9 @@ impl Scope {
             .filter_map(|repository| repository.group.as_ref())
             .flat_map(|group| group.members.iter().cloned())
             .collect();
+        let rbac = api.0.rbac.as_ref();
         if let Some(named) = all.iter().find(|r| Some(&r.name) == name)
-            && !may_browse(api.0.rbac.as_ref(), principal, named).await?
+            && sight(rbac, principal, named).await?.is_none()
         {
             return Ok(Self(HashMap::new()));
         }
@@ -217,39 +233,81 @@ impl Scope {
             let wanted = name
                 .is_none_or(|name| &repository.name == name || members.contains(&repository.name))
                 && format.is_none_or(|format| repository.format == format);
-            if wanted && may_browse(api.0.rbac.as_ref(), principal, &repository).await? {
-                browsable.insert(repository.id, repository);
+            if !wanted {
+                continue;
+            }
+            if let Some(sight) = sight(rbac, principal, &repository).await? {
+                browsable.insert(repository.id, (repository, sight));
             }
         }
         Ok(Self(browsable))
     }
 
+    /// The files of the page the caller may browse. The store is read again for what a narrower
+    /// grant left out, so `next` is always the position after the last row that was read.
     async fn page(
         &self,
         api: &AssetsApi,
-        filter: AssetFilter,
-        listing: Listing,
-        limit: u32,
+        principal: &Principal,
+        wanted: Wanted,
         after: Option<String>,
     ) -> Result<Page<Asset>, ApiError> {
         let filter = AssetFilter {
             repositories: self.0.keys().copied().collect(),
-            ..filter
+            ..wanted.filter
         };
-        let request = PageRequest { limit, after };
-        let page = api
-            .0
-            .assets
-            .search(&filter, listing.order(), &request)
-            .await?;
-        Ok(page)
+        let order = wanted.listing.order();
+        let mut items = Vec::new();
+        let mut after = after;
+        let mut reads = 0;
+        loop {
+            let held = u32::try_from(items.len()).unwrap_or(wanted.limit);
+            let request = PageRequest {
+                limit: wanted.limit.saturating_sub(held).max(1),
+                after,
+            };
+            let page = api.0.assets.search(&filter, order, &request).await?;
+            reads += 1;
+            for asset in page.items {
+                if self.shows(api, principal, &asset).await? {
+                    items.push(asset);
+                }
+            }
+            let full = u32::try_from(items.len()).unwrap_or(wanted.limit) >= wanted.limit;
+            if full || page.next.is_none() || reads == MAX_READS {
+                return Ok(Page {
+                    items,
+                    next: page.next,
+                });
+            }
+            after = page.next;
+        }
+    }
+
+    async fn shows(
+        &self,
+        api: &AssetsApi,
+        principal: &Principal,
+        asset: &Asset,
+    ) -> Result<bool, ApiError> {
+        let Some((repository, sight)) = self.0.get(&asset.repository_id) else {
+            return Ok(false);
+        };
+        may_browse_file(
+            api.0.rbac.as_ref(),
+            principal,
+            repository,
+            *sight,
+            &asset.path,
+        )
+        .await
     }
 
     fn items(&self, origin: &str, assets: Vec<Asset>) -> Vec<AssetItem> {
         assets
             .into_iter()
             .filter_map(|asset| {
-                let repository = self.0.get(&asset.repository_id)?;
+                let (repository, _) = self.0.get(&asset.repository_id)?;
                 Some(asset_item(repository, origin, asset))
             })
             .collect()

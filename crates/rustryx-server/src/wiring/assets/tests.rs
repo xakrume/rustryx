@@ -1,6 +1,7 @@
 //! API-05 over HTTP: one file by id, the listing and the search, and who sees what.
 
 mod node;
+mod selectors;
 
 use http::StatusCode;
 use rustryx_core::ids::{AssetId, ComponentId};
