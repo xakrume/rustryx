@@ -178,7 +178,6 @@ async fn the_module_mounts_exactly_these_routes_in_this_order() {
         ("/api/v1/auth/providers/details", Requires::Admin),
         ("/api/v1/idp-group-mappings", Requires::Admin),
         ("/api/v1/search/components", Requires::Public),
-        ("/api/v1/search/assets", Requires::Public),
         ("/api/v1/me/tokens", Requires::Interactive),
     ]
     .map(|(path, requires)| (path.to_owned(), requires));
@@ -220,7 +219,6 @@ async fn every_path_answers_exactly_these_methods() {
             "GET /api/v1/auth/providers/details",
             "GET /api/v1/idp-group-mappings",
             "GET /api/v1/search/components",
-            "GET /api/v1/search/assets",
             "GET /api/v1/me/tokens",
             "POST /api/v1/me/tokens",
         ]
@@ -247,8 +245,6 @@ async fn every_read_is_open_to_exactly_these_callers() {
         ("/api/v1/auth/providers/details", ADMIN),
         ("/api/v1/idp-group-mappings", ADMIN),
         ("/api/v1/search/components", PUBLIC),
-        // Declared public, while the handler asks for an administrator proof no layer made.
-        ("/api/v1/search/assets", [500, 500, 500, 500]),
         ("/api/v1/me/tokens", [401, 403, 403, 200]),
     ] {
         let mut answered = Vec::new();

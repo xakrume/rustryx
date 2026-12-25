@@ -1237,7 +1237,7 @@ export interface paths {
         };
         /**
          * List assets
-         * @description Assets of one repository (or one component) ordered by path in byte order. Browse tree and checksum lookups use this endpoint.
+         * @description Assets of one repository (or one component) ordered by path in byte order. Browse tree and checksum lookups use this endpoint. At least one of `repository`, `component_id`, `sha256`, `sha1` and `md5` is required (400 `invalid_query`). A group repository lists the files of its members the caller may browse. A repository or component that does not exist or is hidden from the caller gives an empty page.
          */
         get: operations["listAssets"];
         put?: never;
@@ -1257,7 +1257,7 @@ export interface paths {
         };
         /**
          * Get an asset
-         * @description Get an asset. Needs `repo.browse(R)`.
+         * @description Get an asset. Needs `repo.browse(R)`. An asset of a repository the caller may not browse is 404 `asset_not_found`, like one that does not exist.
          */
         get: operations["getAsset"];
         put?: never;
@@ -1321,7 +1321,7 @@ export interface paths {
         };
         /**
          * Search assets
-         * @description Like component search, plus a path filter. Checksum lookups (`sha256`, `sha1`, `md5`) are exact and fast.
+         * @description Files of the repositories the caller may browse, by keyword, component, path or checksum. Only the first 1000 hits per query are reachable (`truncated` on the last page). A query without any criterion is 400 `invalid_query`. A search without a hit is 200 with an empty page, also when the named repository does not exist or is hidden. A group repository means its members.
          */
         get: operations["searchAssets"];
         put?: never;
@@ -7419,15 +7419,16 @@ export interface components {
          *     }
          */
         AssetDetail: components["schemas"]["AssetView"] & {
-            /** @description Format attributes. */
+            /** @description Format attributes. Always empty today, the store keeps no attributes of a file. */
             attributes: {
                 [key: string]: unknown;
             };
             /**
              * Format: int64
-             * @description Downloads in the last 30 days. Null until download counters exist (BLOB-20).
+             * @description Downloads in the last 30 days (UTC, today included). Counted in batches, may lag by seconds.
              */
             download_count_30d: number | null;
+            /** @description The account that uploaded the file. Null for a file a proxy cached, an anonymous or deleted uploader, and always null for an anonymous caller. */
             uploader: components["schemas"]["UserRef"] | null;
             blob: {
                 /** Format: uuid */
@@ -7437,7 +7438,7 @@ export interface components {
                 key: string | null;
             };
             /**
-             * @description `missing` is an integrity warning (`verify-blobs` task). `unknown` unless `check_blob=true` was requested.
+             * @description `missing` is an integrity warning (`verify-blobs` task). `unknown` unless `check_blob=true` was requested, and when the blob store did not answer the check.
              * @enum {string}
              */
             blob_state: "ok" | "missing" | "unknown";
@@ -7569,6 +7570,7 @@ export interface components {
         SearchAssetPage: {
             items: components["schemas"]["AssetView"][];
             next: string | null;
+            /** @description True on the page that ends at the 1000th hit while more files match. */
             truncated: boolean;
         };
         /**
@@ -15745,7 +15747,7 @@ export interface operations {
                 /** @description Opaque page token: the `next` of the previous page. Valid only with the same filters and sort. */
                 after?: components["parameters"]["After"];
                 /**
-                 * @description Keyword query over group, name and version. A trailing `*` is a prefix match and needs at least 3 characters before it (400 `query_too_short`); a quoted phrase matches in order.
+                 * @description Keyword query over group, name, version and path, without regard to case. Every word must occur somewhere in them. A trailing `*` matches the beginning of a word and needs at least 3 characters before it (400 `query_too_short`); a quoted phrase matches in order.
                  * @example guava
                  */
                 q?: string;
@@ -15753,11 +15755,11 @@ export interface operations {
                 format?: components["schemas"]["RepoFormat"];
                 /** @description Restrict to this repository (name). */
                 repository?: components["parameters"]["RepositoryFilter"];
-                /** @description Namespace (exact or trailing `*`). */
+                /** @description Namespace (exact, or a prefix of at least 3 characters with a trailing `*`). Case sensitive. */
                 group?: string;
-                /** @description Name (exact or trailing `*`). */
+                /** @description Name (exact, or a prefix of at least 3 characters with a trailing `*`). Case sensitive. */
                 name?: string;
-                /** @description Version (exact or trailing `*`). */
+                /** @description Version (exact, or a prefix of at least 3 characters with a trailing `*`). Case sensitive. */
                 version?: string;
                 /** @description Exact SHA-256. */
                 sha256?: string;
@@ -15765,11 +15767,11 @@ export interface operations {
                 sha1?: string;
                 /** @description Exact MD5. */
                 md5?: string;
-                /** @description Label name (UI-M2). */
+                /** @description Label name (UI-M2). Not supported yet, the answer is 400 `invalid_query`. */
                 label?: string;
-                /** @description Path (exact or trailing `*`). */
+                /** @description Path (exact, or a prefix of at least 3 characters with a trailing `*`). Case sensitive. */
                 path?: string;
-                /** @description Sort order. A leading `-` means descending. The page token is bound to the sort order. */
+                /** @description Sort order. A leading `-` means descending. The page token is bound to the sort order. Hits are not ranked yet, so `relevance` is the path order. */
                 sort?: "relevance" | "path" | "-path";
             };
             header?: never;

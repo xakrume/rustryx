@@ -15,7 +15,7 @@ configure({ asyncUtilTimeout: 10_000 })
 beforeEach(() => {
   resetRepositories()
   resetContent()
-  serveDeferred('listAssets', 'getAsset', 'deleteAsset')
+  serveDeferred('deleteAsset')
 })
 
 const component = () => ownComponents(repositories.find((r) => r.name === 'maven-releases')!)[0]!

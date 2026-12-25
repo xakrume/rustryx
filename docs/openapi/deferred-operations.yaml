@@ -172,11 +172,9 @@ deferred:
   - signOutEverywhere
   - changeMyPassword
   - revokeMyToken
-# API-05: assets by id and asset search (3)
+# API-05: deleting an asset (1)
 - issue: 62
   operations:
-  - listAssets
-  - getAsset
   - deleteAsset
 # API-06: content selectors, routing rules, anonymous access, group mappings (21)
 - issue: 63

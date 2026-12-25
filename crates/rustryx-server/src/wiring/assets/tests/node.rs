@@ -1,0 +1,308 @@
+//! The node of the asset tests: the asset and repository routes over one in-memory store and
+//! the node's own authorizer.
+//!
+//! | Repository | Who may browse it |
+//! |---|---|
+//! | `open-raw` | everybody while anonymous access is on, and the administrator |
+//! | `hidden-raw` | the administrator |
+//! | `team-raw` | the administrator and `guest`, through the private project `team` |
+//! | `all-raw` | a group of the three, as `open-raw` |
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::body::{Body, to_bytes};
+use http::StatusCode;
+use rustryx_api::{ApiSettings, AppState, RouterBuilder};
+use rustryx_core::error::{AuthError, BlobError};
+use rustryx_core::identity::{
+    AuthContext, AuthMethod, Credentials, Principal, ROLE_NX_ADMIN, UserSource,
+};
+use rustryx_core::ids::{BlobStoreId, ComponentId, ProjectMemberId, UserId};
+use rustryx_core::model::{Asset, NewAsset, NewComponent, RepoFormat, RepoType, Repository};
+use rustryx_core::names::RepoName;
+use rustryx_core::ports::{
+    AssetRepo, Authenticator, BlobStore, ComponentRepo, ProjectMemberRepo, ProjectRepo,
+    RbacChecker, RepositoryRepo, SystemClock, UserRepo,
+};
+use rustryx_core::project::{ProjectMember, ProjectRole, ProjectSubject};
+use rustryx_format_core::context::BlobStoreRegistry;
+use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
+use rustryx_testkit::fixtures::{blob_record, principal_with_roles, project, repository, user};
+use rustryx_testkit::{MemAuditSink, MemBlobStore, MemStore};
+use serde_json::Value;
+use time::OffsetDateTime;
+use tower::ServiceExt;
+
+use crate::wiring::assets::{AssetsDeps, AssetsModule};
+use crate::wiring::authorizer::{AuthorizerStores, authorizer};
+use crate::wiring::repositories::{RepoHttp, RepositoriesModule};
+
+struct Tokens(HashMap<&'static str, Principal>);
+
+#[async_trait]
+impl Authenticator for Tokens {
+    async fn authenticate(
+        &self,
+        credentials: &Credentials,
+        _: &AuthContext,
+    ) -> Result<Option<Principal>, AuthError> {
+        Ok(match credentials {
+            Credentials::Bearer(token) => self.0.get(token.expose()).cloned(),
+            _ => None,
+        })
+    }
+}
+
+struct OneStore(Arc<MemBlobStore>);
+
+#[async_trait]
+impl BlobStoreRegistry for OneStore {
+    async fn store_by_id(&self, _: BlobStoreId) -> Result<Arc<dyn BlobStore>, BlobError> {
+        Ok(Arc::clone(&self.0) as Arc<dyn BlobStore>)
+    }
+}
+
+pub(super) struct Node {
+    router: axum::Router,
+    pub(super) store: MemStore,
+    pub(super) objects: Arc<MemBlobStore>,
+    pub(super) guest: UserId,
+}
+
+pub(super) struct Reply {
+    pub(super) status: StatusCode,
+    pub(super) etag: Option<String>,
+    pub(super) body: Value,
+}
+
+impl Reply {
+    pub(super) fn code(&self) -> &str {
+        self.body["error"]["code"].as_str().unwrap_or_default()
+    }
+
+    /// `repository/path` of every item.
+    pub(super) fn files(&self) -> Vec<String> {
+        assert_eq!(self.status, StatusCode::OK, "{}", self.body);
+        let text = |value: &Value| value.as_str().expect("text").to_owned();
+        self.body["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|item| format!("{}/{}", text(&item["repository"]), text(&item["path"])))
+            .collect()
+    }
+}
+
+impl Node {
+    /// `who` is `admin`, `guest`, `nobody`, or `None` for an anonymous caller.
+    pub(super) async fn get(&self, uri: &str, who: Option<&str>) -> Reply {
+        let mut request = http::Request::builder().uri(uri);
+        if let Some(who) = who {
+            request = request.header("authorization", format!("Bearer {who}"));
+        }
+        let response = self
+            .router
+            .clone()
+            .oneshot(request.body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        let status = response.status();
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+            .await
+            .expect("body");
+        Reply {
+            status,
+            etag,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        }
+    }
+
+    pub(super) async fn repository(&self, name: &str) -> Repository {
+        RepositoryRepo::get_by_name(&self.store, &RepoName::parse(name).expect("name"))
+            .await
+            .expect("read")
+            .expect("repository")
+    }
+
+    /// Publishes one file, uploaded by `guest`, whose object is in the blob store.
+    pub(super) async fn publish(
+        &self,
+        repository: &str,
+        path: &str,
+        component: Option<ComponentId>,
+    ) -> Asset {
+        let repository = self.repository(repository).await;
+        let content = path.as_bytes().to_vec();
+        let key = format!("{}-{path}", repository.name);
+        let mut asset = NewAsset::new(
+            repository.id,
+            path,
+            "application/octet-stream",
+            blob_record(&key, &content),
+        );
+        asset.component_id = component;
+        asset.created_by = Some(self.guest);
+        self.objects
+            .put(&rustryx_core::ports::BlobKey::new(key), content);
+        AssetRepo::publish(&self.store, &asset)
+            .await
+            .expect("publish")
+            .asset
+    }
+
+    pub(super) async fn component(&self, repository: &str, name: &str) -> ComponentId {
+        let repository = self.repository(repository).await;
+        let mut new = NewComponent::new(repository.id, RepoFormat::Raw, name);
+        new.group_id = Some("org.example".to_owned());
+        new.version = Some("1.0".to_owned());
+        ComponentRepo::find_or_create(&self.store, &new)
+            .await
+            .expect("component")
+            .id
+    }
+}
+
+async fn account(store: &MemStore, name: &str) -> Principal {
+    let stored = UserRepo::create(store, &user(name, UserSource::Local))
+        .await
+        .expect("account");
+    let mut principal = Principal::new(name, UserSource::Local, AuthMethod::BasicLocal);
+    principal.user_id = Some(stored.id);
+    principal
+}
+
+async fn repositories(store: &MemStore) {
+    for (name, anonymous) in [
+        ("open-raw", true),
+        ("hidden-raw", false),
+        ("team-raw", false),
+    ] {
+        let mut hosted = repository(name, RepoFormat::Raw, RepoType::Hosted);
+        hosted.allow_anonymous = anonymous;
+        RepositoryRepo::create(store, &hosted).await.expect(name);
+    }
+    let mut group = repository("all-raw", RepoFormat::Raw, RepoType::Group);
+    group.allow_anonymous = true;
+    if let Some(config) = group.group.as_mut() {
+        config.members = ["open-raw", "hidden-raw", "team-raw"]
+            .map(|name| RepoName::parse(name).expect("name"))
+            .to_vec();
+    }
+    RepositoryRepo::create(store, &group).await.expect("group");
+}
+
+/// The private project `team` with `team-raw`, and `guest` as its limited guest.
+async fn team(store: &MemStore, guest: UserId) {
+    let team = project("team");
+    let owner = account(store, "owner").await.user_id;
+    ProjectRepo::create(store, &team, owner)
+        .await
+        .expect("project");
+    let member = ProjectMember::new(
+        ProjectMemberId::generate(),
+        team.id,
+        ProjectSubject::User { user_id: guest },
+        ProjectRole::LimitedGuest,
+        OffsetDateTime::now_utc(),
+    );
+    ProjectMemberRepo::add(store, &member)
+        .await
+        .expect("member");
+    let attached = RepositoryRepo::get_by_name(store, &RepoName::parse("team-raw").expect("name"))
+        .await
+        .expect("read")
+        .expect("repository");
+    ProjectRepo::attach_repository(store, team.id, attached.id)
+        .await
+        .expect("attach");
+}
+
+pub(super) async fn node(anonymous: bool) -> Node {
+    let store = MemStore::with_builtin_roles().with_default_blob_store();
+    repositories(&store).await;
+    let guest = account(&store, "guest").await;
+    let guest_id = guest.user_id.expect("stored");
+    team(&store, guest_id).await;
+    let tokens = HashMap::from([
+        ("admin", principal_with_roles(&[ROLE_NX_ADMIN])),
+        ("guest", guest),
+        ("nobody", account(&store, "nobody").await),
+    ]);
+    let objects = Arc::new(MemBlobStore::new());
+    let router = router(&store, &objects, tokens, anonymous);
+    Node {
+        router,
+        store,
+        objects,
+        guest: guest_id,
+    }
+}
+
+fn repositories_module(
+    store: &MemStore,
+    rbac: &Arc<dyn RbacChecker>,
+    anonymous: bool,
+) -> RepositoriesModule {
+    let shared = || Arc::new(store.clone());
+    RepositoriesModule::new(
+        shared(),
+        shared(),
+        Arc::clone(rbac),
+        Arc::new(MemAuditSink::new()),
+        Arc::new(SystemClock),
+        RepoHttp {
+            base_url: None,
+            require_https: false,
+            anonymous_enabled: anonymous,
+            upstream: UpstreamUrlPolicy::any_public(),
+        },
+    )
+}
+
+fn router(
+    store: &MemStore,
+    objects: &Arc<MemBlobStore>,
+    tokens: HashMap<&'static str, Principal>,
+    anonymous: bool,
+) -> axum::Router {
+    let shared = || Arc::new(store.clone());
+    let rbac: Arc<dyn RbacChecker> = Arc::new(authorizer(
+        AuthorizerStores {
+            roles: shared(),
+            selectors: shared(),
+            projects: shared(),
+        },
+        anonymous,
+    ));
+    let assets = AssetsModule::new(AssetsDeps {
+        repositories: shared(),
+        assets: shared(),
+        blobs: shared(),
+        blob_stores: shared(),
+        users: shared(),
+        downloads: shared(),
+        rbac: Arc::clone(&rbac),
+        stores: Arc::new(OneStore(Arc::clone(objects))),
+        base_url: None,
+        require_https: false,
+    });
+    let repositories = repositories_module(store, &rbac, anonymous);
+    let mut settings = ApiSettings::default();
+    settings.require_https = false;
+    settings.anonymous_enabled = anonymous;
+    let state = AppState::unwired()
+        .with_settings(settings)
+        .with_authenticator(Arc::new(Tokens(tokens)))
+        .with_rbac(rbac);
+    RouterBuilder::new(state)
+        .module(Arc::new(assets))
+        .module(Arc::new(repositories))
+        .build()
+}

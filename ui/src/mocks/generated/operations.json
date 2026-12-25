@@ -7224,18 +7224,6 @@
    "issue": 59
   },
   {
-   "operationId": "listAssets",
-   "method": "get",
-   "path": "/api/v1/assets",
-   "issue": 62
-  },
-  {
-   "operationId": "getAsset",
-   "method": "get",
-   "path": "/api/v1/assets/{asset_id}",
-   "issue": 62
-  },
-  {
    "operationId": "deleteAsset",
    "method": "delete",
    "path": "/api/v1/assets/{asset_id}",

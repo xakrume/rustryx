@@ -1,5 +1,7 @@
 //! Keyset pagination with opaque tokens.
 
+use std::cmp::Ordering;
+
 use rustryx_core::error::StoreError;
 use rustryx_core::ports::{Page, PageRequest};
 
@@ -13,8 +15,10 @@ fn encode(key: &str) -> String {
     format!("{TOKEN_PREFIX}{}", hex::encode(key))
 }
 
+/// The text is the one `rustryx-db` uses: the HTTP layer reads it to answer
+/// `invalid_page_token`.
 fn decode(token: &str) -> Result<String, StoreError> {
-    let bad = || StoreError::Invalid("page token".to_owned());
+    let bad = || StoreError::Invalid("invalid page token".to_owned());
     let hex_part = token.strip_prefix(TOKEN_PREFIX).ok_or_else(bad)?;
     let raw = hex::decode(hex_part).map_err(|_| bad())?;
     String::from_utf8(raw).map_err(|_| bad())
@@ -26,15 +30,35 @@ fn decode(token: &str) -> Result<String, StoreError> {
 /// rows are inserted or deleted between requests (keyset, not offset). A token that cannot be
 /// decoded is `StoreError::Invalid`, never `NotFound` or `Conflict` (gap 1 of core revision 2).
 pub(crate) fn paginate<T>(
+    rows: Vec<(String, T)>,
+    page: &PageRequest,
+) -> Result<Page<T>, StoreError> {
+    paginate_towards(rows, page, false)
+}
+
+/// [`paginate`], from the last key to the first when `descending`.
+pub(crate) fn paginate_towards<T>(
     mut rows: Vec<(String, T)>,
     page: &PageRequest,
+    descending: bool,
 ) -> Result<Page<T>, StoreError> {
     let limit = usize::try_from(page.limit.clamp(1, MAX_PAGE_LIMIT)).unwrap_or(usize::MAX);
     let after = page.after.as_deref().map(decode).transpose()?;
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    let direction = |ordering: Ordering| {
+        if descending {
+            ordering.reverse()
+        } else {
+            ordering
+        }
+    };
+    rows.sort_by(|a, b| direction(a.0.cmp(&b.0)));
     let mut remaining: Vec<(String, T)> = rows
         .into_iter()
-        .filter(|(key, _)| after.as_ref().is_none_or(|after| key > after))
+        .filter(|(key, _)| {
+            after
+                .as_ref()
+                .is_none_or(|after| direction(key.cmp(after)) == Ordering::Greater)
+        })
         .collect();
     let more = remaining.len() > limit;
     remaining.truncate(limit);

@@ -41,6 +41,7 @@ pub mod user;
 pub mod webhook;
 pub mod webhook_delivery;
 
+mod asset_search;
 mod asset_write;
 mod common;
 mod rows;
