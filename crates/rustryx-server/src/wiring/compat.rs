@@ -5,6 +5,7 @@
 //! and attributes, and search returns `items` plus `continuationToken`. This is
 //! not the native `/api/v1` contract.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -20,7 +21,7 @@ use rustryx_core::error::StoreError;
 use rustryx_core::identity::{Action, Principal};
 use rustryx_core::ids::RepositoryId;
 use rustryx_core::model::{
-    GroupConfig, ProxyConfig, RepoFormat, RepoType, Repository, WritePolicy,
+    Component, GroupConfig, ProxyConfig, RepoFormat, RepoType, Repository, WritePolicy,
 };
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
@@ -321,15 +322,42 @@ async fn find_components(
         )
         .await
         .map_err(store)?;
+    let items = shown(api, principal, &page.items).await?;
+    Ok(json!({
+        "items": items,
+        "continuationToken": page.next,
+    }))
+}
+
+/// The components of a page that sit in a repository the caller may browse, in the compat shape.
+/// A hit in any other repository is dropped, so a page may hold fewer items than its limit, as in
+/// the native search. Without this a search that names no repository listed every repository.
+async fn shown(
+    api: &CompatApi,
+    principal: &Principal,
+    components: &[Component],
+) -> Result<Vec<Value>, CompatFail> {
     let repos = api.repositories.list().await.map_err(store)?;
-    let items = page
-        .items
-        .iter()
-        .filter_map(|component| {
-            let repository = repos
-                .iter()
-                .find(|repository| repository.id == component.repository_id)?;
-            Some(json!({
+    let mut browsable: HashMap<RepositoryId, bool> = HashMap::new();
+    let mut items = Vec::new();
+    for component in components {
+        let Some(repository) = repos
+            .iter()
+            .find(|repository| repository.id == component.repository_id)
+        else {
+            continue;
+        };
+        let allowed = if let Some(known) = browsable.get(&repository.id) {
+            *known
+        } else {
+            let answer = may_browse(api, principal, repository)
+                .await
+                .map_err(|error| CompatFail::Stored(Box::new(error)))?;
+            browsable.insert(repository.id, answer);
+            answer
+        };
+        if allowed {
+            items.push(json!({
                 "id": component.id.to_string(),
                 "repository": repository.name.as_str(),
                 "format": component.format.as_str(),
@@ -337,13 +365,10 @@ async fn find_components(
                 "name": component.name,
                 "version": component.version,
                 "assets": [],
-            }))
-        })
-        .collect::<Vec<_>>();
-    Ok(json!({
-        "items": items,
-        "continuationToken": page.next,
-    }))
+            }));
+        }
+    }
+    Ok(items)
 }
 
 async fn build(
@@ -601,205 +626,4 @@ fn store(error: StoreError) -> CompatFail {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use async_trait::async_trait;
-    use axum::body::{Body, to_bytes};
-    use http::StatusCode;
-    use rustryx_api::{ApiSettings, AppState, RouterBuilder};
-    use rustryx_core::error::AuthError;
-    use rustryx_core::identity::{
-        AuthContext, AuthMethod, Credentials, Principal, RoleRef, UserSource,
-    };
-    use rustryx_core::ids::RoleId;
-    use rustryx_core::ports::{Authenticator, Decision, RbacChecker, SystemClock};
-    use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
-    use rustryx_testkit::MemStore;
-    use serde_json::Value;
-    use tower::ServiceExt;
-
-    use super::{CompatDeps, CompatModule};
-
-    struct Gate;
-
-    #[async_trait]
-    impl RbacChecker for Gate {
-        async fn check(
-            &self,
-            principal: &Principal,
-            _: rustryx_core::identity::Action,
-            _: &rustryx_core::ports::ResourceRef,
-        ) -> Result<Decision, AuthError> {
-            Ok(if principal.has_role("nx-admin") {
-                Decision::Allow
-            } else {
-                Decision::Deny
-            })
-        }
-
-        async fn is_admin(&self, principal: &Principal) -> Result<bool, AuthError> {
-            Ok(principal.has_role("nx-admin"))
-        }
-
-        async fn can_see_repository(
-            &self,
-            principal: &Principal,
-            _: &str,
-            _: rustryx_core::model::RepoFormat,
-        ) -> Result<bool, AuthError> {
-            Ok(principal.has_role("nx-admin"))
-        }
-    }
-
-    struct AdminPassword;
-
-    #[async_trait]
-    impl Authenticator for AdminPassword {
-        async fn authenticate(
-            &self,
-            credentials: &Credentials,
-            _: &AuthContext,
-        ) -> Result<Option<Principal>, AuthError> {
-            let Credentials::Basic { username, .. } = credentials else {
-                return Ok(None);
-            };
-            if username != "admin" {
-                return Err(AuthError::InvalidCredentials);
-            }
-            let mut principal = Principal::new("admin", UserSource::Local, AuthMethod::BasicLocal);
-            principal.roles.push(RoleRef {
-                id: RoleId::generate(),
-                name: "nx-admin".to_owned(),
-            });
-            Ok(Some(principal))
-        }
-    }
-
-    fn router() -> axum::Router {
-        let store = MemStore::with_builtin_roles().with_default_blob_store();
-        let gate = Arc::new(Gate);
-        let module = CompatModule::new(CompatDeps {
-            repositories: Arc::new(store.clone()),
-            blob_stores: Arc::new(store.clone()),
-            components: Arc::new(store),
-            rbac: gate.clone(),
-            clock: Arc::new(SystemClock),
-            base_url: None,
-            require_https: false,
-            upstream: UpstreamUrlPolicy::any_public(),
-        });
-        let mut settings = ApiSettings::default();
-        settings.require_https = false;
-        let state = AppState::unwired()
-            .with_settings(settings)
-            .with_authenticator(Arc::new(AdminPassword))
-            .with_rbac(gate);
-        RouterBuilder::new(state).module(Arc::new(module)).build()
-    }
-
-    async fn call(
-        app: &axum::Router,
-        method: &str,
-        uri: &str,
-        body: Option<&str>,
-        admin: bool,
-    ) -> (StatusCode, Value) {
-        let mut builder = http::Request::builder().method(method).uri(uri);
-        if admin {
-            builder = builder.header("authorization", "Basic YWRtaW46eA==");
-        }
-        if body.is_some() {
-            builder = builder.header("content-type", "application/json");
-        }
-        let request = builder
-            .body(Body::from(body.unwrap_or("").to_owned()))
-            .expect("request");
-        let response = app.clone().oneshot(request).await.expect("response");
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), 64 * 1024)
-            .await
-            .expect("body");
-        let value = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
-        (status, value)
-    }
-
-    #[tokio::test]
-    async fn maven_hosted_is_created_and_listed_in_the_compat_shape() {
-        let app = router();
-        let body = r#"{"name":"maven-releases","online":true,"storage":{"blobStoreName":"default","writePolicy":"ALLOW_ONCE"},"maven":{"versionPolicy":"RELEASE","layoutPolicy":"STRICT"}}"#;
-        let (status, _) = call(
-            &app,
-            "POST",
-            "/service/rest/v1/repositories/maven/hosted",
-            Some(body),
-            true,
-        )
-        .await;
-        assert_eq!(status, StatusCode::CREATED);
-        let (status, list) = call(&app, "GET", "/service/rest/v1/repositories", None, true).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(list[0]["name"], "maven-releases");
-        assert_eq!(list[0]["format"], "maven2");
-        assert_eq!(list[0]["type"], "hosted");
-        assert!(
-            list[0]["url"]
-                .as_str()
-                .expect("url")
-                .ends_with("/repository/maven-releases")
-        );
-        let (status, hidden) =
-            call(&app, "GET", "/service/rest/v1/repositories", None, false).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(hidden.as_array().map(Vec::len), Some(0));
-        let (status, page) = call(&app, "GET", "/service/rest/v1/search", None, true).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(page["items"].as_array().map(Vec::len), Some(0));
-        assert!(page["continuationToken"].is_null());
-    }
-
-    #[tokio::test]
-    async fn must_not_accept_a_loopback_proxy_or_a_duplicate_name() {
-        let app = router();
-        let proxy = r#"{"name":"maven-central","storage":{"blobStoreName":"default"},"proxy":{"remoteUrl":"http://127.0.0.1/maven2"}}"#;
-        let (status, rejected) = call(
-            &app,
-            "POST",
-            "/service/rest/v1/repositories/maven/proxy",
-            Some(proxy),
-            true,
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(rejected["message"], "The upstream URL is not allowed");
-        let hosted = r#"{"name":"raw-hosted","storage":{"blobStoreName":"default"}}"#;
-        assert_eq!(
-            call(
-                &app,
-                "POST",
-                "/service/rest/v1/repositories/raw/hosted",
-                Some(hosted),
-                true
-            )
-            .await
-            .0,
-            StatusCode::CREATED
-        );
-        let (status, again) = call(
-            &app,
-            "POST",
-            "/service/rest/v1/repositories/raw/hosted",
-            Some(hosted),
-            true,
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(again["message"], "Repository already exists");
-        let (status, _) = call(&app, "GET", "/service/rest/v1/status", None, false).await;
-        assert_eq!(status, StatusCode::OK);
-    }
-}
+mod tests;
