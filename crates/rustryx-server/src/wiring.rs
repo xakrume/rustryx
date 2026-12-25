@@ -489,6 +489,8 @@ fn management_modules(
             repositories: Arc::clone(&repos.repositories),
             routing_rules: Arc::clone(&repos.routing_rules),
             components: Arc::clone(&repos.components),
+            assets: Arc::clone(&repos.assets),
+            formats: Arc::new(formats::registry()?),
             clock: Arc::clone(&repos.clock),
             audit: Arc::clone(&repos.audit),
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,

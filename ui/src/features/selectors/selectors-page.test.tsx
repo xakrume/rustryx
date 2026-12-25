@@ -3,22 +3,11 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { commit, identity, resetIdentity } from '@/features/roles/mock-store'
-import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import '@/features/roles/test-timeouts'
 
 beforeEach(() => {
   resetIdentity()
-  serveDeferred(
-    'createContentSelector',
-    'getContentSelector',
-    'updateContentSelector',
-    'deleteContentSelector',
-    'validateContentSelector',
-    'testContentSelector',
-    'previewContentSelector',
-    'getSelectorLanguage',
-  )
 })
 
 const inMain = async () => within(await screen.findByRole('main'))

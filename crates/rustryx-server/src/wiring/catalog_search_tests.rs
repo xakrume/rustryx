@@ -105,6 +105,8 @@ pub(super) fn deps(store: &MemStore, audit: Arc<dyn AuditSink>) -> CatalogDeps {
         sealing_key_configured: false,
         node: "test".to_owned(),
         components: Arc::new(store.clone()),
+        assets: Arc::new(store.clone()),
+        formats: Arc::new(super::formats::registry().expect("formats")),
         clock: Arc::new(SystemClock),
         audit,
         rbac: Arc::new(Gate),

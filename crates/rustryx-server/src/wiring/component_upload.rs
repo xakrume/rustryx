@@ -300,7 +300,7 @@ async fn target(
 }
 
 /// Every byte but an unreserved one and `/` as `%XX`: the head carries the path as received.
-fn encode_path(path: &str) -> String {
+pub(super) fn encode_path(path: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(path.len());
     for byte in path.bytes() {

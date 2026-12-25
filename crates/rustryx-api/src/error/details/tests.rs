@@ -70,6 +70,22 @@ fn an_empty_list_of_dependents_is_still_an_answer() {
 }
 
 #[test]
+fn compile_errors_render_a_missing_position_as_null() {
+    let details = ErrorDetails::new().with_compile_errors(vec![
+        CompileIssue::new("syntax", "unexpected ')'", Some(8)),
+        CompileIssue::new("empty", "expression is empty", None),
+    ]);
+    assert!(!details.is_empty());
+    assert_eq!(
+        rendered(&details),
+        json!({ "compile_errors": [
+            { "kind": "syntax", "message": "unexpected ')'", "offset": 8 },
+            { "kind": "empty", "message": "expression is empty", "offset": null },
+        ] })
+    );
+}
+
+#[test]
 fn scalars_render_under_the_keys_of_the_contract() {
     let details = ErrorDetails::new()
         .with_policy(WritePolicy::AllowOnce)
@@ -98,12 +114,14 @@ fn must_not_pass_control_characters_or_unbounded_text_to_a_client() {
     let details = ErrorDetails::new()
         .with_fields(vec![FieldError::new(nasty.as_str(), "c", nasty.as_str())])
         .with_dependents(vec![Dependent::new("repository", nasty.as_str())])
+        .with_compile_errors(vec![CompileIssue::new("syntax", nasty.as_str(), None)])
         .with_rule(nasty.as_str());
     let json = rendered(&details);
     for text in [
         &json["fields"][0]["field"],
         &json["fields"][0]["message"],
         &json["dependents"][0]["name"],
+        &json["compile_errors"][0]["message"],
         &json["rule"],
     ] {
         let text = text.as_str().expect("text");

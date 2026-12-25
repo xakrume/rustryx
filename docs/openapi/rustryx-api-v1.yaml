@@ -1693,7 +1693,8 @@ paths:
       description: |-
         Create a content selector. Needs `nx-admin`. Audited as `content_selector.create` (`rbac_change`).
 
-        400 `invalid_selector` with `details.compile_errors` when the expression does not compile.
+        400 `invalid_selector` when the expression does not compile: `details.compile_errors` holds the byte offset, `details.fields` names `/expression`.
+        409 `already_exists` when the name is taken.
       x-milestone: UI-M1
       x-required-privilege: nx-admin
       x-future-privilege: app.selectors.write
@@ -1791,8 +1792,10 @@ paths:
       operationId: previewContentSelector
       tags: [Content selectors]
       summary: Preview a selector on a repository
-      description: Evaluates the expression against stored assets of one repository and returns at most 10 hits. The caller
-        must be allowed to browse the repository.
+      description: |-
+        Evaluates the expression against stored assets of one repository and returns at most 10 hits. The caller must be allowed to browse the repository.
+
+        An asset is judged as a download of it would be: the coordinate is the one the format derives from its path. Where the format derives none, a condition on the coordinate is unknown and does not match. Assets are read in path order up to a fixed budget (`truncated`). A group repository stores no assets, so its preview is empty.
       x-milestone: UI-M1
       x-required-privilege: nx-admin
       x-future-privilege: app.selectors.read
@@ -1880,7 +1883,10 @@ paths:
       operationId: updateContentSelector
       tags: [Content selectors]
       summary: Replace a content selector
-      description: Replace a content selector. Needs `nx-admin`. Audited as `content_selector.update` (`rbac_change`).
+      description: |-
+        Replace a content selector. Needs `nx-admin`. Audited as `content_selector.update` (`rbac_change`).
+
+        400 `invalid_selector` and 409 `already_exists` as on create. The change decides the next request.
       x-milestone: UI-M1
       x-required-privilege: nx-admin
       x-future-privilege: app.selectors.write
@@ -10486,7 +10492,7 @@ components:
         fields:
           type: array
           items: {$ref: '#/components/schemas/FieldError'}
-          description: Present on `invalid_input`, `immutable_field`, `invalid_pattern`.
+          description: Present on `invalid_input`, `immutable_field`, `invalid_pattern`, `invalid_selector`.
         dependents:
           type: array
           items: {$ref: '#/components/schemas/Dependent'}
@@ -12450,6 +12456,10 @@ components:
               type: [string, 'null']
             version:
               type: [string, 'null']
+            extension:
+              type: [string, 'null']
+            classifier:
+              type: [string, 'null']
       required: [format, path]
       additionalProperties: false
       example:
@@ -12467,8 +12477,9 @@ components:
       properties:
         expression:
           type: string
-          minLength: 1
+          minLength: 0
           maxLength: 4096
+          description: An empty text is reported as an `empty` issue, not rejected.
         samples:
           type: array
           items: {$ref: '#/components/schemas/SelectorSample'}
@@ -12527,8 +12538,9 @@ components:
       properties:
         expression:
           type: string
-          minLength: 1
+          minLength: 0
           maxLength: 4096
+          description: An empty text is reported as an `empty` issue, not rejected.
         repository: {$ref: '#/components/schemas/RepoName'}
         limit:
           type: integer

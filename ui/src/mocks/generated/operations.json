@@ -7150,54 +7150,6 @@
    "issue": 60
   },
   {
-   "operationId": "createContentSelector",
-   "method": "post",
-   "path": "/api/v1/content-selectors",
-   "issue": 63
-  },
-  {
-   "operationId": "validateContentSelector",
-   "method": "post",
-   "path": "/api/v1/content-selectors/validate",
-   "issue": 63
-  },
-  {
-   "operationId": "testContentSelector",
-   "method": "post",
-   "path": "/api/v1/content-selectors/test",
-   "issue": 63
-  },
-  {
-   "operationId": "previewContentSelector",
-   "method": "post",
-   "path": "/api/v1/content-selectors/preview",
-   "issue": 63
-  },
-  {
-   "operationId": "getSelectorLanguage",
-   "method": "get",
-   "path": "/api/v1/content-selectors/language",
-   "issue": 63
-  },
-  {
-   "operationId": "getContentSelector",
-   "method": "get",
-   "path": "/api/v1/content-selectors/{selector_id}",
-   "issue": 63
-  },
-  {
-   "operationId": "updateContentSelector",
-   "method": "put",
-   "path": "/api/v1/content-selectors/{selector_id}",
-   "issue": 63
-  },
-  {
-   "operationId": "deleteContentSelector",
-   "method": "delete",
-   "path": "/api/v1/content-selectors/{selector_id}",
-   "issue": 63
-  },
-  {
    "operationId": "createIdpGroupMapping",
    "method": "post",
    "path": "/api/v1/idp-group-mappings",

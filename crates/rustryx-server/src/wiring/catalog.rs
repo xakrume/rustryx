@@ -22,10 +22,11 @@ use rustryx_core::identity::{Action, Principal, UserSource};
 use rustryx_core::ids::RepositoryId;
 use rustryx_core::model::{RepoFormat, Repository};
 use rustryx_core::ports::{
-    AuditSink, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, Decision, IdpMappingRepo,
-    PageRequest, PrivilegeRepo, RbacChecker, RepositoryRepo, ResourceRef, RoleRepo,
+    AssetRepo, AuditSink, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, Decision,
+    IdpMappingRepo, PageRequest, PrivilegeRepo, RbacChecker, RepositoryRepo, ResourceRef, RoleRepo,
     RoutingRuleRepo, SecretView, SelectorRepo, SystemConfigRepo, TokenRepo, UserRepo,
 };
+use rustryx_format_core::FormatRegistry;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -61,6 +62,10 @@ pub struct CatalogDeps {
     pub routing_rules: Arc<dyn RoutingRuleRepo>,
     /// Components for search.
     pub components: Arc<dyn ComponentRepo>,
+    /// Stored files, for the preview of a content selector.
+    pub assets: Arc<dyn AssetRepo>,
+    /// The formats, which know the coordinate of a stored file.
+    pub formats: Arc<FormatRegistry>,
     /// Clock for new tokens.
     pub clock: Arc<dyn Clock>,
     /// `token.create`.
@@ -101,6 +106,8 @@ impl CatalogModule {
                 repositories: deps.repositories,
                 routing_rules: deps.routing_rules,
                 components: deps.components,
+                assets: deps.assets,
+                formats: deps.formats,
                 clock: deps.clock,
                 audit: deps.audit,
                 rbac: deps.rbac,
@@ -122,7 +129,7 @@ impl RouteModule for CatalogModule {
 
     fn mount_api(&self, routes: RouteSet) -> RouteSet {
         let state = self.state.clone();
-        routes
+        content_selectors::mount(routes, &state)
             .route(
                 "/api/v1/system/info",
                 Requires::Public,
@@ -152,11 +159,6 @@ impl RouteModule for CatalogModule {
                 "/api/v1/privileges",
                 Requires::Admin,
                 get(roles::privileges).with_state(state.clone()),
-            )
-            .route(
-                "/api/v1/content-selectors",
-                Requires::Admin,
-                get(content_selectors::selectors).with_state(state.clone()),
             )
             .route(
                 "/api/v1/routing-rules",
@@ -204,6 +206,8 @@ struct CatalogApi {
     repositories: Arc<dyn RepositoryRepo>,
     routing_rules: Arc<dyn RoutingRuleRepo>,
     components: Arc<dyn ComponentRepo>,
+    assets: Arc<dyn AssetRepo>,
+    formats: Arc<FormatRegistry>,
     clock: Arc<dyn Clock>,
     audit: Arc<dyn AuditSink>,
     rbac: Arc<dyn RbacChecker>,

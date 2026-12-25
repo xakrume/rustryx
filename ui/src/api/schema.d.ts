@@ -635,7 +635,8 @@ export interface paths {
          * Create a content selector
          * @description Create a content selector. Needs `nx-admin`. Audited as `content_selector.create` (`rbac_change`).
          *
-         *     400 `invalid_selector` with `details.compile_errors` when the expression does not compile.
+         *     400 `invalid_selector` when the expression does not compile: `details.compile_errors` holds the byte offset, `details.fields` names `/expression`.
+         *     409 `already_exists` when the name is taken.
          */
         post: operations["createContentSelector"];
         delete?: never;
@@ -696,6 +697,8 @@ export interface paths {
         /**
          * Preview a selector on a repository
          * @description Evaluates the expression against stored assets of one repository and returns at most 10 hits. The caller must be allowed to browse the repository.
+         *
+         *     An asset is judged as a download of it would be: the coordinate is the one the format derives from its path. Where the format derives none, a condition on the coordinate is unknown and does not match. Assets are read in path order up to a fixed budget (`truncated`). A group repository stores no assets, so its preview is empty.
          */
         post: operations["previewContentSelector"];
         delete?: never;
@@ -739,6 +742,8 @@ export interface paths {
         /**
          * Replace a content selector
          * @description Replace a content selector. Needs `nx-admin`. Audited as `content_selector.update` (`rbac_change`).
+         *
+         *     400 `invalid_selector` and 409 `already_exists` as on create. The change decides the next request.
          */
         put: operations["updateContentSelector"];
         post?: never;
@@ -4057,7 +4062,7 @@ export interface components {
          *     }
          */
         ErrorDetails: {
-            /** @description Present on `invalid_input`, `immutable_field`, `invalid_pattern`. */
+            /** @description Present on `invalid_input`, `immutable_field`, `invalid_pattern`, `invalid_selector`. */
             fields?: components["schemas"]["FieldError"][];
             /** @description Present on `resource_in_use`. */
             dependents?: components["schemas"]["Dependent"][];
@@ -5618,6 +5623,8 @@ export interface components {
                 group?: string | null;
                 name?: string | null;
                 version?: string | null;
+                extension?: string | null;
+                classifier?: string | null;
             };
         };
         /**
@@ -5639,6 +5646,7 @@ export interface components {
          *     }
          */
         SelectorTestRequest: {
+            /** @description An empty text is reported as an `empty` issue, not rejected. */
             expression: string;
             samples: components["schemas"]["SelectorSample"][];
         };
@@ -5681,6 +5689,7 @@ export interface components {
          *     }
          */
         SelectorPreviewRequest: {
+            /** @description An empty text is reported as an `empty` issue, not rejected. */
             expression: string;
             repository: components["schemas"]["RepoName"];
             /**
