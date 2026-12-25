@@ -14,6 +14,25 @@ use crate::test_support::{
     StubAuth, call, capture_logs, get_uri, principal, ready_state, request, test_router,
 };
 
+/// Deterministic only when run alone (`--exact`): another live capture in the same process
+/// can hide the loss this test guards against.
+#[test]
+fn a_callsite_first_hit_on_a_thread_without_a_subscriber_is_still_captured() {
+    fn emit() {
+        tracing::info!("shared callsite");
+    }
+
+    let (logs, _guard) = capture_logs("info");
+    std::thread::spawn(emit).join().expect("the other thread");
+    emit();
+    assert_eq!(
+        logs.with_msg("shared callsite").len(),
+        1,
+        "{:?}",
+        logs.text()
+    );
+}
+
 #[tokio::test]
 async fn completion_line_carries_the_contract_fields() {
     let (logs, _guard) = capture_logs("info");
@@ -47,13 +66,15 @@ async fn completion_line_carries_the_contract_fields() {
 async fn route_label_in_logs_is_the_template_not_the_path() {
     let (logs, _guard) = capture_logs("info");
     let router = test_router(ready_state());
-    let _ = get_uri(&router, "/api/items/12345").await;
+    // Ten digits: a shorter id shows up by chance in the hex of a request id or in the
+    // fraction of a timestamp about once in several thousand runs.
+    let _ = get_uri(&router, "/api/items/4000000007").await;
     let _ = get_uri(&router, "/no/such/path/with-secret-name").await;
     let text = logs.text();
     assert!(text.contains(r#""route":"/api/items/{id}""#), "{text}");
     assert!(text.contains(r#""route":"unmatched""#), "{text}");
     assert!(
-        !text.contains("12345") && !text.contains("with-secret-name"),
+        !text.contains("4000000007") && !text.contains("with-secret-name"),
         "{text}"
     );
 }
@@ -211,7 +232,7 @@ async fn trace_context_is_adopted_from_the_incoming_request() {
             redactor,
             rustryx_observability::LogFormat::Json,
         ));
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let _guard = crate::test_support::install_subscriber(subscriber);
     let router = test_router(ready_state());
     let req = request(Method::GET, "/api/only-get")
         .header(
