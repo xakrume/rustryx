@@ -313,7 +313,7 @@ export interface paths {
         put?: never;
         /**
          * Create a robot or service token
-         * @description Returns the secret once. Registry login uses `robot+<project>+<name>` as user name and the token as password. Robot principals are refused on the session login route. Needs an interactive credential like `POST /me/tokens`.
+         * @description Returns the secret once. Registry login uses `robot+<project>+<name>` as user name and the token as password. Robot principals are refused on the session login route. Needs an interactive credential like `POST /me/tokens`. 409 `already_exists` when the robot name is taken.
          */
         post: operations["createRobotToken"];
         delete?: never;
@@ -2183,7 +2183,7 @@ export interface paths {
         put?: never;
         /**
          * Create a project robot token
-         * @description Alias of `POST /api-tokens` with `project_id` filled from the path.
+         * @description Alias of `POST /api-tokens` with `project_id` filled from the path. 409 `already_exists` when the robot name is taken.
          */
         post: operations["createProjectRobot"];
         delete?: never;
@@ -13155,6 +13155,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];
@@ -17854,6 +17855,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];
