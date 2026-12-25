@@ -205,6 +205,57 @@ async fn list_filters_and_paginates_by_keyset() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_listing_within_repositories_pages_only_over_their_components() {
+    let db = TestDb::new().await;
+    let store = db.store().await;
+    let (_, mine) = seed_repository(&store).await;
+    let (_, other) = seed_repository(&store).await;
+    for name in ["a", "b", "c"] {
+        for repository in [mine.id, other.id] {
+            store
+                .components
+                .find_or_create(&new_component(repository, Some("g"), name, Some("1")))
+                .await
+                .unwrap();
+        }
+    }
+    let all = ComponentFilter::default();
+    let page = |after: Option<String>| PageRequest { limit: 2, after };
+    let none = store.components.list_within(&[], &all, &page(None)).await;
+    let none = none.unwrap();
+    assert!(none.items.is_empty() && none.next.is_none());
+    let within = [mine.id];
+    let first = store
+        .components
+        .list_within(&within, &all, &page(None))
+        .await;
+    let first = first.unwrap();
+    assert_eq!(first.items.len(), 2);
+    let rest = store
+        .components
+        .list_within(&within, &all, &page(first.next.clone()))
+        .await
+        .unwrap();
+    assert_eq!(rest.items.len(), 1);
+    assert!(rest.next.is_none());
+    let seen = first.items.iter().chain(&rest.items);
+    assert!(
+        seen.clone()
+            .all(|component| component.repository_id == mine.id)
+    );
+    let named = ComponentFilter {
+        name: Some("b".into()),
+        ..ComponentFilter::default()
+    };
+    let both = store
+        .components
+        .list_within(&[mine.id, other.id], &named, &page(None))
+        .await
+        .unwrap();
+    assert_eq!(both.items.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn query_matches_words_prefixes_and_substrings_but_not_noise() {
     let db = TestDb::new().await;
     let store = db.store().await;

@@ -128,6 +128,74 @@ impl StatsRow {
     }
 }
 
+impl PgComponentRepo {
+    /// The listing behind `list` and `list_within`: `within` restricts it to those repositories.
+    async fn list_rows(
+        &self,
+        within: Option<&[RepositoryId]>,
+        filter: &ComponentFilter,
+        page: &PageRequest,
+    ) -> Result<Page<Component>, StoreError> {
+        let (limit, fetch) = cursor::fetch_limit(page);
+        let mut builder = QueryBuilder::<Postgres>::new("SELECT ");
+        builder.push(COLUMNS).push(" FROM components WHERE TRUE");
+        if let Some(repositories) = within {
+            let ids: Vec<Uuid> = repositories.iter().map(RepositoryId::as_uuid).collect();
+            builder
+                .push(" AND repository_id = ANY(")
+                .push_bind(ids)
+                .push(")");
+        }
+        push_filter(&mut builder, filter);
+        if let Some(after) = &page.after {
+            let key = cursor::decode(KIND, after)?;
+            let after_id = Uuid::parse_str(&key).map_err(|_| cursor::invalid_token())?;
+            builder.push(" AND id > ").push_bind(after_id);
+        }
+        builder.push(" ORDER BY id LIMIT ").push_bind(fetch);
+        let rows = builder
+            .build_query_as::<Row>()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| map_err("list components", e))?;
+        let items = rows
+            .into_iter()
+            .map(Row::into_component)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(cursor::finish(items, limit, KIND, |c| c.id.to_string()))
+    }
+}
+
+/// The conditions of a `ComponentFilter`, appended to a `WHERE TRUE`.
+fn push_filter(builder: &mut QueryBuilder<Postgres>, filter: &ComponentFilter) {
+    if let Some(repository_id) = filter.repository_id {
+        builder
+            .push(" AND repository_id = ")
+            .push_bind(repository_id.as_uuid());
+    }
+    if let Some(group_id) = &filter.group_id {
+        builder.push(" AND group_id = ").push_bind(group_id.clone());
+    }
+    if let Some(name) = &filter.name {
+        builder.push(" AND name = ").push_bind(name.clone());
+    }
+    if let Some(version) = &filter.version {
+        builder.push(" AND version = ").push_bind(version.clone());
+    }
+    if let Some(query) = filter
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+    {
+        builder.push(" AND (search @@ websearch_to_tsquery('simple', regexp_replace(");
+        builder.push_bind(query.to_owned());
+        builder.push(", '[^[:alnum:]]+', ' ', 'g')) OR name ILIKE ");
+        builder.push_bind(format!("%{}%", escape_like(query)));
+        builder.push(" ESCAPE '\\')");
+    }
+}
+
 #[async_trait]
 impl ComponentRepo for PgComponentRepo {
     /// Read first, insert second: the common case (the component exists) is one indexed read
@@ -250,51 +318,22 @@ impl ComponentRepo for PgComponentRepo {
         filter: &ComponentFilter,
         page: &PageRequest,
     ) -> Result<Page<Component>, StoreError> {
-        let (limit, fetch) = cursor::fetch_limit(page);
-        let mut builder = QueryBuilder::<Postgres>::new("SELECT ");
-        builder.push(COLUMNS).push(" FROM components WHERE TRUE");
-        if let Some(repository_id) = filter.repository_id {
-            builder
-                .push(" AND repository_id = ")
-                .push_bind(repository_id.as_uuid());
+        self.list_rows(None, filter, page).await
+    }
+
+    async fn list_within(
+        &self,
+        repositories: &[RepositoryId],
+        filter: &ComponentFilter,
+        page: &PageRequest,
+    ) -> Result<Page<Component>, StoreError> {
+        if repositories.is_empty() {
+            return Ok(Page {
+                items: Vec::new(),
+                next: None,
+            });
         }
-        if let Some(group_id) = &filter.group_id {
-            builder.push(" AND group_id = ").push_bind(group_id.clone());
-        }
-        if let Some(name) = &filter.name {
-            builder.push(" AND name = ").push_bind(name.clone());
-        }
-        if let Some(version) = &filter.version {
-            builder.push(" AND version = ").push_bind(version.clone());
-        }
-        if let Some(query) = filter
-            .query
-            .as_deref()
-            .map(str::trim)
-            .filter(|q| !q.is_empty())
-        {
-            builder.push(" AND (search @@ websearch_to_tsquery('simple', regexp_replace(");
-            builder.push_bind(query.to_owned());
-            builder.push(", '[^[:alnum:]]+', ' ', 'g')) OR name ILIKE ");
-            builder.push_bind(format!("%{}%", escape_like(query)));
-            builder.push(" ESCAPE '\\')");
-        }
-        if let Some(after) = &page.after {
-            let key = cursor::decode(KIND, after)?;
-            let after_id = Uuid::parse_str(&key).map_err(|_| cursor::invalid_token())?;
-            builder.push(" AND id > ").push_bind(after_id);
-        }
-        builder.push(" ORDER BY id LIMIT ").push_bind(fetch);
-        let rows = builder
-            .build_query_as::<Row>()
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| map_err("list components", e))?;
-        let items = rows
-            .into_iter()
-            .map(Row::into_component)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(cursor::finish(items, limit, KIND, |c| c.id.to_string()))
+        self.list_rows(Some(repositories), filter, page).await
     }
 
     /// The phase 1 delete is `delete_checked` with no options, so a guard (immutable, held,

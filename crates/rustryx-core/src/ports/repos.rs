@@ -271,6 +271,21 @@ pub trait ComponentRepo: Send + Sync {
         filter: &ComponentFilter,
         page: &PageRequest,
     ) -> Result<Page<Component>, StoreError>;
+    /// `list` over the components of `repositories` only; no repository gives an empty page.
+    /// For a listing across repositories of which the caller may browse some: dropping rows
+    /// after the page is cut leaves short pages and a token, which tells how many hidden
+    /// components match. Provided: the default fails with `StoreError::Invalid`, never with
+    /// an unrestricted page.
+    async fn list_within(
+        &self,
+        _repositories: &[RepositoryId],
+        _filter: &ComponentFilter,
+        _page: &PageRequest,
+    ) -> Result<Page<Component>, StoreError> {
+        Err(StoreError::Invalid(
+            "list_within is not supported by this store".to_owned(),
+        ))
+    }
     /// Counts for each of `ids` in one pass; an id with no content may be absent, read it as
     /// the default (zero) value. Provided: the default fails with `StoreError::Invalid`,
     /// never with zeros, because a screen would show a full repository as empty.

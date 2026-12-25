@@ -10,7 +10,7 @@ use rustryx_core::error::AuthError;
 use rustryx_core::identity::{
     Action, AuthContext, AuthMethod, Credentials, Principal, RoleRef, UserSource,
 };
-use rustryx_core::ids::RoleId;
+use rustryx_core::ids::{RepositoryId, RoleId};
 use rustryx_core::model::{NewAsset, NewComponent, RepoFormat, RepoType};
 use rustryx_core::ports::{
     AssetRepo, AuditSink, Authenticator, ComponentRepo, Decision, RbacChecker, RepositoryRepo,
@@ -109,6 +109,11 @@ pub(super) fn module(store: &MemStore, audit: Arc<dyn AuditSink>) -> CatalogModu
 
 /// `junit` with two files (100 and 20 bytes) in a hosted raw repository.
 async fn router() -> axum::Router {
+    router_over(store_with_junit().await.0)
+}
+
+/// The store behind `router`, and its repository.
+async fn store_with_junit() -> (MemStore, RepositoryId) {
     let store = MemStore::with_builtin_roles().with_default_blob_store();
     let repo = repository("raw-hosted", RepoFormat::Raw, RepoType::Hosted);
     RepositoryRepo::create(&store, &repo).await.expect("repo");
@@ -128,6 +133,10 @@ async fn router() -> axum::Router {
         asset.component_id = Some(component.id);
         AssetRepo::publish(&store, &asset).await.expect("publish");
     }
+    (store, repo.id)
+}
+
+fn router_over(store: MemStore) -> axum::Router {
     let mut settings = ApiSettings::default();
     settings.require_https = false;
     settings.anonymous_enabled = true;
@@ -140,7 +149,11 @@ async fn router() -> axum::Router {
 }
 
 async fn search(router: &axum::Router, authorization: Option<&str>) -> Value {
-    let mut request = http::Request::builder().uri("/api/v1/search/components?q=junit");
+    search_at(router, "/api/v1/search/components?q=junit", authorization).await
+}
+
+async fn search_at(router: &axum::Router, uri: &str, authorization: Option<&str>) -> Value {
+    let mut request = http::Request::builder().uri(uri);
     if let Some(value) = authorization {
         request = request.header("authorization", value);
     }
@@ -175,4 +188,26 @@ async fn a_hit_in_a_repository_the_caller_may_not_browse_is_left_out() {
             "{caller:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn must_not_tell_through_the_page_token_how_many_hidden_hits_there_are() {
+    let (store, repository_id) = store_with_junit().await;
+    ComponentRepo::find_or_create(
+        &store,
+        &NewComponent::new(repository_id, RepoFormat::Raw, "junit-params"),
+    )
+    .await
+    .expect("component");
+    let router = router_over(store);
+    // Two hits and a page of one: a page cut before the filter would carry a token.
+    let uri = "/api/v1/search/components?q=junit&limit=1";
+    for caller in [None, Some("Basic cmVhZGVyOng=")] {
+        let page = search_at(&router, uri, caller).await;
+        assert_eq!(page["items"].as_array().map(Vec::len), Some(0));
+        assert!(page["next"].is_null(), "{caller:?}: {page}");
+    }
+    let page = search_at(&router, uri, Some("Basic YWRtaW46eA==")).await;
+    assert_eq!(page["items"].as_array().map(Vec::len), Some(1));
+    assert!(page["next"].is_string());
 }

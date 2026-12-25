@@ -162,6 +162,22 @@ impl ComponentRepo for MemStore {
         paginate(rows, page)
     }
 
+    async fn list_within(
+        &self,
+        repositories: &[RepositoryId],
+        filter: &ComponentFilter,
+        page: &PageRequest,
+    ) -> Result<Page<Component>, StoreError> {
+        let rows: Vec<(String, Component)> = self
+            .tables()?
+            .components
+            .values()
+            .filter(|c| repositories.contains(&c.repository_id) && matches_filter(c, filter))
+            .map(|c| (c.id.to_string(), c.clone()))
+            .collect();
+        paginate(rows, page)
+    }
+
     async fn delete(&self, id: ComponentId) -> Result<(), StoreError> {
         self.delete_component(id, &WriteOptions::new())
             .map_err(MutationError::into_store_error)

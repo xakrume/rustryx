@@ -9,7 +9,6 @@
 //! file below: `users`, `roles` (with the privileges), `content_selectors`, `routing_rules`,
 //! `anonymous_access`, `idp_mappings` and `tokens`. What several of them use stays here.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -19,8 +18,9 @@ use rustryx_api::{
     AdminGrant, ApiError, ApiQuery, Authorized, RequestPrincipal, Requires, RouteModule, RouteSet,
     read_only_state,
 };
-use rustryx_core::identity::{Action, UserSource};
-use rustryx_core::model::RepoFormat;
+use rustryx_core::identity::{Action, Principal, UserSource};
+use rustryx_core::ids::RepositoryId;
+use rustryx_core::model::{RepoFormat, Repository};
 use rustryx_core::ports::{
     AuditSink, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, Decision, IdpMappingRepo,
     PageRequest, PrivilegeRepo, RbacChecker, RepositoryRepo, ResourceRef, RoleRepo,
@@ -380,14 +380,43 @@ async fn providers(_proof: Authorized<AdminGrant>) -> Json<Value> {
     }))
 }
 
+/// Ids of the repositories among `repos` that the caller may browse.
+async fn browsable_ids(
+    api: &CatalogApi,
+    principal: &Principal,
+    repos: &[Repository],
+) -> Result<Vec<RepositoryId>, ApiError> {
+    if api.rbac.is_admin(principal).await.map_err(ApiError::from)? {
+        return Ok(repos.iter().map(|repository| repository.id).collect());
+    }
+    let mut allowed = Vec::new();
+    for repository in repos {
+        let resource = ResourceRef::for_repository(repository, "");
+        let decision = api
+            .rbac
+            .check(principal, Action::Browse, &resource)
+            .await
+            .map_err(ApiError::from)?;
+        if matches!(decision, Decision::Allow) {
+            allowed.push(repository.id);
+        }
+    }
+    Ok(allowed)
+}
+
 async fn search_components(
     State(api): State<CatalogApi>,
     RequestPrincipal(principal): RequestPrincipal,
     ApiQuery(query): ApiQuery<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let repos = api.repositories.list().await?;
+    // Only repositories the caller may browse are searched. The restriction is part of the
+    // query, so a page is full and its token does not tell how many hidden components match.
+    let within = browsable_ids(&api, &principal, &repos).await?;
     let page = api
         .components
-        .list(
+        .list_within(
+            &within,
             &ComponentFilter {
                 repository_id: None,
                 group_id: None,
@@ -401,33 +430,7 @@ async fn search_components(
             },
         )
         .await?;
-    let repos = api.repositories.list().await?;
-    // A hit of a repository the caller may not browse is dropped, so a page may hold fewer
-    // items than `limit`, like `GET /components`. Counters are read only for what stays.
-    let admin = api
-        .rbac
-        .is_admin(&principal)
-        .await
-        .map_err(ApiError::from)?;
-    let mut browsable = HashMap::new();
-    for repository in &repos {
-        let allowed = admin || {
-            let resource = ResourceRef::for_repository(repository, "");
-            matches!(
-                api.rbac
-                    .check(&principal, Action::Browse, &resource)
-                    .await
-                    .map_err(ApiError::from)?,
-                Decision::Allow
-            )
-        };
-        browsable.insert(repository.id, allowed);
-    }
-    let visible: Vec<_> = page
-        .items
-        .into_iter()
-        .filter(|component| browsable.get(&component.repository_id) == Some(&true))
-        .collect();
+    let visible = page.items;
     let ids: Vec<_> = visible.iter().map(|component| component.id).collect();
     let stats = api.components.component_stats(&ids).await?;
     let items: Vec<Value> = visible

@@ -489,6 +489,49 @@ async fn components_are_stamped_by_the_injected_clock() {
 }
 
 #[tokio::test]
+async fn a_listing_within_repositories_pages_only_over_their_components() {
+    let store = MemStore::new();
+    let (mine, other) = (RepositoryId::generate(), RepositoryId::generate());
+    for name in ["a", "b", "c"] {
+        store
+            .find_or_create(&coordinate(mine, name, "1"))
+            .await
+            .unwrap();
+        store
+            .find_or_create(&coordinate(other, name, "1"))
+            .await
+            .unwrap();
+    }
+    let all = ComponentFilter::default();
+    let none = ComponentRepo::list_within(&store, &[], &all, &page(2, None))
+        .await
+        .unwrap();
+    assert!(none.items.is_empty() && none.next.is_none());
+    let first = ComponentRepo::list_within(&store, &[mine], &all, &page(2, None))
+        .await
+        .unwrap();
+    assert_eq!(first.items.len(), 2);
+    let rest = ComponentRepo::list_within(&store, &[mine], &all, &page(2, first.next.clone()))
+        .await
+        .unwrap();
+    assert_eq!(rest.items.len(), 1);
+    assert!(rest.next.is_none());
+    let seen = first.items.iter().chain(&rest.items);
+    assert!(
+        seen.clone()
+            .all(|component| component.repository_id == mine)
+    );
+    let named = ComponentFilter {
+        name: Some("b".into()),
+        ..Default::default()
+    };
+    let both = ComponentRepo::list_within(&store, &[mine, other], &named, &page(10, None))
+        .await
+        .unwrap();
+    assert_eq!(both.items.len(), 2);
+}
+
+#[tokio::test]
 async fn component_list_filters_by_every_field() {
     let store = MemStore::new();
     let repo = RepositoryId::generate();
