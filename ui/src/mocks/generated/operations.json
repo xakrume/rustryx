@@ -6646,6 +6646,11 @@
    "path": "/api/v1/me/tokens"
   },
   {
+   "operationId": "createRobotToken",
+   "method": "post",
+   "path": "/api/v1/api-tokens"
+  },
+  {
    "operationId": "listUsers",
    "method": "get",
    "path": "/api/v1/users"
@@ -6951,6 +6956,21 @@
    "path": "/api/v1/projects/{project_id}/repositories/{name}"
   },
   {
+   "operationId": "setApiTokenEnabled",
+   "method": "post",
+   "path": "/api/v1/api-tokens/{token_id}/actions/set-enabled"
+  },
+  {
+   "operationId": "listProjectRobots",
+   "method": "get",
+   "path": "/api/v1/projects/{project_id}/robots"
+  },
+  {
+   "operationId": "createProjectRobot",
+   "method": "post",
+   "path": "/api/v1/projects/{project_id}/robots"
+  },
+  {
    "operationId": "listGcRuns",
    "method": "get",
    "path": "/api/v1/gc/runs"
@@ -7000,12 +7020,6 @@
    "method": "get",
    "path": "/api/v1/api-tokens",
    "issue": 61
-  },
-  {
-   "operationId": "createRobotToken",
-   "method": "post",
-   "path": "/api/v1/api-tokens",
-   "issue": 14
   },
   {
    "operationId": "getApiToken",
@@ -7380,28 +7394,10 @@
    "issue": 97
   },
   {
-   "operationId": "setApiTokenEnabled",
-   "method": "post",
-   "path": "/api/v1/api-tokens/{token_id}/actions/set-enabled",
-   "issue": 14
-  },
-  {
    "operationId": "purgeExpiredApiTokens",
    "method": "post",
    "path": "/api/v1/api-tokens/actions/purge-expired",
    "issue": 97
-  },
-  {
-   "operationId": "listProjectRobots",
-   "method": "get",
-   "path": "/api/v1/projects/{project_id}/robots",
-   "issue": 14
-  },
-  {
-   "operationId": "createProjectRobot",
-   "method": "post",
-   "path": "/api/v1/projects/{project_id}/robots",
-   "issue": 14
   },
   {
    "operationId": "listLabels",

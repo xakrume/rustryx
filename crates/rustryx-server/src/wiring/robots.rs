@@ -13,10 +13,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use http::{HeaderValue, StatusCode};
 use rustryx_api::{
-    ApiError, ApiJson, ApiPath, ApiQuery, RequestPrincipal, Requires, RouteModule, RouteSet,
+    ApiError, ApiJson, ApiPath, ApiQuery, Authorized, InteractiveGrant, RequestPrincipal, Requires,
+    RouteModule, RouteSet,
 };
 use rustryx_auth::robots::issue_robot;
-use rustryx_core::audit::{AuditEvent, AuditKind};
+use rustryx_core::audit::AuditKind;
 use rustryx_core::error::AuthError;
 use rustryx_core::identity::{Action, Principal};
 use rustryx_core::ids::{ProjectId, RobotTokenId, UserId};
@@ -31,6 +32,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
+
+use super::mutation_audit::{AuditedCaller, Change, Unrecorded};
 
 /// Default lifetime of a robot created through the API.
 const DEFAULT_TTL_DAYS: i64 = 30;
@@ -458,26 +461,19 @@ fn with_headers(
     response
 }
 
-async fn record_audit(
-    api: &RobotsApi,
-    principal: &Principal,
-    action: &'static str,
-    target: &str,
-    project: ProjectId,
-) {
-    let mut event = AuditEvent::new(
-        AuditKind::TokenChange,
-        principal.username.clone(),
-        action,
-        "success",
-    );
-    event.at = api.0.clock.now();
-    event.actor_id = principal.user_id;
-    event.actor_kind = principal.actor_kind();
-    event.target = Some(target.to_owned());
-    event.project_id = Some(project);
-    if let Err(error) = api.0.audit.record(event).await {
-        tracing::error!(%error, action, "robot audit record failed");
+/// Makes a robot without an audit record unusable, and returns the answer to its request.
+///
+/// The secret is never shown, so nobody could use or miss the robot. The row stays, revoked.
+async fn withdraw(api: &RobotsApi, token: &RobotToken, unrecorded: Unrecorded) -> ApiError {
+    match api.0.robots.revoke(token.id, api.0.clock.now()).await {
+        Ok(()) => unrecorded.answer(
+            "The robot was not created, because its audit record could not be written. \
+             Try again later",
+        ),
+        Err(error) => {
+            tracing::error!(%error, token_id = %token.id, "a robot without an audit record could not be revoked");
+            unrecorded.into()
+        }
     }
 }
 
@@ -516,7 +512,8 @@ async fn list_project(
 
 async fn create_project(
     State(api): State<RobotsApi>,
-    RequestPrincipal(principal): RequestPrincipal,
+    _proof: Authorized<InteractiveGrant>,
+    caller: AuditedCaller,
     ApiPath(path): ApiPath<ProjectPath>,
     ApiJson(body): ApiJson<CreateBody>,
 ) -> Result<Response, ApiError> {
@@ -527,26 +524,28 @@ async fn create_project(
             "project_id must match the project in the path",
         ));
     }
-    create_robot(&api, &principal, path.project_id, body).await
+    create_robot(&api, &caller, path.project_id, body).await
 }
 
 async fn create_token(
     State(api): State<RobotsApi>,
-    RequestPrincipal(principal): RequestPrincipal,
+    _proof: Authorized<InteractiveGrant>,
+    caller: AuditedCaller,
     ApiJson(body): ApiJson<CreateBody>,
 ) -> Result<Response, ApiError> {
     let Some(project_id) = body.project_id else {
         return Err(invalid_input("project_id is required for a project robot"));
     };
-    create_robot(&api, &principal, project_id, body).await
+    create_robot(&api, &caller, project_id, body).await
 }
 
 async fn create_robot(
     api: &RobotsApi,
-    principal: &Principal,
+    caller: &AuditedCaller,
     project_id: ProjectId,
     body: CreateBody,
 ) -> Result<Response, ApiError> {
+    let principal = caller.principal();
     if body.kind.as_deref().is_some_and(|kind| kind != "robot") {
         return Err(invalid_input("this route creates a robot token"));
     }
@@ -576,14 +575,23 @@ async fn create_robot(
         }
         Err(error) => return Err(ApiError::from(error)),
     };
-    record_audit(
-        api,
-        principal,
+    let change = Change::new(
+        AuditKind::TokenChange,
         "token.create",
-        &issued.record.name,
-        project.id,
+        issued.record.id.to_string(),
     )
-    .await;
+    .in_project(project.id)
+    .with_detail(json!({
+        "name": issued.record.name,
+        "scopes": issued.record.scopes,
+        "expires_at": stamp(issued.record.expires_at),
+    }));
+    if let Err(unrecorded) = caller
+        .record(&*api.0.audit, api.0.clock.now(), change)
+        .await
+    {
+        return Err(withdraw(api, &issued.record, unrecorded).await);
+    }
     let body = view(api, &issued.record, principal, Some(issued.secret.expose())).await?;
     Ok(with_headers(
         body,
@@ -595,10 +603,11 @@ async fn create_robot(
 
 async fn set_enabled(
     State(api): State<RobotsApi>,
-    RequestPrincipal(principal): RequestPrincipal,
+    caller: AuditedCaller,
     ApiPath(path): ApiPath<TokenPath>,
     ApiJson(body): ApiJson<SetEnabledBody>,
 ) -> Result<Response, ApiError> {
+    let principal = caller.principal();
     let current = api
         .0
         .robots
@@ -610,12 +619,12 @@ async fn set_enabled(
     };
     // A hidden project and a missing token are the same answer: the status must not
     // say that the token id is real.
-    let project = match load_visible(&api, &principal, project_id).await {
+    let project = match load_visible(&api, principal, project_id).await {
         Ok(project) => project,
         Err(error) if error.status() == StatusCode::NOT_FOUND => return Err(robot_not_found()),
         Err(error) => return Err(error),
     };
-    require_manage(&api, &principal, project.id).await?;
+    require_manage(&api, principal, project.id).await?;
     api.0
         .robots
         .set_disabled(
@@ -631,15 +640,17 @@ async fn set_enabled(
         .get(current.id)
         .await?
         .ok_or_else(robot_not_found)?;
-    record_audit(
-        &api,
-        &principal,
+    let change = Change::new(
+        AuditKind::TokenChange,
         "token.set_enabled",
-        &updated.name,
-        project.id,
+        updated.id.to_string(),
     )
-    .await;
-    let body = view(&api, &updated, &principal, None).await?;
+    .in_project(project.id)
+    .with_detail(json!({ "enabled": body.enabled }));
+    caller
+        .record(&*api.0.audit, api.0.clock.now(), change)
+        .await?;
+    let body = view(&api, &updated, principal, None).await?;
     Ok(with_headers(body, StatusCode::OK, updated.version, None))
 }
 
