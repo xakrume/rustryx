@@ -3,6 +3,9 @@
 //! Repository counts are open to every caller. Storage, recent activity and the setup
 //! checklist are for administrators (`nx-admin`), checked against the role, not against
 //! "is signed in": the audit log must not reach an ordinary account.
+//!
+//! In the checklist, `set_base_url` is done when `server.base_url` is configured, and
+//! `create_token` when the calling administrator owns an active API token.
 
 use std::sync::Arc;
 
@@ -10,12 +13,15 @@ use axum::Json;
 use axum::extract::State;
 use axum::routing::get;
 use rustryx_api::{ApiError, RequestPrincipal, Requires, RouteModule, RouteSet};
+use rustryx_core::identity::Principal;
 use rustryx_core::ports::{
-    AuditQuery, AuditReadRepo, BlobRepo, BlobStoreRepo, PageRequest, RbacChecker, RepositoryRepo,
+    AuditQuery, AuditReadRepo, BlobRepo, BlobStoreRepo, Clock, PageRequest, RbacChecker,
+    RepositoryRepo, TokenRepo,
 };
 use serde_json::{Map, Value, json};
 
 use super::audit_log::event_view;
+use super::catalog::token_is_active;
 
 /// Newest audit events shown on the home page.
 const RECENT_EVENTS: u32 = 10;
@@ -30,8 +36,14 @@ pub struct DashboardDeps {
     pub blobs: Arc<dyn BlobRepo>,
     /// Audit log, read side.
     pub audit: Arc<dyn AuditReadRepo>,
+    /// API tokens, for the setup checklist.
+    pub tokens: Arc<dyn TokenRepo>,
     /// Decides who is an administrator.
     pub rbac: Arc<dyn RbacChecker>,
+    /// Tells whether a token has expired.
+    pub clock: Arc<dyn Clock>,
+    /// `server.base_url` is set.
+    pub base_url_configured: bool,
 }
 
 /// The dashboard route.
@@ -49,7 +61,10 @@ impl DashboardModule {
                 blob_stores: deps.blob_stores,
                 blobs: deps.blobs,
                 audit: deps.audit,
+                tokens: deps.tokens,
                 rbac: deps.rbac,
+                clock: deps.clock,
+                base_url_configured: deps.base_url_configured,
             },
         }
     }
@@ -75,7 +90,10 @@ struct DashboardApi {
     blob_stores: Arc<dyn BlobStoreRepo>,
     blobs: Arc<dyn BlobRepo>,
     audit: Arc<dyn AuditReadRepo>,
+    tokens: Arc<dyn TokenRepo>,
     rbac: Arc<dyn RbacChecker>,
+    clock: Arc<dyn Clock>,
+    base_url_configured: bool,
 }
 
 async fn summary(
@@ -98,13 +116,14 @@ async fn summary(
         .is_admin(&principal)
         .await
         .map_err(ApiError::from)?;
-    let (storage, recent_activity) = if admin {
+    let (storage, recent_activity, setup_checklist) = if admin {
         (
             Some(storage(&api).await?),
             Some(recent_activity(&api).await?),
+            Some(setup_checklist(&api, &principal, !repos.is_empty()).await?),
         )
     } else {
-        (None, None)
+        (None, None, None)
     };
     Ok(Json(json!({
         "public_only": principal.is_anonymous(),
@@ -117,16 +136,7 @@ async fn summary(
         "storage": storage,
         "recent_activity": recent_activity,
         "failed_tasks": if admin { json!([]) } else { Value::Null },
-        "setup_checklist": if admin {
-            json!([
-                { "id": "create_blob_store", "done": true, "link": "/admin/blob-stores" },
-                { "id": "create_repository", "done": !repos.is_empty(), "link": "/repositories" },
-                { "id": "set_base_url", "done": false, "link": "/admin/system/status" },
-                { "id": "create_token", "done": false, "link": "/me/tokens" }
-            ])
-        } else {
-            Value::Null
-        },
+        "setup_checklist": setup_checklist,
         "degraded": if admin { json!(false) } else { Value::Null }
     })))
 }
@@ -161,6 +171,32 @@ async fn recent_activity(api: &DashboardApi) -> Result<Value, ApiError> {
     Ok(Value::Array(
         page.items.into_iter().map(event_view).collect(),
     ))
+}
+
+/// The setup steps of the node, and of the calling administrator for the token.
+async fn setup_checklist(
+    api: &DashboardApi,
+    principal: &Principal,
+    has_repository: bool,
+) -> Result<Value, ApiError> {
+    let has_token = has_active_token(api, principal).await?;
+    // The settings page shows the base URL and says where it is set.
+    Ok(json!([
+        { "id": "create_blob_store", "done": true, "link": "/admin/blob-stores" },
+        { "id": "create_repository", "done": has_repository, "link": "/repositories" },
+        { "id": "set_base_url", "done": api.base_url_configured, "link": "/admin/settings" },
+        { "id": "create_token", "done": has_token, "link": "/me/tokens" }
+    ]))
+}
+
+/// Whether the caller owns an API token that works now. A caller without an account has none.
+async fn has_active_token(api: &DashboardApi, principal: &Principal) -> Result<bool, ApiError> {
+    let Some(user_id) = principal.user_id else {
+        return Ok(false);
+    };
+    let now = api.clock.now();
+    let tokens = api.tokens.list_for_user(user_id).await?;
+    Ok(tokens.iter().any(|token| token_is_active(token, now)))
 }
 
 fn bump(map: &mut Map<String, Value>, key: &str) {
