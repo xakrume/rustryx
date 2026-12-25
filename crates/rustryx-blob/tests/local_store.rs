@@ -227,16 +227,25 @@ async fn must_not_orphan_a_staging_file_when_begin_is_cancelled() {
         let _ = beginning.await;
     }
     store.shutdown().await;
+    // A cancelled creation can still finish on the blocking pool after `shutdown`, so a file
+    // may appear between the two listings. Files only appear here, hence the later listing
+    // has to hold every file of the earlier one; equal lengths would be a race.
     let leaked = staged(&store).await;
     let listed = store
         .list_stale_staging(std::time::Duration::ZERO)
         .await
         .unwrap();
-    assert_eq!(
-        leaked.len(),
-        listed.len(),
-        "every leftover staging file must be listed for GC: {leaked:?}"
-    );
+    for path in &leaked {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("staging file name");
+        let key = format!("{STAGING_DIR}/{name}");
+        assert!(
+            listed.iter().any(|stale| stale.as_str() == key),
+            "a leftover staging file is not listed for GC: {path:?}"
+        );
+    }
 }
 
 #[tokio::test]
