@@ -27,7 +27,9 @@ test.describe('privileges (keyboard only)', () => {
     await dialog.getByLabel(/^Repository/).selectOption('maven-snapshots')
     await activate(page, dialog.getByRole('button', { name: 'Create privilege' }))
     await expect(page.getByText('Privilege maven-snapshots-read created').first()).toBeVisible()
-    await expect(main.getByRole('button', { name: 'maven-snapshots-read' })).toBeVisible()
+    await expect(
+      main.getByRole('button', { name: 'maven-snapshots-read', exact: true }),
+    ).toBeVisible()
   })
 
   test('must_not_save_a_privilege_without_an_action', async ({ page }) => {
@@ -55,7 +57,10 @@ test.describe('privileges (keyboard only)', () => {
       dialog.getByRole('radio', { name: 'Administration (built-in only)' }),
     ).toBeDisabled()
     await page.keyboard.press('Escape')
-    await activate(page, main.getByRole('button', { name: 'Delete privilege npm-read' }))
+    await activate(
+      page,
+      main.getByRole('button', { name: 'Delete privilege npm-read', exact: true }),
+    )
     const confirm = page.getByRole('alertdialog', { name: /Delete privilege\s+npm-read\s*\?/ })
     await expect(confirm).toContainText('npm-readers')
     await expect(confirm.getByRole('button', { name: 'Delete privilege' })).toBeDisabled()
@@ -65,7 +70,9 @@ test.describe('privileges (keyboard only)', () => {
     test(`has no accessibility violations, ${theme} theme`, async ({ page }) => {
       await preferTheme(page, theme)
       await signIn(page, 'admin', '/admin/privileges')
-      await expect(page.getByRole('main').getByRole('button', { name: 'npm-read' })).toBeVisible()
+      await expect(
+        page.getByRole('main').getByRole('button', { name: 'npm-read', exact: true }),
+      ).toBeVisible()
       await expectNoViolations(page, `privileges ${theme}`)
       await activate(page, page.getByRole('main').getByRole('button', { name: 'Create privilege' }))
       await expect(page.getByRole('dialog', { name: 'Create privilege' })).toBeVisible()
@@ -79,7 +86,9 @@ screenshotSuite('privileges', [
     name: 'list',
     path: '/admin/privileges',
     ready: async (page) => {
-      await expect(page.getByRole('main').getByRole('button', { name: 'npm-read' })).toBeVisible()
+      await expect(
+        page.getByRole('main').getByRole('button', { name: 'npm-read', exact: true }),
+      ).toBeVisible()
     },
   },
   {

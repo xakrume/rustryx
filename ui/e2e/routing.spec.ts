@@ -58,7 +58,7 @@ test.describe('routing rules', () => {
 
   test('must_block_deleting_a_rule_in_use_and_name_the_repositories', async ({ page }) => {
     await signIn(page, 'admin', `/admin/routing-rules?edit=${BLOCK_INTERNAL}`)
-    await expect(page.getByRole('link', { name: 'maven-proxy' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'maven-proxy', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Delete', exact: true })).toBeDisabled()
     await expect(page.getByText('This rule is in use')).toBeVisible()
   })

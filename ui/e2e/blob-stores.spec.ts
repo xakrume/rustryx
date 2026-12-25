@@ -63,7 +63,9 @@ test.describe('blob stores', () => {
       { match: '/blob-stores', status: 503, code: 'store_unavailable', retryAfterSecs: 1 },
     ])
     await page.reload()
-    await expect(page.getByText('store_unavailable').first()).toBeVisible()
+    // The page repeats a 503 on its own three times and waits out Retry-After (1 s and up to 0.4 s
+    // of jitter) before each, see src/api/query-client.ts: the error is due after 3.5 to 4.7 s.
+    await expect(page.getByText('store_unavailable').first()).toBeVisible({ timeout: 10_000 })
     await clearFaults(page)
     await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeEnabled({
       timeout: 10_000,
@@ -83,7 +85,7 @@ test.describe('blob stores', () => {
       await expectNoViolations(page, `blob store create ${theme}`)
       await page.goto('/admin/blob-stores/archive-s3')
       await expect(page.getByRole('heading', { level: 1, name: 'archive-s3' })).toBeVisible()
-      await expect(page.getByRole('link', { name: 'maven-snapshots' })).toBeVisible()
+      await expect(page.getByRole('link', { name: 'maven-snapshots', exact: true })).toBeVisible()
       await expectNoViolations(page, `blob store detail ${theme}`)
     })
   }
@@ -120,7 +122,7 @@ test.describe('blob store review screenshots', () => {
           path: `e2e/screenshots/blob-stores/trend-${theme}-${size.name}.png`,
         })
         await page.goto('/admin/blob-stores/archive-s3')
-        await expect(page.getByRole('link', { name: 'maven-snapshots' })).toBeVisible()
+        await expect(page.getByRole('link', { name: 'maven-snapshots', exact: true })).toBeVisible()
         await page.screenshot({
           path: `e2e/screenshots/blob-stores/detail-${theme}-${size.name}.png`,
         })

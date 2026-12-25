@@ -35,9 +35,9 @@ const labelOf = (table: Record<string, MessageKey>, name: string): string => {
 export function ReadinessCard({ readiness }: { readiness: Readiness }) {
   const ready = readiness.status === 'ready'
   return (
-    <Card>
+    <Card role="region" aria-labelledby="readiness-heading">
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
-        <CardTitle>{t('systemStatus.readiness.title')}</CardTitle>
+        <CardTitle id="readiness-heading">{t('systemStatus.readiness.title')}</CardTitle>
         <StatusBadge
           status={ready ? 'ok' : 'error'}
           label={ready ? t('systemStatus.readiness.ready') : t('systemStatus.readiness.notReady')}

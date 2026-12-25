@@ -78,7 +78,7 @@ test.describe('tokens (keyboard only)', () => {
       await expectNoViolations(page, `my tokens ${theme}`)
       await page.goto('/admin/tokens')
       await expect(
-        page.getByRole('main').getByRole('link', { name: 'alice' }).first(),
+        page.getByRole('main').getByRole('link', { name: 'alice', exact: true }).first(),
       ).toBeVisible()
       await expectNoViolations(page, `admin tokens ${theme}`)
     })
@@ -105,7 +105,7 @@ screenshotSuite('tokens', [
     path: '/admin/tokens',
     ready: async (page) => {
       await expect(
-        page.getByRole('main').getByRole('link', { name: 'alice' }).first(),
+        page.getByRole('main').getByRole('link', { name: 'alice', exact: true }).first(),
       ).toBeVisible()
     },
   },
