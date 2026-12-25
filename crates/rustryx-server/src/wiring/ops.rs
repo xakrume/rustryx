@@ -1007,6 +1007,7 @@ struct RunTaskBody {
 
 async fn run_task(
     State(api): State<OpsApi>,
+    _proof: Authorized<AdminGrant>,
     caller: AuditedCaller,
     ApiPath(path): ApiPath<TaskPath>,
     body: axum::body::Bytes,

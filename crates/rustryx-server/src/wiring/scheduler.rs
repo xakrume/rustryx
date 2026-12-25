@@ -3,8 +3,10 @@
 //! Every few seconds a pass lists definitions whose `next_run_at` has arrived, moves
 //! `next_run_at` with compare-and-set, and enqueues one run only when that compare-and-set
 //! wins. A second node that loses does not start another copy, even after the first run
-//! has already finished. While a run is queued or running, a second enqueue of the same
-//! kind and scope is refused, including after a restart puts the same row back in the queue.
+//! has already finished. If `advance` wins and `enqueue` then fails, that firing is lost
+//! until the next scheduled time: that is the price of winning first. While a run is queued
+//! or running, a second enqueue of the same kind and scope is refused, including after a
+//! restart puts the same row back in the queue.
 //!
 //! After the enqueue, the same pass claims queued runs and hands each to its handler. A kind
 //! with no handler is logged as an error and finished as `failed` with the reason
