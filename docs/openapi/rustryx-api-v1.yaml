@@ -3321,8 +3321,9 @@ paths:
         use this endpoint. At least one of `repository`, `component_id`, `sha256`, `sha1` and `md5` is required (400
         `invalid_query`). A group repository lists the files of its members the caller may browse. A repository or component
         that does not exist or is hidden from the caller gives an empty page. Where the caller holds less than the whole
-        repository (a content selector), every file is checked by its path; a page may then hold fewer items than `limit`,
-        or none, and still carry `next`.
+        repository (a content selector), every file is checked by its path; a page may then hold fewer items than `limit`.
+        `next` is the position of a file of the page. When too many files outside the caller's access lie ahead the answer
+        is 400 `invalid_query` and the caller narrows the listing with `prefix`.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R) per item
       parameters:
@@ -3600,7 +3601,9 @@ paths:
         1000 hits per query are reachable (`truncated` on the last page). A query without any criterion is 400 `invalid_query`.
         A search without a hit is 200 with an empty page, also when the named repository does not exist or is hidden. A group
         repository means its members. Where the caller holds less than the whole repository (a content selector), every file
-        is checked by its path; a page may then hold fewer items than `limit`, or none, and still carry `next`.
+        is checked by its path; a page may then hold fewer items than `limit`. `next` is the position of a file of the page.
+        When too many files outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows
+        the search with `path`.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R) per item
       parameters:

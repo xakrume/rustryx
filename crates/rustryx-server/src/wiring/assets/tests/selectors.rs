@@ -45,17 +45,77 @@ async fn a_page_is_filled_past_the_files_the_selector_leaves_out() {
     );
 }
 
+/// The store token of the in-memory store is the hex of the row it stands for, so the hex of a
+/// path shows whether a token names a file below it.
+fn names(token: &str, path: &str) -> bool {
+    let hex = path
+        .bytes()
+        .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"));
+    token.contains(&hex)
+}
+
 #[tokio::test]
-async fn a_listing_ends_when_far_more_files_are_left_out_than_one_request_reads() {
+async fn must_not_name_a_file_outside_the_grant_in_a_page_token() {
+    let node = with_files(true).await;
+    node.publish("hidden-raw", "aaa.txt", None).await;
+    for index in 0..8 {
+        let path = format!("docs/{index:02}.txt");
+        node.publish("hidden-raw", &path, None).await;
+    }
+    // `no-docs` sees `aaa.txt`, then nine files it may not browse, then the two below `lib/`.
+    let mut seen = Vec::new();
+    let mut after = String::new();
+    loop {
+        let uri = format!("/api/v1/assets?repository=hidden-raw&limit=2{after}");
+        let reply = node.get(&uri, Some("no-docs")).await;
+        seen.extend(reply.files());
+        let Some(next) = reply.body["next"].as_str() else {
+            break;
+        };
+        assert!(!names(next, "docs/"), "{next}");
+        assert!(seen.len() < 4, "the listing ends");
+        after = format!("&after={next}");
+    }
+    let expected = ["hidden-raw/aaa.txt", LIBS[0], LIBS[1]];
+    assert_eq!(seen, expected);
+}
+
+#[tokio::test]
+async fn a_listing_says_so_when_too_many_files_outside_the_grant_lie_ahead() {
     let node = with_files(true).await;
     for index in 0..30 {
         let path = format!("lib/more-{index:02}.jar");
         node.publish("hidden-raw", &path, None).await;
     }
     let uri = "/api/v1/assets?repository=hidden-raw&limit=1";
-    let listed = pages(&node, uri, Some("docs-only")).await;
-    assert_eq!(listed.concat(), [DOCS]);
-    assert!(listed.iter().all(|page| page.len() <= 1));
+    let first = node.get(uri, Some("docs-only")).await;
+    assert_eq!(first.files(), [DOCS]);
+    let next = first.body["next"].as_str().expect("more rows follow");
+    assert!(!names(next, "lib/"), "{next}");
+    // Nothing the caller may browse follows within what one request reads: the answer says so
+    // and hands out no position among those files.
+    let stuck = node
+        .get(&format!("{uri}&after={next}"), Some("docs-only"))
+        .await;
+    assert_eq!(stuck.status, StatusCode::BAD_REQUEST);
+    assert_eq!(stuck.code(), "invalid_query");
+}
+
+#[tokio::test]
+async fn must_not_tell_an_anonymous_caller_that_a_closed_repository_holds_files() {
+    let node = with_files(true).await;
+    for index in 0..10 {
+        let path = format!("lib/more-{index:02}.jar");
+        node.publish("hidden-raw", &path, None).await;
+    }
+    for uri in [
+        "/api/v1/assets?repository=hidden-raw&limit=1",
+        "/api/v1/search/assets?repository=hidden-raw&limit=1",
+    ] {
+        let reply = node.get(uri, None).await;
+        assert!(reply.files().is_empty(), "{uri}");
+        assert!(reply.body["next"].is_null(), "{uri}: {}", reply.body);
+    }
 }
 
 #[tokio::test]

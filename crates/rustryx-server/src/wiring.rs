@@ -435,6 +435,7 @@ fn assets_module(
         stores: Arc::new(blobs::FormatStores::new(Arc::clone(stores))),
         base_url,
         require_https: config.server.require_https,
+        budget: assets::ScanBudget::default(),
     }))
 }
 

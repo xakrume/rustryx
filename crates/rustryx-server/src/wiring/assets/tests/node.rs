@@ -41,7 +41,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use tower::ServiceExt;
 
-use crate::wiring::assets::{AssetsDeps, AssetsModule};
+use crate::wiring::assets::{AssetsDeps, AssetsModule, ScanBudget};
 use crate::wiring::authorizer::{AuthorizerStores, authorizer};
 use crate::wiring::repositories::{RepoHttp, RepositoriesModule};
 
@@ -349,6 +349,12 @@ fn router(
         stores: Arc::new(OneStore(Arc::clone(objects))),
         base_url: None,
         require_https: false,
+        // Small, so a few files show what happens at its end.
+        budget: ScanBudget {
+            fill_reads: 8,
+            empty_reads: 3,
+            scan_rows: 5,
+        },
     });
     let repositories = repositories_module(store, &rbac, anonymous);
     let mut settings = ApiSettings::default();

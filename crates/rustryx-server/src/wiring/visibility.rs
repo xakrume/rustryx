@@ -39,6 +39,10 @@ pub(super) async fn sight(
     principal: &Principal,
     repository: &Repository,
 ) -> Result<Option<Sight>, ApiError> {
+    // `can_see_repository` below gets a name and a format, so it cannot apply this flag.
+    if principal.is_anonymous() && !repository.allow_anonymous {
+        return Ok(None);
+    }
     if rbac.is_admin(principal).await?
         || rbac
             .holds_whole_repository(principal, repository, Action::Browse)
