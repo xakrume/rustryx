@@ -3,7 +3,7 @@
 //! anonymous write is refused, and either anonymous gate being off refuses the read.
 
 use std::io::Write;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -23,12 +23,11 @@ use rustryx_testkit::fixtures::{principal_with_roles, repository};
 use rustryx_testkit::{MemAuditSink, MemBlobStore, MemStore};
 use serde_json::Value;
 use tower::ServiceExt;
-use tracing::span::{Attributes, Id, Record};
-use tracing::subscriber::{DefaultGuard, Interest};
-use tracing::{Dispatch, Event, Metadata, Subscriber};
+use tracing::subscriber::DefaultGuard;
 
 use super::*;
 use crate::wiring::formats;
+use crate::wiring::mutation_audit::tests::install_subscriber;
 use crate::wiring::registry_login::RegistryLogin;
 
 /// The only credential the tests use: `Bearer admin` signs in as an administrator. Anything
@@ -69,40 +68,6 @@ impl BlobStoreRegistry for OneStore {
 #[derive(Clone, Default)]
 struct Logs(Arc<Mutex<Vec<u8>>>);
 
-/// A second, permanent dispatcher that is interested in every callsite. Without it the
-/// capture lost lines when the whole test binary ran in parallel, including lines of a
-/// callsite first reached on the capturing thread. tracing-core computes interest from the
-/// current thread's default alone while just one dispatcher is registered
-/// (`Dispatchers::has_just_one`); with two it consults every live one and each event is
-/// decided per thread.
-static INTERESTED: LazyLock<Dispatch> = LazyLock::new(|| Dispatch::new(Interested));
-
-struct Interested;
-
-impl Subscriber for Interested {
-    fn register_callsite(&self, _metadata: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
-        false
-    }
-
-    fn new_span(&self, _span: &Attributes<'_>) -> Id {
-        Id::from_u64(1)
-    }
-
-    fn record(&self, _span: &Id, _values: &Record<'_>) {}
-
-    fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
-
-    fn event(&self, _event: &Event<'_>) {}
-
-    fn enter(&self, _span: &Id) {}
-
-    fn exit(&self, _span: &Id) {}
-}
-
 impl Write for Logs {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.0
@@ -119,7 +84,6 @@ impl Write for Logs {
 
 impl Logs {
     fn capture() -> (Self, DefaultGuard) {
-        LazyLock::force(&INTERESTED);
         let logs = Self::default();
         let options = rustryx_observability::ObservabilityOptions {
             log_filter: "info".to_owned(),
@@ -129,7 +93,7 @@ impl Logs {
         let subscriber =
             rustryx_observability::build_subscriber(&options, move || writer.clone(), None)
                 .expect("subscriber");
-        (logs, tracing::subscriber::set_default(subscriber))
+        (logs, install_subscriber(subscriber))
     }
 
     /// The access log lines (`request completed`), oldest first.

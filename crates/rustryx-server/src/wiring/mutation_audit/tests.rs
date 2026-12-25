@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -12,6 +12,9 @@ use rustryx_core::model::{ProxyConfig, RepoFormat, RepoType, UpstreamAuth};
 use rustryx_observability::{ObservabilityOptions, build_subscriber};
 use rustryx_testkit::MemAuditSink;
 use rustryx_testkit::fixtures::{principal_with_roles, repository};
+use tracing::span::{Attributes, Id, Record};
+use tracing::subscriber::{DefaultGuard, Interest};
+use tracing::{Dispatch, Event, Metadata, Subscriber};
 
 use super::*;
 use crate::wiring::audit_guard::{GuardedAuditSink, StdoutCopy};
@@ -55,8 +58,52 @@ impl ErrorLog {
     }
 }
 
+/// A second, permanent dispatcher that is interested in every callsite. Without it the
+/// capture lost lines when the whole test binary ran in parallel, including lines of a
+/// callsite first reached on the capturing thread. tracing-core computes interest from the
+/// current thread's default alone while just one dispatcher is registered
+/// (`Dispatchers::has_just_one`); with two it consults every live one and each event is
+/// decided per thread.
+static INTERESTED: LazyLock<Dispatch> = LazyLock::new(|| Dispatch::new(Interested));
+
+struct Interested;
+
+impl Subscriber for Interested {
+    fn register_callsite(&self, _metadata: &'static Metadata<'static>) -> Interest {
+        Interest::sometimes()
+    }
+
+    fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+        false
+    }
+
+    fn new_span(&self, _span: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &Id, _values: &Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+
+    fn event(&self, _event: &Event<'_>) {}
+
+    fn enter(&self, _span: &Id) {}
+
+    fn exit(&self, _span: &Id) {}
+}
+
+/// Makes `subscriber` the default of this thread until the guard drops. Every test of this crate
+/// that reads its own log lines installs its subscriber here, never with `set_default` directly.
+pub(in crate::wiring) fn install_subscriber<S>(subscriber: S) -> DefaultGuard
+where
+    S: Subscriber + Send + Sync + 'static,
+{
+    LazyLock::force(&INTERESTED);
+    tracing::subscriber::set_default(subscriber)
+}
+
 /// Collects the error lines of this thread until the guard drops.
-pub(in crate::wiring) fn capture_errors() -> (ErrorLog, tracing::subscriber::DefaultGuard) {
+pub(in crate::wiring) fn capture_errors() -> (ErrorLog, DefaultGuard) {
     let log = ErrorLog::default();
     let options = ObservabilityOptions {
         log_filter: "error".to_owned(),
@@ -64,7 +111,24 @@ pub(in crate::wiring) fn capture_errors() -> (ErrorLog, tracing::subscriber::Def
     };
     let writer = log.clone();
     let subscriber = build_subscriber(&options, move || writer.clone(), None).expect("subscriber");
-    (log, tracing::subscriber::set_default(subscriber))
+    (log, install_subscriber(subscriber))
+}
+
+/// Guards the permanent second dispatcher: without it the first thread to reach a callsite, one
+/// with no subscriber here, turns the callsite off for the whole process. Only a run of this
+/// test alone (`--exact`) is sure to show the loss: another live capture in the same process
+/// hides it.
+#[test]
+fn an_error_first_hit_on_a_thread_without_a_subscriber_is_still_captured() {
+    fn emit() {
+        tracing::error!("shared callsite");
+    }
+    let (logs, _guard) = capture_errors();
+    std::thread::spawn(emit).join().expect("the other thread");
+    emit();
+    let lines = logs.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["msg"], "shared callsite");
 }
 
 fn caller() -> AuditedCaller {

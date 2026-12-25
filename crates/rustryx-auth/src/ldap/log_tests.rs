@@ -2,7 +2,7 @@
 //! the captured output is searched for them.
 
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -43,7 +43,15 @@ impl MakeWriter<'_> for Capture {
     }
 }
 
+/// A second, permanent dispatcher. While only one is registered, tracing-core takes the interest
+/// of a new callsite from the default of the thread that reaches it first; in a parallel run that
+/// is often a test without a subscriber, and the line is then lost here too. With two it asks
+/// every live dispatcher.
+static KEEP_ALIVE: LazyLock<tracing::Dispatch> =
+    LazyLock::new(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+
 fn capture() -> (Capture, tracing::subscriber::DefaultGuard) {
+    LazyLock::force(&KEEP_ALIVE);
     let capture = Capture::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(capture.clone())
@@ -51,6 +59,28 @@ fn capture() -> (Capture, tracing::subscriber::DefaultGuard) {
         .with_ansi(false)
         .finish();
     (capture, tracing::subscriber::set_default(subscriber))
+}
+
+/// Asserts that `message` was logged exactly `times` times. "The secret is not in the log" says
+/// nothing about a line that was lost, so every such check first pins the lines it covers.
+fn assert_logged(text: &str, message: &str, times: usize) {
+    let found = text.lines().filter(|line| line.contains(message)).count();
+    assert_eq!(found, times, "lines with {message:?} in:\n{text}");
+}
+
+/// Guards the permanent second dispatcher: without it the first thread to reach a callsite, one
+/// with no subscriber here, turns the callsite off for the whole process. Only a run of this
+/// test alone (`--exact`) is sure to show the loss: another live capture in the same process
+/// hides it.
+#[test]
+fn a_callsite_first_hit_on_a_thread_without_a_subscriber_is_still_captured() {
+    fn emit() {
+        tracing::info!("shared callsite");
+    }
+    let (logs, _guard) = capture();
+    std::thread::spawn(emit).join().unwrap();
+    emit();
+    assert_logged(&logs.text(), "shared callsite", 1);
 }
 
 const USER_SECRET: &str = "UserPw-9f2c7a";
@@ -83,6 +113,13 @@ async fn must_not_log_passwords_on_any_login_path() {
         text.contains("ldap"),
         "the capture must have recorded the warnings these paths emit: {text:?}"
     );
+    // A wrong password and an unknown user; an empty password and one with a NUL byte; a
+    // refused connection and a refused service account. A successful login logs nothing.
+    assert_logged(&text, "ldap login rejected", 2);
+    assert_logged(&text, "ldap login refused before any network call", 2);
+    assert_logged(&text, "password contains a NUL byte", 1);
+    assert_logged(&text, "ldap authentication failed: directory error", 2);
+    assert_logged(&text, "service account bind failed", 1);
     for secret in [
         USER_SECRET,
         WRONG_GUESS,
@@ -130,6 +167,8 @@ async fn must_not_log_secrets_on_group_lookup_failure_paths() {
         text.contains("group"),
         "the capture must have recorded group warnings: {text:?}"
     );
+    // One line for each of the three failed lookups.
+    assert_logged(&text, "ldap group lookup failed; failing closed", 3);
     for secret in ["alice-pw", SERVICE_PASSWORD] {
         assert!(
             !text.contains(secret),
