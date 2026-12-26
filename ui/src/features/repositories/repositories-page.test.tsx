@@ -38,6 +38,7 @@ describe('repository list', () => {
     expect(within(row).getByText('Hosted')).toBeInTheDocument()
     expect(within(row).getByText('default')).toBeInTheDocument()
     expect(within(row).getByText(/\d (B|KiB|MiB|GiB)$/)).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: /Blob store/ })).toBeInTheDocument()
     expect(
       within(row).getByText('https://repo.example.org/repository/maven-releases/'),
     ).toBeVisible()
@@ -45,6 +46,18 @@ describe('repository list', () => {
       within(row).getByRole('button', { name: /^Copy URL of maven-releases/ }),
     ).toBeInTheDocument()
     await expectNoA11yViolations(container)
+  })
+
+  it('must_not_show_the_blob_store_to_a_caller_who_is_no_administrator', async () => {
+    renderApp('/repositories?q=maven-releases', { user: 'alice' })
+    await listLoaded()
+    const row = screen.getByRole('row', { name: /maven-releases/ })
+    expect(within(row).getByText('Hosted')).toBeInTheDocument()
+    expect(within(row).queryByText('default')).not.toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: /Blob store/ })).not.toBeInTheDocument()
+    // The summary and the map are counted from the same answer, without the settings.
+    expect(await mapLoaded()).toBeInTheDocument()
+    expect(screen.getByText(/ in \d+ repositories\.$/)).toBeInTheDocument()
   })
 
   it('says the state of a repository in words only when something is wrong', async () => {

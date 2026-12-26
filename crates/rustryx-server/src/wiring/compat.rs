@@ -217,10 +217,11 @@ async fn list_repositories(
     headers: HeaderMap,
 ) -> Result<Json<Vec<Value>>, ApiError> {
     let origin = origin_of(&api, &headers)?;
+    let admin = is_admin(&api, &principal).await?;
     let mut items = Vec::new();
     for repository in api.repositories.list().await? {
         if may_browse(&api, &principal, &repository).await? {
-            items.push(summary(&repository, &origin));
+            items.push(summary(&repository, &origin, admin));
         }
     }
     items.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
@@ -235,7 +236,10 @@ async fn get_repository(
 ) -> Result<Json<Value>, CompatFail> {
     let origin = origin_of(&api, &headers).map_err(|error| CompatFail::Stored(Box::new(error)))?;
     let repository = visible(&api, &principal, &path.name).await?;
-    Ok(Json(summary(&repository, &origin)))
+    let admin = is_admin(&api, &principal)
+        .await
+        .map_err(|error| CompatFail::Stored(Box::new(error)))?;
+    Ok(Json(summary(&repository, &origin, admin)))
 }
 
 async fn delete_repository(
@@ -476,15 +480,14 @@ async fn group_into(
     Ok(())
 }
 
-fn summary(repository: &Repository, origin: &str) -> Value {
-    let mut attributes = serde_json::Map::new();
-    if let Some(proxy) = &repository.proxy {
-        attributes.insert("proxy".to_owned(), json!({ "remoteUrl": proxy.remote_url }));
-    }
-    if let Some(group) = &repository.group {
-        let names: Vec<&str> = group.members.iter().map(RepoName::as_str).collect();
-        attributes.insert("group".to_owned(), json!({ "memberNames": names }));
-    }
+/// One repository in the compat shape. `attributes` is empty unless the caller is an
+/// administrator, the same rule as for the settings in the native API.
+fn summary(repository: &Repository, origin: &str, admin: bool) -> Value {
+    let attributes = if admin {
+        attributes_of(repository)
+    } else {
+        serde_json::Map::new()
+    };
     json!({
         "name": repository.name.as_str(),
         "format": repository.format.as_str(),
@@ -493,6 +496,19 @@ fn summary(repository: &Repository, origin: &str) -> Value {
         "size": 0,
         "attributes": attributes,
     })
+}
+
+/// The upstream of a proxy or the members of a group.
+fn attributes_of(repository: &Repository) -> serde_json::Map<String, Value> {
+    let mut attributes = serde_json::Map::new();
+    if let Some(proxy) = &repository.proxy {
+        attributes.insert("proxy".to_owned(), json!({ "remoteUrl": proxy.remote_url }));
+    }
+    if let Some(group) = &repository.group {
+        let names: Vec<&str> = group.members.iter().map(RepoName::as_str).collect();
+        attributes.insert("group".to_owned(), json!({ "memberNames": names }));
+    }
+    attributes
 }
 
 fn maven_config(maven: &MavenBody) -> Value {
@@ -570,12 +586,16 @@ async fn visible(
     }
 }
 
+async fn is_admin(api: &CompatApi, principal: &Principal) -> Result<bool, ApiError> {
+    api.rbac.is_admin(principal).await.map_err(ApiError::from)
+}
+
 async fn may_browse(
     api: &CompatApi,
     principal: &Principal,
     repository: &Repository,
 ) -> Result<bool, ApiError> {
-    if api.rbac.is_admin(principal).await.map_err(ApiError::from)? {
+    if is_admin(api, principal).await? {
         return Ok(true);
     }
     let resource = ResourceRef::for_repository(repository, "");

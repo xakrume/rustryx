@@ -8,6 +8,7 @@ import { clientSetupKeys } from '@/features/client-setup/api'
 import { dashboardKeys } from '@/features/dashboard/api'
 
 export type RepositoryView = components['schemas']['RepositoryView']
+export { hasSettings, type RepositoryWithSettings } from '@/api/repository-settings'
 export type RepositoryCreate = components['schemas']['RepositoryCreate']
 export type RepositoryPatch = components['schemas']['RepositoryPatch']
 export type FormatInfo = components['schemas']['FormatInfo']

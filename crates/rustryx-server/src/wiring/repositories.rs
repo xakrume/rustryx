@@ -663,6 +663,8 @@ mod audit_tests;
 #[cfg(test)]
 mod if_match_tests;
 #[cfg(test)]
+mod view_tests;
+#[cfg(test)]
 pub(super) mod tests {
     use std::sync::Arc;
 

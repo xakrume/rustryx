@@ -4,7 +4,7 @@ import { MOCK_PASSWORD, MOCK_USERS } from './data'
 import { deferredHandler } from './deferred-handler'
 import { generatedHandlers } from './generated-handlers'
 import { problem } from './problem'
-import { json, LATENCY_MS, visibleRepositories } from './store'
+import { forCaller, json, LATENCY_MS, visibleRepositories } from './store'
 import { meBody, readSession, sessionBody, startSession, writeSession } from './session'
 const API = '/api/v1'
 
@@ -145,7 +145,7 @@ const dataHandlers: HttpHandler[] = [
     const page = rows.slice(offset, offset + limit)
     const next = offset + limit < rows.length ? pageToken(offset + limit) : null
     return json({
-      items: page.map((r) => (withStats ? r : { ...r, stats: null })),
+      items: page.map(forCaller).map((r) => (withStats ? r : { ...r, stats: null })),
       next,
     })
   }),
@@ -156,7 +156,7 @@ const dataHandlers: HttpHandler[] = [
     if (repo === undefined) {
       return problem(404, 'repository_not_found', 'Repository not found')
     }
-    return json(repo, { headers: { ETag: `"repo-${repo.id}-${repo.updated_at}"` } })
+    return json(forCaller(repo), { headers: { ETag: `"repo-${repo.id}-${repo.updated_at}"` } })
   }),
 
   http.get(`${API}/system/status`, ({ request }) => {

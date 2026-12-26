@@ -11,6 +11,9 @@ import { bumpVersion, replaceRepository, resetRepositories } from './mock-state'
 // The mock list hides private repositories from an anonymous caller, and these helpers run before sign in.
 const findVisible = (name: string) => repositories.find((r) => r.name === name)
 
+/** Labels of the overview facts only an administrator gets. */
+const SETTINGS_FACTS = ['Blob store', 'Size limit (GiB)', 'Cleanup policies']
+
 // The first renders of a file are slow when many test files run at once.
 configure({ asyncUtilTimeout: 10_000 })
 
@@ -102,6 +105,48 @@ describe('repository detail', () => {
     expect(screen.getByText('Upstream auto-blocked')).toBeInTheDocument()
     expect(screen.getByText('upstream_timeout')).toBeInTheDocument()
     expect(screen.getByText(/cached content is still served/)).toBeInTheDocument()
+  })
+
+  it('shows an administrator the storage, the policies and the address of a proxy', async () => {
+    renderApp('/repositories/npm-proxy', { user: 'admin' })
+    const main = within(await screen.findByRole('main'))
+    expect(await main.findByRole('heading', { name: 'Summary' })).toBeInTheDocument()
+    for (const label of [...SETTINGS_FACTS, 'Routing rule', 'Remote URL']) {
+      expect(main.getByText(label)).toBeInTheDocument()
+    }
+    expect(main.getByText('https://upstream.example.org/npm')).toBeInTheDocument()
+  })
+
+  it.each([
+    { who: 'a developer', user: 'alice' as const },
+    { who: 'an anonymous visitor', user: undefined },
+  ])('must_not_show_the_settings_of_a_proxy_to $who', async ({ user }) => {
+    renderApp('/repositories/npm-proxy', { user })
+    const main = within(await screen.findByRole('main'))
+    expect(await main.findByRole('heading', { name: 'Summary' })).toBeInTheDocument()
+    expect(main.getAllByText('https://repo.example.org/repository/npm-proxy/')).not.toHaveLength(0)
+    for (const label of [...SETTINGS_FACTS, 'Routing rule', 'Remote URL']) {
+      expect(main.queryByText(label)).not.toBeInTheDocument()
+    }
+    expect(main.queryByText(/upstream\.example\.org/)).not.toBeInTheDocument()
+    // The state of the upstream is not a setting: it explains why a download fails.
+    expect(main.getByText('Upstream reachable')).toBeInTheDocument()
+  })
+
+  it('must_not_show_the_member_list_of_a_group_to_a_developer', async () => {
+    renderApp('/repositories/maven-group', { user: 'alice' })
+    const main = within(await screen.findByRole('main'))
+    expect(await main.findByRole('heading', { name: 'Summary' })).toBeInTheDocument()
+    expect(main.queryByRole('heading', { name: 'Members' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the write policy of a hosted repository visible to a developer', async () => {
+    renderApp('/repositories/maven-releases', { user: 'alice' })
+    const main = within(await screen.findByRole('main'))
+    expect(await main.findByText('Deploy once')).toBeInTheDocument()
+    for (const label of SETTINGS_FACTS) {
+      expect(main.queryByText(label)).not.toBeInTheDocument()
+    }
   })
 
   it('shows an offline repository with a banner and lets an administrator switch it on', async () => {
