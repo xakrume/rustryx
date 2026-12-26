@@ -29,8 +29,9 @@ use rustryx_core::ids::{
 use rustryx_core::model::{Asset, NewAsset, NewComponent, RepoFormat, RepoType, Repository};
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AssetRepo, Authenticator, BlobStore, ComponentRepo, PrivilegeRepo, ProjectMemberRepo,
-    ProjectRepo, RbacChecker, RepositoryRepo, RoleRepo, SelectorRepo, SystemClock, UserRepo,
+    AssetRepo, Authenticator, BlobStore, BlobStoreRepo, ComponentRepo, PrivilegeRepo,
+    ProjectMemberRepo, ProjectRepo, RbacChecker, RepositoryRepo, RoleRepo, SelectorRepo,
+    SystemClock, UserRepo,
 };
 use rustryx_core::project::{ProjectMember, ProjectRole, ProjectSubject};
 use rustryx_format_core::context::BlobStoreRegistry;
@@ -275,6 +276,19 @@ async fn team(store: &MemStore, guest: UserId) {
 
 pub(super) async fn node(anonymous: bool) -> Node {
     let store = MemStore::with_builtin_roles().with_default_blob_store();
+    let blob_stores = Arc::new(store.clone());
+    node_over(store, blob_stores, anonymous).await
+}
+
+/// The node with anonymous access on, where the asset routes find no blob store definition.
+pub(super) async fn node_without_blob_stores() -> Node {
+    let store = MemStore::with_builtin_roles().with_default_blob_store();
+    node_over(store, Arc::new(MemStore::with_builtin_roles()), true).await
+}
+
+/// The node over `store`, except that the asset routes read blob store definitions from
+/// `blob_stores`.
+async fn node_over(store: MemStore, blob_stores: Arc<dyn BlobStoreRepo>, anonymous: bool) -> Node {
     repositories(&store).await;
     let guest = account(&store, "guest").await;
     let guest_id = guest.user_id.expect("stored");
@@ -293,7 +307,7 @@ pub(super) async fn node(anonymous: bool) -> Node {
         ),
     ]);
     let objects = Arc::new(MemBlobStore::new());
-    let router = router(&store, &objects, tokens, anonymous);
+    let router = router(&store, blob_stores, &objects, tokens, anonymous);
     Node {
         router,
         store,
@@ -325,6 +339,7 @@ fn repositories_module(
 
 fn router(
     store: &MemStore,
+    blob_stores: Arc<dyn BlobStoreRepo>,
     objects: &Arc<MemBlobStore>,
     tokens: HashMap<&'static str, Principal>,
     anonymous: bool,
@@ -342,7 +357,7 @@ fn router(
         repositories: shared(),
         assets: shared(),
         blobs: shared(),
-        blob_stores: shared(),
+        blob_stores,
         users: shared(),
         downloads: shared(),
         rbac: Arc::clone(&rbac),

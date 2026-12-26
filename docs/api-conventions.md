@@ -299,7 +299,7 @@ Every operation in the YAML carries `x-milestone`, `x-required-privilege`, optio
 | Time | RFC 3339 in UTC with `Z` (`2026-10-24T09:15:30Z`), schema `format: date-time`. Durations are integer seconds with the suffix `_secs`, ages in days `_days`. |
 | Sizes | integer bytes, suffix `_bytes`, schema `int64`; values stay below 2^53, so JavaScript numbers are safe. |
 | Null and absent | A nullable response field is always present, with `null` for "none". A request field that is optional is omitted. In a merge patch `null` clears the field. Response objects never omit a field to mean "no". The one exception is a field the caller may not see, below. |
-| Fields that depend on the caller | A field hidden from the caller is absent, not `null`, so `null` keeps the meaning "none". The schema names such fields and leaves them out of `required`. `RepositoryView` does this: its settings (`blob_store_id`, `quota_bytes`, `cleanup_policy_ids`, `routing_rule_id`, `proxy`, `group`, `format_config`, `blob_store`, `cleanup_policies`, `routing_rule`) are present only for an administrator, all of them or none. |
+| Fields that depend on the caller | A field hidden from the caller is absent, not `null`, so `null` keeps the meaning "none". The schema names such fields and leaves them out of `required`. `RepositoryView` does this: its settings (`blob_store_id`, `quota_bytes`, `cleanup_policy_ids`, `routing_rule_id`, `proxy`, `group`, `format_config`, `blob_store`, `cleanup_policies`, `routing_rule`) are present only for an administrator, all of them or none. `AssetDetail` does it with `blob.blob_store`, the name of the blob store. |
 | Unknown request fields | Rejected with 400 `invalid_json` (request schemas are closed). Response schemas are open: clients ignore fields they do not know. |
 | Secrets | Never in a response. Write only inputs are marked `writeOnly`. A token or a webhook secret is returned once, by the create operation and by rotation (`ApiTokenCreated`, `WebhookCreated`); the response is `Cache-Control: no-store`. CSRF tokens are per session values, not credentials. |
 
@@ -469,7 +469,7 @@ Keyset pagination everywhere, matching `Page<T>` of rustryx-core.
 - Filters are query parameters, documented per operation, combined with AND. Equality filters take the exact value; `q` is a prefix or contains search stated per operation; multi-valued filters are comma separated.
 - `sort` takes one field, `-` prefix for descending, from a closed list per operation (the default is the first value or the stated default). Any other value is 400 `unsupported_sort`. The page token is bound to the sort order.
 - Default orders: repositories and tasks by name, users by username, components by newest first, assets by path in byte order, audit events newest first, runs newest first.
-- Filtering by a text value never reveals hidden objects: filters run inside the permission filter.
+- Filtering by a text value never reveals hidden objects: filters run inside the permission filter. A filter by a field the caller may not see is refused, whatever its value: `blob_store` of `GET /repositories` answers 401 to an anonymous caller and 403 to any other caller who is no administrator.
 - A search needs at least one criterion. A trailing `*` is a prefix match and needs at least 3 characters before it (`query_too_short`, `details.min_prefix`); quoted phrases match in order. Only checksum lookups are exact.
 
 ## 8. Concurrent edits: ETag and If-Match

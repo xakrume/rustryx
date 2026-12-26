@@ -56,8 +56,10 @@ struct Uploader {
 #[derive(Serialize)]
 struct BlobView {
     id: BlobId,
-    blob_store: String,
-    /// Only for an administrator.
+    /// Name of the store, present only for an administrator. `None` writes no key at all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blob_store: Option<String>,
+    /// Only for an administrator, `null` for any other caller.
     key: Option<String>,
 }
 
@@ -164,22 +166,29 @@ async fn uploader(
     }))
 }
 
+/// The store is looked up only for an administrator, the one caller who gets its name.
 async fn blob_view(
     api: &AssetsApi,
     principal: &Principal,
     record: BlobRecord,
 ) -> Result<BlobView, ApiError> {
+    if !api.0.rbac.is_admin(principal).await? {
+        return Ok(BlobView {
+            id: record.id,
+            blob_store: None,
+            key: None,
+        });
+    }
     let store = api
         .0
         .blob_stores
         .get(record.blob_store_id)
         .await?
         .ok_or_else(|| ApiError::internal("the blob store of a blob is missing"))?;
-    let admin = api.0.rbac.is_admin(principal).await?;
     Ok(BlobView {
         id: record.id,
-        blob_store: store.name,
-        key: admin.then_some(record.key),
+        blob_store: Some(store.name),
+        key: Some(record.key),
     })
 }
 

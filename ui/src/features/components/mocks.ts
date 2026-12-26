@@ -221,7 +221,7 @@ export const handlers: HttpHandler[] = [
             },
       blob: {
         id: `0192f6c4-5a1e-7000-8000-b${asset.id.slice(-11)}`,
-        blob_store: repo.blob_store.name,
+        ...(admin ? { blob_store: repo.blob_store.name } : {}),
         key: admin
           ? `content/${asset.sha256.slice(0, 2)}/${asset.sha256.slice(2, 4)}/${asset.sha256}`
           : null,
