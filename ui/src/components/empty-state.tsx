@@ -11,12 +11,15 @@ export interface EmptyStateProps {
   className?: string
 }
 
-/** A plain icon, a short title, one sentence, one action: what is missing and what to do. */
+/**
+ * A plain icon, a short title, one sentence, one action: what is missing and what to do. It
+ * stands where a list would be, so it is bounded like one: a rule above and below, no box.
+ */
 export function EmptyState({ title, description, icon: Icon, action, className }: EmptyStateProps) {
   return (
     <div
       className={cn(
-        'flex flex-col items-center gap-2 rounded-xl border border-border bg-card px-6 py-12 text-center',
+        'flex flex-col items-center gap-2 border-y border-border px-6 py-12 text-center',
         className,
       )}
     >

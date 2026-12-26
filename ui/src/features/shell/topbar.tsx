@@ -32,7 +32,7 @@ export function TopBar({ onOpenMenu }: { onOpenMenu: () => void }) {
       </div>
       <Button
         variant="outline"
-        className="mr-2 w-72 justify-start gap-2 bg-muted font-normal text-muted-foreground hover:border-muted-foreground max-lg:hidden"
+        className="mr-2 w-72 justify-start gap-2 font-normal! text-muted-foreground! hover:border-muted-foreground max-lg:hidden"
         aria-label={t('shell.search.open')}
         aria-keyshortcuts="Control+K Meta+K"
         onClick={() => palette.setOpen(true)}
