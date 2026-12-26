@@ -6671,6 +6671,46 @@
    "path": "/api/v1/content-selectors"
   },
   {
+   "operationId": "createContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors"
+  },
+  {
+   "operationId": "validateContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors/validate"
+  },
+  {
+   "operationId": "testContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors/test"
+  },
+  {
+   "operationId": "previewContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors/preview"
+  },
+  {
+   "operationId": "getSelectorLanguage",
+   "method": "get",
+   "path": "/api/v1/content-selectors/language"
+  },
+  {
+   "operationId": "getContentSelector",
+   "method": "get",
+   "path": "/api/v1/content-selectors/{selector_id}"
+  },
+  {
+   "operationId": "updateContentSelector",
+   "method": "put",
+   "path": "/api/v1/content-selectors/{selector_id}"
+  },
+  {
+   "operationId": "deleteContentSelector",
+   "method": "delete",
+   "path": "/api/v1/content-selectors/{selector_id}"
+  },
+  {
    "operationId": "listIdpGroupMappings",
    "method": "get",
    "path": "/api/v1/idp-group-mappings"
