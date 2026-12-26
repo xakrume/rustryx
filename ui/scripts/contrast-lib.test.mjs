@@ -38,8 +38,9 @@ describe('design tokens', () => {
   })
 
   it('must_not_pass_a_low_contrast_pair', () => {
-    // A light blue such as #5eb0ff with white text is about 2.2:1: the checker has to reject it.
-    const broken = tokensCss.replace('--color-accent: #0969da;', '--color-accent: #5eb0ff;')
+    // A mid gray such as #9aa3ad with white text is about 2.6:1: the checker has to reject it.
+    const broken = tokensCss.replace('--color-accent: #17202a;', '--color-accent: #9aa3ad;')
+    expect(broken).not.toBe(tokensCss)
     const { results } = evaluate(broken)
     const bad = results.filter((r) => !r.pass && r.theme === 'light' && r.fg === 'on-accent')
     expect(bad).toHaveLength(1)
@@ -49,16 +50,53 @@ describe('design tokens', () => {
     const extra = tokensCss
       .replace('@theme {', '@theme {\n  --color-mystery: #123456;')
       .replace(
-        '--color-background: #0d1117;',
-        '--color-background: #0d1117;\n  --color-mystery: #654321;',
+        '--color-background: #12171d;',
+        '--color-background: #12171d;\n  --color-mystery: #654321;',
       )
+    expect(parseThemes(extra).dark.has('mystery')).toBe(true)
     const { errors } = evaluate(extra)
-    expect(errors.some((e) => e.includes('--color-mystery'))).toBe(true)
+    expect(errors.some((e) => e.startsWith('--color-mystery is not in any checked'))).toBe(true)
   })
 
   it('must_not_accept_a_theme_that_misses_a_token', () => {
     const broken = tokensCss.replace(/ {2}--color-chart-6: #4fd1e0;\n/, '')
     const { errors } = evaluate(broken)
     expect(errors.some((e) => e.includes('--color-chart-6'))).toBe(true)
+  })
+
+  it('must_not_pass_a_format_color_that_cannot_carry_its_label', () => {
+    // A bright mustard such as #d2a63a under the white label is about 2.3:1.
+    const broken = tokensCss.replace('--color-format-5: #94700f;', '--color-format-5: #d2a63a;')
+    expect(broken).not.toBe(tokensCss)
+    const { results } = evaluate(broken)
+    const bad = results.filter((r) => !r.pass && r.theme === 'light' && r.bg === 'format-5')
+    expect(bad.map((r) => r.fg)).toEqual(['on-format'])
+  })
+
+  it('proves every format color against its label, the page, a panel and the dock', () => {
+    const { results } = evaluate(tokensCss)
+    for (let i = 1; i <= 8; i += 1) {
+      const name = `format-${i}`
+      const light = results.filter((r) => r.theme === 'light' && (r.fg === name || r.bg === name))
+      expect(light.map((r) => `${r.fg} on ${r.bg}`)).toEqual([
+        `on-format on ${name}`,
+        `${name} on background`,
+        `${name} on card`,
+        `${name} on muted`,
+      ])
+    }
+  })
+
+  it('keeps the focus ring on the signal color and proves attention text as text', () => {
+    const themes = parseThemes(tokensCss)
+    for (const tokens of Object.values(themes)) {
+      expect(tokens.get('ring')).toBe(tokens.get('signal'))
+    }
+    const { results } = evaluate(tokensCss)
+    const attention = results.filter((r) => r.fg === 'signal-text')
+    expect(attention.length).toBeGreaterThan(0)
+    expect(attention.every((r) => r.kind === 'text' && r.pass)).toBe(true)
+    // The signal itself is a graphic color: it is never proven, or usable, as text.
+    expect(results.filter((r) => r.fg === 'signal').every((r) => r.kind === 'ui')).toBe(true)
   })
 })

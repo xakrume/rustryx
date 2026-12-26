@@ -93,6 +93,29 @@ export const repositoriesMessages = {
       emptyUserBody:
         'You can only see repositories your roles allow. Ask an administrator for access.',
     },
+    summary: {
+      total: {
+        one: '{size} in {count} repository.',
+        other: '{size} in {count} repositories.',
+      },
+      totalPartial: 'At least {size} in the first {count} repositories.',
+      offline: '{count} offline',
+    },
+    map: {
+      label: 'Storage by format: {formats}.',
+      labelFormat: '{format} {size}',
+      flagged: {
+        one: '{count} repository on the map needs attention.',
+        other: '{count} repositories on the map need attention.',
+      },
+      block: '{name}, {format}, {size}',
+      blockWithState: '{name}, {format}, {size}, {state}',
+      legend: 'Formats on the map',
+      legendLink: 'Show {format} repositories in the list',
+      partial:
+        'Map of the first {count} repositories. There are more, and they are not counted here.',
+      failed: 'The storage map could not be loaded.',
+    },
     tabs: {
       label: 'Repository sections',
       overview: 'Overview',

@@ -275,7 +275,7 @@ export function DataTable<T>({
             <div
               role="region"
               aria-label={t('table.bulkActions')}
-              className="flex flex-wrap items-center gap-2 rounded-md border border-info bg-info-subtle px-2 py-1 text-sm text-info-text"
+              className="flex flex-wrap items-center gap-2 rounded-md bg-muted px-2 py-1 text-sm text-foreground"
             >
               <span aria-live="polite" className="font-medium">
                 {t('table.selected', { count: selectedRows.length })}
@@ -324,7 +324,7 @@ export function DataTable<T>({
             <TableCaption className="sr-only">{label}</TableCaption>
             <TableHeader>
               {table.getHeaderGroups().map((group) => (
-                <TableRow key={group.id} className="hover:bg-muted">
+                <TableRow key={group.id} className="hover:bg-transparent!">
                   {group.headers.map((header) => {
                     const meta = header.column.columnDef.meta
                     const sortKey = meta?.sortKey

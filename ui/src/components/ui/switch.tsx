@@ -2,6 +2,11 @@ import * as SwitchPrimitive from '@radix-ui/react-switch'
 import type { ComponentProps } from 'react'
 import { cn } from '@/lib/utils'
 
+/**
+ * The track is the control edge color when off and ink when on; the thumb is the page color in
+ * both, flat like everything else on the page. The on state also moves the thumb, so it never
+ * rests on color alone.
+ */
 export function Switch({ className, ...props }: ComponentProps<typeof SwitchPrimitive.Root>) {
   return (
     <SwitchPrimitive.Root
@@ -11,7 +16,7 @@ export function Switch({ className, ...props }: ComponentProps<typeof SwitchPrim
       )}
       {...props}
     >
-      <SwitchPrimitive.Thumb className="pointer-events-none block size-5 translate-x-px rounded-full bg-on-accent shadow-sm transition-transform duration-200 ease-standard data-[state=checked]:translate-x-[1.0625rem]" />
+      <SwitchPrimitive.Thumb className="pointer-events-none block size-5 translate-x-px rounded-full bg-on-accent transition-transform duration-200 ease-standard data-[state=checked]:translate-x-[1.0625rem]" />
     </SwitchPrimitive.Root>
   )
 }

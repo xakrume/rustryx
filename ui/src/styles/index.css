@@ -75,6 +75,22 @@
   }
 }
 
+/* A link is ink, like the text around it, so a hue never names it. At rest it is told by its
+   weight, and under the pointer or the keys by an underline as well. A link inside a sentence
+   is underlined at its call site at all times. The rule sits in the components layer, below the
+   utilities, so a call site can still choose its own weight or underline. */
+@layer components {
+  .text-link {
+    font-weight: 600;
+    text-underline-offset: 2px;
+  }
+
+  .text-link:hover,
+  .text-link:focus-visible {
+    text-decoration-line: underline;
+  }
+}
+
 /* Motion is decoration here: with the OS setting on, nothing animates or scrolls smoothly.
    Animations get 0.01ms, not 0s: the exit animation of dialogs and menus ends on the
    animationend event (Radix Presence), and some engines skip that event for a zero duration.

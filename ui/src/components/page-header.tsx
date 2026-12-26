@@ -14,6 +14,9 @@ export interface PageHeaderProps {
  * The page's one <h1>. It is focusable (tabIndex -1) and marked data-page-title: after a route
  * change the shell moves focus here and announces the title, so keyboard and screen reader
  * users land at the top of the new page instead of on a dead link (WCAG 2.4.3).
+ *
+ * The title is the one place the display face is used on a page: large, condensed and tight,
+ * with the description under it in muted text.
  */
 export function PageHeader({ title, description, actions, className }: PageHeaderProps) {
   usePageTitle(title)
@@ -23,12 +26,12 @@ export function PageHeader({ title, description, actions, className }: PageHeade
         <h1
           data-page-title=""
           tabIndex={-1}
-          className="text-2xl leading-8 font-semibold tracking-[-0.015em] text-foreground outline-none"
+          className="font-display text-[2.5rem] leading-[0.9] font-extrabold tracking-[0.005em] break-words text-foreground outline-none lg:text-[3.25rem]"
         >
           {title}
         </h1>
         {description ? (
-          <p className="mt-1 max-w-3xl text-sm leading-6 text-muted-foreground">{description}</p>
+          <p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">{description}</p>
         ) : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
