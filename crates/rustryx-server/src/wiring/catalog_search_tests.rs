@@ -80,7 +80,12 @@ impl Authenticator for Accounts {
 
 /// The module over the in-memory store; only an administrator may browse.
 pub(super) fn module(store: &MemStore, audit: Arc<dyn AuditSink>) -> CatalogModule {
-    CatalogModule::new(CatalogDeps {
+    CatalogModule::new(deps(store, audit))
+}
+
+/// The ports of [`module`], for a test that replaces one of them.
+pub(super) fn deps(store: &MemStore, audit: Arc<dyn AuditSink>) -> CatalogDeps {
+    CatalogDeps {
         users: Arc::new(store.clone()),
         roles: Arc::new(store.clone()),
         privileges: Arc::new(store.clone()),
@@ -104,7 +109,7 @@ pub(super) fn module(store: &MemStore, audit: Arc<dyn AuditSink>) -> CatalogModu
         audit,
         rbac: Arc::new(Gate),
         anonymous_enabled: true,
-    })
+    }
 }
 
 /// `junit` with two files (100 and 20 bytes) in a hosted raw repository.
