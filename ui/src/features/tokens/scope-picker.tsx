@@ -47,7 +47,7 @@ export function ScopePicker({
 
   return (
     <fieldset className="space-y-2">
-      <legend className="text-sm font-medium">{t('tokens.create.scopes')}</legend>
+      <legend className="text-sm font-semibold">{t('tokens.create.scopes')}</legend>
       {PRESETS.map((option) => (
         <div key={option.value} className="flex items-start gap-2">
           <input

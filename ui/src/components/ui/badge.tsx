@@ -3,11 +3,11 @@ import type { ComponentProps } from 'react'
 import { cn } from '@/lib/utils'
 
 /**
- * A squared chip: tint, text and a faint edge of the same hue. The *-text token is checked at
+ * A pill: tint, text and a faint edge of the same hue. The *-text token is checked at
  * 4.5:1 on its *-subtle background; the edge is decoration.
  */
 export const badgeVariants = cva(
-  'inline-flex items-center gap-1 rounded-sm border px-2 py-0.5 text-xs font-medium whitespace-nowrap [&_svg]:size-3.5 [&_svg]:shrink-0',
+  'inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-[1.125rem] font-medium whitespace-nowrap [&_svg]:size-3.5 [&_svg]:shrink-0',
   {
     variants: {
       variant: {

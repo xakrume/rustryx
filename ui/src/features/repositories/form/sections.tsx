@@ -173,7 +173,7 @@ export function PoliciesSection({ policies, rules }: PoliciesSectionProps) {
   return (
     <FormSection title={t('repoForm.policies.title')} description={t('repoForm.policies.body')}>
       <fieldset className="space-y-2">
-        <legend className="mb-1 text-sm leading-none font-medium">
+        <legend className="mb-1 text-sm leading-none font-semibold">
           {t('repoForm.policies.cleanup')}
         </legend>
         {matching.length === 0 ? (

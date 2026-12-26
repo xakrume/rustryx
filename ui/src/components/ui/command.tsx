@@ -102,7 +102,7 @@ export function CommandItem({ className, ...props }: ComponentProps<typeof Comma
   return (
     <CommandPrimitive.Item
       className={cn(
-        'flex min-h-(--control-h) cursor-pointer items-center gap-2.5 rounded-sm px-3 py-1.5 text-sm select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-40 data-[selected=true]:bg-accent data-[selected=true]:text-on-accent [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground data-[selected=true]:**:text-on-accent',
+        'flex min-h-(--control-h) cursor-pointer items-center gap-2.5 rounded-sm px-3 py-1.5 text-sm select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-40 data-[selected=true]:bg-secondary data-[selected=true]:shadow-[inset_2px_0_0_var(--color-accent)] [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground',
         className,
       )}
       {...props}

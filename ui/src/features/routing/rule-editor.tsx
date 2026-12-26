@@ -65,7 +65,7 @@ function ModeChoice() {
   ] as const
   return (
     <fieldset className="space-y-2">
-      <legend className="text-sm font-medium">{t('routing.mode.legend')}</legend>
+      <legend className="text-sm font-semibold">{t('routing.mode.legend')}</legend>
       <div className="grid gap-2 sm:grid-cols-2">
         {options.map((option) => (
           <label

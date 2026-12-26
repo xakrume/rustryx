@@ -85,7 +85,7 @@ export function LoginPage({ search }: { search: LoginSearch }) {
     <main
       id="main-content"
       tabIndex={-1}
-      className="relative flex min-h-dvh flex-col items-center justify-center gap-4 bg-background p-4 outline-none"
+      className="relative flex min-h-dvh flex-col items-center justify-center gap-4 bg-muted p-4 outline-none"
     >
       <div className="absolute top-3 right-3">
         <ThemeMenu />
