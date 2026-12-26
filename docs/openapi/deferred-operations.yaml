@@ -193,10 +193,6 @@ deferred:
   - updateRoutingRule
   - deleteRoutingRule
   - testRoutingRule
-# RUN-01: task handlers and run now (1)
-- issue: 64
-  operations:
-  - runTask
 # API-07: project members (4)
 - issue: 90
   operations:

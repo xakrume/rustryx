@@ -19,7 +19,8 @@
 //! | `compat` | compat v1 compatibility under `/service/rest/v1` |
 //! | `bootstrap` | the bootstrap administrator and the default store, once the schema is servable |
 //! | `maintenance` | audit partitions, revoked token and login counter purges |
-//! | `scheduler` | due task definitions: one run, the next time, then a recorded result |
+//! | `scheduler` | due task definitions: one run, the next time, then the handler result |
+//! | `handlers` | built-in `blob_gc`, `cleanup` and `audit_rotation` handlers |
 //!
 //! Constraints from the requirements that hold for everything here: the node starts without
 //! PostgreSQL, Keycloak, LDAP or S3 being reachable (the pool connects lazily, discovery runs in
@@ -45,6 +46,7 @@ mod database;
 mod dedup;
 mod formats;
 mod gc;
+mod handlers;
 mod identity;
 mod if_match;
 pub mod maintenance;
@@ -285,6 +287,24 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         .transpose()
         .context("server.base_url is not a valid URL")?;
 
+    let gc = gc::starter(
+        config,
+        &repos,
+        pool.clone(),
+        Arc::clone(&locks),
+        Arc::clone(&blob_registry),
+        metrics,
+    );
+    let task_handlers = handlers::registry(
+        Arc::clone(&gc),
+        pool.clone(),
+        Arc::clone(&repos.revoked_tokens),
+        Arc::clone(&repos.clock),
+    );
+    for kind in handlers::METRIC_KINDS {
+        let _ = metrics.job(kind);
+    }
+
     let mut background = vec![
         bus.pump_task(),
         rbac_listener(&rbac, &bus),
@@ -297,6 +317,9 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
             runs: Arc::clone(&repos.task_runs),
             clock: Arc::clone(&repos.clock),
             metrics: metrics.clone(),
+            handlers: task_handlers,
+            gc_interval_secs: config.gc.interval_secs,
+            node_id: format!("{}:{}", node_status::node_name(), std::process::id()),
         }
         .task(),
         runtime_sampler(metrics),
@@ -316,6 +339,8 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
             definitions: Arc::clone(&repos.blob_stores),
             registry: Arc::clone(&blob_registry),
             clock: Arc::clone(&repos.clock),
+            tasks: Arc::clone(&repos.task_definitions),
+            gc_interval_secs: config.gc.interval_secs,
         }
         .task(),
     ];
@@ -329,14 +354,6 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         base_url.clone(),
         tokens,
         catalog,
-    );
-    let gc = gc::starter(
-        config,
-        &repos,
-        pool.clone(),
-        locks,
-        Arc::clone(&blob_registry),
-        metrics,
     );
     modules.extend(management_modules(
         config,
@@ -524,6 +541,9 @@ fn management_modules(
             repositories: Arc::clone(&repos.repositories),
             clock: Arc::clone(&repos.clock),
             gc,
+            definitions: Arc::clone(&repos.task_definitions),
+            task_runs: Arc::clone(&repos.task_runs),
+            audit: Arc::clone(&repos.audit),
         })),
     ])
 }
@@ -897,10 +917,18 @@ mod tests {
             "runtime_sampler",
             "db_maintenance",
             "bootstrap",
+            "task_scheduler",
         ] {
             assert!(
                 names.contains(&expected),
                 "missing task {expected}: {names:?}"
+            );
+        }
+        let rendered = metrics.render();
+        for kind in handlers::METRIC_KINDS {
+            assert!(
+                rendered.contains(&format!("task=\"{kind}\"")),
+                "missing job metric {kind}"
             );
         }
         assert!(

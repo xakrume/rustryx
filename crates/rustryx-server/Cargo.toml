@@ -36,6 +36,7 @@ rustryx-format-pypi.workspace = true
 rustryx-format-raw.workspace = true
 rustryx-observability.workspace = true
 rustryx-rbac.workspace = true
+rustryx-tasks.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 axum.workspace = true

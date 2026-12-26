@@ -55,6 +55,9 @@ fn app_over(store: &MemStore, cleanup: Arc<dyn CleanupPolicyRepo>) -> axum::Rout
         pool: sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://app:pw@127.0.0.1:1/rustryx")
             .expect("lazy pool"),
+        definitions: Arc::new(store.clone()),
+        task_runs: Arc::new(store.clone()),
+        audit: Arc::new(store.audit_sink()),
     })))
 }
 

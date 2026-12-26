@@ -7009,6 +7009,11 @@
    "operationId": "listGcCandidates",
    "method": "get",
    "path": "/api/v1/gc/runs/{run_id}/candidates"
+  },
+  {
+   "operationId": "runTask",
+   "method": "post",
+   "path": "/api/v1/tasks/{task_id}/actions/run"
   }
  ],
  "deferred": [
@@ -8037,12 +8042,6 @@
    "method": "post",
    "path": "/api/v1/auth/providers/ldap/verify",
    "issue": 52
-  },
-  {
-   "operationId": "runTask",
-   "method": "post",
-   "path": "/api/v1/tasks/{task_id}/actions/run",
-   "issue": 64
   },
   {
    "operationId": "stopTaskRun",

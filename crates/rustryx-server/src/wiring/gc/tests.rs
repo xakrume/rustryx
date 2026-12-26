@@ -415,6 +415,7 @@ fn starter(world: &World, audit: &MemAuditSink) -> GcStarter {
         audit: Arc::new(audit.clone()),
         clock: world.clock.clone(),
         min_age_secs: DAY,
+        enabled: true,
     }
 }
 
@@ -506,4 +507,17 @@ async fn one_manual_run_per_minute_and_none_while_another_holds_the_lock() {
     world.clock.advance(Duration::from_secs(61));
     let again = starter.start(&admin(), &body(json!({}))).await.unwrap();
     finished(&world, again.id).await;
+}
+
+#[tokio::test]
+async fn a_scheduled_run_skips_when_gc_is_disabled() {
+    let world = world(10);
+    let audit = MemAuditSink::new();
+    let mut starter = starter(&world, &audit);
+    starter.enabled = false;
+
+    let outcome = starter.run_scheduled(false).await.unwrap();
+    assert!(outcome.skipped);
+    assert_eq!(outcome.summary["reason"], "gc disabled");
+    assert!(audit.events().is_empty());
 }
