@@ -89,11 +89,13 @@ impl Authenticator for Tokens {
 }
 
 /// The group `all-raw` over the hosted `hidden-raw` with the files [`HIDDEN`] and `open-raw`
-/// with the files [`OPEN`], in this order.
+/// with the files [`OPEN`], in this order. All three are open to anonymous callers, so only
+/// [`Browsing`] decides.
 async fn store() -> MemStore {
     let store = MemStore::with_builtin_roles().with_default_blob_store();
     for (name, paths) in [("hidden-raw", &HIDDEN[..]), ("open-raw", &OPEN[..])] {
-        let member = repository(name, RepoFormat::Raw, RepoType::Hosted);
+        let mut member = repository(name, RepoFormat::Raw, RepoType::Hosted);
+        member.allow_anonymous = true;
         RepositoryRepo::create(&store, &member).await.expect(name);
         for path in paths {
             let key = format!("{name}-{path}");
@@ -107,6 +109,7 @@ async fn store() -> MemStore {
         }
     }
     let mut group = repository("all-raw", RepoFormat::Raw, RepoType::Group);
+    group.allow_anonymous = true;
     group.group.as_mut().expect("group settings").members = ["hidden-raw", "open-raw"]
         .map(|name| RepoName::parse(name).expect("name"))
         .to_vec();
