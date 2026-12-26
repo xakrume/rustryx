@@ -362,15 +362,22 @@ jobs:
         continue-on-error: true # OBSERVATION MODE (DSO-17): remove this line to make the gate blocking
         run: |
           set +e
+          # Keep scanner output out of the tree until the directory scan finishes.
+          scan_tmp=$(mktemp -d /tmp/rustryx-gitleaks.XXXXXXXX) || exit 1
+          trap 'rm -rf -- "$scan_tmp"' EXIT
           rc=0
           for mode in git dir; do
             gitleaks "$mode" --config ci/gitleaks.toml --redact --no-banner \
-              --report-format json --report-path "gitleaks-$mode.json" . 2>&1 | tee "gitleaks-$mode.log"
+              --report-format json --report-path "$scan_tmp/gitleaks-$mode.json" . 2>&1 | tee "$scan_tmp/gitleaks-$mode.log"
             [ "${PIPESTATUS[0]}" -eq 0 ] || rc=1
             # A green scan that read nothing proves nothing: require the byte count.
-            bytes=$(sed -n 's/.*scanned ~\([0-9][0-9]*\) bytes.*/\1/p' "gitleaks-$mode.log" | tail -n 1)
+            bytes=$(sed -n 's/.*scanned ~\([0-9][0-9]*\) bytes.*/\1/p' "$scan_tmp/gitleaks-$mode.log" | tail -n 1)
             if [ -z "$bytes" ] || [ "$bytes" -eq 0 ]; then echo "gitleaks $mode scanned nothing"; rc=1; fi
             echo "- gitleaks $mode: ${bytes:-0} bytes scanned" >>"$GITHUB_STEP_SUMMARY"
+          done
+          for artifact in "$scan_tmp"/gitleaks-*; do
+            [ -f "$artifact" ] || continue
+            mv -- "$artifact" . || rc=1
           done
           exit "$rc"
 

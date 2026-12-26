@@ -5,6 +5,61 @@ title = "Rustryx secret detection"
 [extend]
 useDefault = true
 
+# The Sourcegraph rule mistakes some public, pinned action commits for tokens.
+# Restrict the exception to the workflow and a complete uses line with a Git SHA.
+# Gitleaks includes the preceding newline when locating a non-first line.
+[[allowlists]]
+description = "Pinned GitHub Actions commits, optionally followed by a version comment"
+targetRules = ["sourcegraph-access-token"]
+condition = "AND"
+paths = ['''^\.github/workflows/ci\.yml$''']
+regexTarget = "line"
+regexes = ['''^\n?[ \t]*(?:-[ \t]+)?uses:[ \t]+[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}(?:[ \t]+#[ \t]+v?[0-9]+(?:\.[0-9]+)*(?:[-+][A-Za-z0-9.-]+)?)?[ \t]*$''']
+
+# Exact synthetic fixtures also appear in history. Keep each exception tied
+# to the rule and source file so other values in the same tests still scan.
+[[allowlists]]
+description = "Redactor test: fabricated JWT with a literal placeholder signature"
+targetRules = ["jwt"]
+condition = "AND"
+paths = ['''^crates/rustryx-observability/src/redact\.rs$''']
+regexTarget = "line"
+regexes = ['''^\n?[ \t]*let jwt = "[e]yJhbGciOiJSUzI1NiJ9\.eyJzdWIiOiJ1c2VyIn0\.c2lnbmF0dXJl";[ \t]*$''']
+
+[[allowlists]]
+description = "Redactor test: PEM fixture with a truncated, invalid payload"
+targetRules = ["private-key"]
+condition = "AND"
+paths = ['''^crates/rustryx-observability/src/redact\.rs$''']
+# The first fixture is too short for the rule; its match ends at the next
+# fixture's PEM marker. Match the entire detected span, not just its start.
+regexTarget = "match"
+regexes = ['''^-----BEGIN PRIVAT[E] KEY-----\\nMIIEvQIBADANBg\\n-----END PRIVATE KEY----- end";\n[ \t]*let out = r\.scrub\(pem\);\n[ \t]*assert!\(!out\.contains\("MIIEvQ"\)\);\n[ \t]*assert!\(out\.contains\("\[REDACTED_PRIVATE_KEY\]"\)\);\n\n[ \t]*let truncated = r\.scrub\("-----BEGIN RSA PRIVATE KEY-----$''']
+
+[[allowlists]]
+description = "Mutation audit test: fabricated token hash"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^crates/rustryx-server/src/wiring/mutation_audit/tests\.rs$''']
+regexTarget = "line"
+regexes = ['''^\n?[ \t]*token_hash: "0f1e2d3c4b5a"\.to_owned\(\),[ \t]*$''']
+
+[[allowlists]]
+description = "SecretOnce test: mock token passed only to the component"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^ui/src/components/secret-once\.test\.tsx$''']
+regexTarget = "line"
+regexes = ['''^\n?[ \t]*const SECRET = '[r]yx_Qk3Tm9Zp0aLw7Vb2XyHn5CdEf8GjRs1UoIq4KtAx6Ml'[ \t]*$''']
+
+[[allowlists]]
+description = "Blob stores test: mock secret passed to the form"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^ui/src/features/blob-stores/blob-stores-page\.test\.tsx$''']
+regexTarget = "line"
+regexes = ['''^\n?[ \t]*const secret = '[w]JalrXUtnFEMI-secret-9f3a'[ \t]*$''']
+
 [[rules]]
 id = "sigstore-private-key"
 description = "cosign private key material (keys live in KMS, Vault or OpenBao, never in git)"
