@@ -1,5 +1,5 @@
 import type { components } from '@/api/schema'
-import { repositories } from '@/mocks/store'
+import { repositories, visibleRepositories } from '@/mocks/store'
 
 type RepositoryView = components['schemas']['RepositoryView']
 type RepoFormat = components['schemas']['RepoFormat']
@@ -334,7 +334,8 @@ export function visibleComponents(repo: RepositoryView, seen = new Set<string>()
   const paths = new Set<string>()
   const merged: MockComponent[] = []
   for (const memberName of repo.group?.members ?? []) {
-    const member = repositories.find((r) => r.name === memberName)
+    // A member the caller may not browse adds nothing, as on the server.
+    const member = visibleRepositories().find((r) => r.name === memberName)
     if (member === undefined) continue
     for (const component of visibleComponents(member, seen)) {
       // First member wins on a path, as the real group does.

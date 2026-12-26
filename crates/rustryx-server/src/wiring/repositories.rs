@@ -35,6 +35,7 @@ use url::Url;
 
 use super::mutation_audit::{AuditedCaller, Change};
 
+mod listing;
 mod stores;
 mod view;
 
@@ -179,6 +180,8 @@ struct ListQuery {
     include: Option<String>,
     #[serde(default)]
     kind: Option<String>,
+    #[serde(default)]
+    blob_store: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -238,7 +241,7 @@ async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Page<RepositoryView>>, ApiError> {
     let origin = api.views.public_origin(&headers)?;
-    let (rows, next) = visible(&api, &principal, &query).await?;
+    let (rows, next) = listing::visible(&api, &principal, &query).await?;
     let with_stats = wants_stats(&query);
     let health = if with_stats {
         health_by_id(&api).await?
@@ -346,78 +349,6 @@ fn wants_stats(query: &ListQuery) -> bool {
         .include
         .as_ref()
         .is_some_and(|value| value.split(',').any(|part| part.trim() == "stats"))
-}
-
-async fn visible(
-    api: &RepoApi,
-    principal: &Principal,
-    query: &ListQuery,
-) -> Result<(Vec<Repository>, Option<String>), ApiError> {
-    let mut rows = api.repositories.list().await?;
-    rows.retain(|repository| matches_query(repository, query));
-    let mut kept = Vec::new();
-    for repository in rows {
-        if api.views.may_browse(principal, &repository).await? {
-            kept.push(repository);
-        }
-    }
-    sort_rows(&mut kept, query.sort.as_deref())?;
-    page(kept, query)
-}
-
-fn matches_query(repository: &Repository, query: &ListQuery) -> bool {
-    if query
-        .format
-        .is_some_and(|format| repository.format != format)
-        || query
-            .repo_type
-            .is_some_and(|kind| repository.repo_type != kind)
-        || query
-            .online
-            .is_some_and(|online| repository.online != online)
-    {
-        return false;
-    }
-    query.q.as_ref().is_none_or(|needle| {
-        repository
-            .name
-            .as_str()
-            .to_ascii_lowercase()
-            .contains(&needle.to_ascii_lowercase())
-    })
-}
-
-fn sort_rows(rows: &mut [Repository], sort: Option<&str>) -> Result<(), ApiError> {
-    match sort.unwrap_or("name") {
-        "name" => rows.sort_by(|left, right| left.name.cmp(&right.name)),
-        "-name" => rows.sort_by(|left, right| right.name.cmp(&left.name)),
-        "created_at" => rows.sort_by_key(|repository| repository.created_at),
-        "-created_at" => rows.sort_by_key(|repository| std::cmp::Reverse(repository.created_at)),
-        _ => {
-            return Err(ApiError::bad_request(
-                "invalid_query",
-                "sort must be name, -name, created_at or -created_at",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn page(
-    mut rows: Vec<Repository>,
-    query: &ListQuery,
-) -> Result<(Vec<Repository>, Option<String>), ApiError> {
-    let limit = usize::try_from(query.limit.unwrap_or(50).clamp(1, 1000)).unwrap_or(usize::MAX);
-    if let Some(after) = query.after.as_deref() {
-        let Some(position) = rows
-            .iter()
-            .position(|repository| repository.name.as_str() == after)
-        else {
-            return Err(invalid_page_token());
-        };
-        rows = rows.split_off(position.saturating_add(1));
-    }
-    Ok(first_page(rows, limit))
 }
 
 /// The first `limit` rows and the token of the page after them: the name of the last row.
@@ -662,6 +593,8 @@ fn rejected() -> ApiError {
 mod audit_tests;
 #[cfg(test)]
 mod if_match_tests;
+#[cfg(test)]
+mod store_filter_tests;
 #[cfg(test)]
 mod view_tests;
 #[cfg(test)]

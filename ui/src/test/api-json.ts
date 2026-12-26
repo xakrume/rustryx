@@ -13,6 +13,7 @@ export interface ApiJson {
   assets: ApiJson[]
   at: string
   auth: ApiJson | null
+  blob: ApiJson
   builtin: boolean
   cleanup_policies: ApiJson[]
   code: string
@@ -58,6 +59,7 @@ export interface ApiJson {
   priority: number
   proxy: ApiJson
   public_repository_count: number
+  publish_target: ApiJson | null
   read_only_reason: string
   reason: string
   replaced: string[]

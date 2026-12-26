@@ -19,6 +19,22 @@ pub(super) async fn may_browse(
     browses(rbac, principal, repository, "").await
 }
 
+/// Refuses everyone but an administrator, for a route that is open to all callers while one use
+/// of it is not: 401 for an anonymous caller, 403 for any other.
+pub(super) async fn require_admin(
+    rbac: &dyn RbacChecker,
+    principal: &Principal,
+) -> Result<(), ApiError> {
+    if rbac.is_admin(principal).await? {
+        return Ok(());
+    }
+    Err(if principal.is_anonymous() {
+        ApiError::unauthenticated()
+    } else {
+        ApiError::forbidden()
+    })
+}
+
 /// How much of a repository a caller may browse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sight {

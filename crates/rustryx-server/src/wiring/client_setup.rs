@@ -2,7 +2,7 @@
 //!
 //! Credentials are placeholders (`<TOKEN>`, `<USERNAME>`), never a real secret.
 //! A proxy has no publish snippet. A group resolves through itself and publishes
-//! to its first hosted member.
+//! to its first hosted member the caller may browse.
 
 use std::sync::Arc;
 
@@ -13,6 +13,8 @@ use rustryx_core::model::{RepoFormat, RepoType, Repository};
 use rustryx_core::ports::{Decision, RbacChecker, RepositoryRepo, ResourceRef};
 use serde::Serialize;
 use url::Url;
+
+use super::visibility::may_browse;
 
 #[derive(Clone)]
 pub(crate) struct SetupHttp {
@@ -92,7 +94,7 @@ pub(crate) async fn build(
     let origin = origin_of(http, headers)?;
     let url = format!("{origin}/repository/{}/", repository.name);
     let anonymous = repository.allow_anonymous && http.anonymous_enabled;
-    let (publish, target) = publish_of(repositories, repository).await?;
+    let (publish, target) = publish_of(repositories, rbac, principal, repository).await?;
     let can_write = match &publish {
         Some(target) => may_write(rbac, principal, target).await?,
         None => false,
@@ -131,8 +133,12 @@ pub(crate) async fn build(
     })
 }
 
+/// Where to publish. A hosted member of a group the caller may not browse is passed over like
+/// one that does not exist, so its name is not in the answer.
 async fn publish_of(
     repositories: &Arc<dyn RepositoryRepo>,
+    rbac: &Arc<dyn RbacChecker>,
+    principal: &Principal,
     repository: &Repository,
 ) -> Result<(Option<Repository>, Option<Target>), ApiError> {
     if repository.repo_type == RepoType::Hosted {
@@ -149,6 +155,7 @@ async fn publish_of(
     for name in members {
         if let Some(member) = repositories.get_by_name(&name).await?
             && member.repo_type == RepoType::Hosted
+            && may_browse(rbac.as_ref(), principal, &member).await?
         {
             let target = Target {
                 repository: member.name.to_string(),

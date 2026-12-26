@@ -884,7 +884,7 @@ export interface paths {
         };
         /**
          * List repositories
-         * @description Repositories the caller may browse; the others are omitted (their existence is not revealed). Anonymous callers see public repositories when both anonymous switches are on. The bounded set is paged by name; a page may hold fewer items than `limit` after permission filtering, only `next: null` ends the list. The settings of a repository (upstream, members, storage, policies) are present only for an administrator, see `RepositoryView`.
+         * @description Repositories the caller may browse; the others are omitted (their existence is not revealed). Anonymous callers see public repositories when both anonymous switches are on. The bounded set is paged by name; a page may hold fewer items than `limit` after permission filtering, only `next: null` ends the list. The settings of a repository (upstream, members, storage, policies) are present only for an administrator, see `RepositoryView`. The `blob_store` filter is for an administrator only: with it an anonymous caller gets 401 `unauthenticated` and any other caller 403 `forbidden`, whatever its value.
          */
         get: operations["listRepositories"];
         put?: never;
@@ -1262,7 +1262,7 @@ export interface paths {
         };
         /**
          * Get an asset
-         * @description Get an asset. Needs `repo.browse(R)`. An asset of a repository the caller may not browse is 404 `asset_not_found`, like one that does not exist.
+         * @description Get an asset. Needs `repo.browse(R)`. An asset of a repository the caller may not browse is 404 `asset_not_found`, like one that does not exist. The name of the blob store is present only for an administrator.
          */
         get: operations["getAsset"];
         put?: never;
@@ -1286,7 +1286,7 @@ export interface paths {
         };
         /**
          * List one folder of a repository
-         * @description Lazy tree: one level per call. Content selectors that are plain prefixes are applied by prefix containment (a folder is visible when some permitted asset lies under it); other selectors are evaluated on the children of the page. Group repositories merge the members (first wins on a path conflict) and name the serving member. Proxy repositories show cached content only. OCI repositories have no path tree: 409 `unsupported_for_format`, use `GET /components`.
+         * @description Lazy tree: one level per call. Content selectors that are plain prefixes are applied by prefix containment (a folder is visible when some permitted asset lies under it); other selectors are evaluated on the children of the page. Group repositories merge the members the caller may browse (first wins on a path conflict) and name the serving member; any other member adds no file, no folder and no name. Proxy repositories show cached content only. OCI repositories have no path tree: 409 `unsupported_for_format`, use `GET /components`.
          */
         get: operations["getRepositoryTree"];
         put?: never;
@@ -1346,7 +1346,7 @@ export interface paths {
         };
         /**
          * Client configuration snippets
-         * @description Structured snippets for the `client setup` panel. Resolve snippets need `repo.browse(R)`, publish snippets only appear for callers with `repo.write(R)`. A format without a template gets the generic URL only.
+         * @description Structured snippets for the `client setup` panel. Resolve snippets need `repo.browse(R)`, publish snippets only appear for callers with `repo.write(R)`. For a group, R of a publish snippet is the first hosted member the caller may browse; without such a member there is no publish target and no publish snippet. A format without a template gets the generic URL only.
          */
         get: operations["getClientSetup"];
         put?: never;
@@ -7387,7 +7387,7 @@ export interface components {
             };
         };
         /**
-         * @description An asset with detail data.
+         * @description An asset with detail data. The example shows what a caller who is no administrator gets.
          * @example {
          *       "id": "0192f6c4-5a1e-7000-8000-00000000005b",
          *       "repository_id": "0192f6c4-5a1e-7000-8000-00000000001f",
@@ -7411,7 +7411,6 @@ export interface components {
          *       "uploader": null,
          *       "blob": {
          *         "id": "0192f6c4-5a1e-7000-8000-00000000005c",
-         *         "blob_store": "default",
          *         "key": null
          *       },
          *       "blob_state": "unknown"
@@ -7432,8 +7431,9 @@ export interface components {
             blob: {
                 /** Format: uuid */
                 id: string;
-                blob_store: string;
-                /** @description Opaque store key, shown to administrators only. */
+                /** @description Name of the blob store. Present only for an administrator. */
+                blob_store?: string;
+                /** @description Opaque store key, shown to administrators only. Null for any other caller. */
                 key: string | null;
             };
             /**
@@ -7477,7 +7477,7 @@ export interface components {
              * @description Direct children of a folder, when known.
              */
             child_count: number | null;
-            /** @description For group repositories: the member that serves the item. */
+            /** @description For group repositories: the member that serves the item, always one the caller may browse. Null for a folder and for the other repository types. */
             source_repository: string | null;
         };
         /**
@@ -7784,7 +7784,7 @@ export interface components {
              * @enum {string}
              */
             variant: "anonymous" | "authenticated";
-            /** @description For group repositories: the hosted member to publish to (clients resolve through the group, publish to the hosted repository). */
+            /** @description For group repositories: the first hosted member the caller may browse, to publish to (clients resolve through the group, publish to the hosted repository). Null for the other types and when the group has no such member. */
             publish_target: {
                 repository: components["schemas"]["RepoName"];
                 reason: string;
@@ -14598,7 +14598,7 @@ export interface operations {
                 repo_type?: components["schemas"]["RepoType"];
                 /** @description Online status. */
                 online?: boolean;
-                /** @description Blob store name. */
+                /** @description Blob store name. Only for an administrator, any other caller is refused (401 or 403) whether the store exists or not. A name no store has gives an empty page. */
                 blob_store?: string;
                 /** @description Repository flag. */
                 allow_anonymous?: boolean;

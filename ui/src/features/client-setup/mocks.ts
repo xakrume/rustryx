@@ -2,15 +2,16 @@ import { delay, http, type HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
 import { findVisible, permissionsFor, sessionUser } from '@/features/repositories/mock-state'
 import { problem } from '@/mocks/problem'
-import { json, LATENCY_MS, repositories } from '@/mocks/store'
+import { json, LATENCY_MS } from '@/mocks/store'
 import { buildSnippets } from './mock-snippets'
 
 type ClientSetup = components['schemas']['ClientSetup']
 
 /**
  * `GET /api/v1/client-setup?repository=`. The base URL is the part of the repository URL before
- * `/repository/`. A group publishes to its first hosted member, and a repository named
- * `*-private-ca` reports a private CA so the note can be seen without a backend switch.
+ * `/repository/`. A group publishes to its first hosted member the caller may browse, and a
+ * repository named `*-private-ca` reports a private CA so the note can be seen without a backend
+ * switch.
  */
 export const handlers: HttpHandler[] = [
   http.get('/api/v1/client-setup', async ({ request }) => {
@@ -28,7 +29,7 @@ export const handlers: HttpHandler[] = [
     const hostedMember =
       repo.repo_type === 'group'
         ? repo.group?.members
-            .map((member) => repositories.find((r) => r.name === member))
+            .map((member) => findVisible(member))
             .find((r) => r?.repo_type === 'hosted')
         : undefined
     const publishRepo = repo.repo_type === 'hosted' ? repo : hostedMember

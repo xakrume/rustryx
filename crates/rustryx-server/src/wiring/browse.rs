@@ -1,8 +1,9 @@
 //! `GET /api/v1/repositories/{name}/tree` and `GET /api/v1/components`.
 //!
 //! The tree is one folder level. A proxy shows cached assets only, so a proxy that
-//! has not been read yet is an empty folder, not a 404. Docker and OCI have no
-//! path tree: `409 unsupported_for_format`.
+//! has not been read yet is an empty folder, not a 404. A group shows the files of
+//! the members the caller may browse. Docker and OCI have no path tree:
+//! `409 unsupported_for_format`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -25,8 +26,9 @@ use rustryx_core::ports::{
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-const ASSET_PAGE: u32 = 500;
-const ASSET_CAP: usize = 2_000;
+mod sources;
+
+use sources::assets_under;
 
 /// Browse routes over the metadata store.
 pub struct BrowseModule {
@@ -290,7 +292,7 @@ async fn tree(
         ));
     }
     let folder = folder_of(query.path.as_deref())?;
-    let assets = assets_under(&api, &repository, &folder).await?;
+    let assets = assets_under(&api, &principal, &repository, &folder).await?;
     let mut nodes = children(&folder, &assets, query.q.as_deref());
     let limit = usize::try_from(query.limit.unwrap_or(200).clamp(1, 500)).unwrap_or(200);
     if let Some(after) = query.after.as_deref() {
@@ -346,24 +348,13 @@ struct ComponentPath {
 }
 
 /// The route is `Public` because `GET` is, so the check `Requires::Admin` used to make for
-/// `DELETE` lives here: an anonymous caller gets 401, any other non-admin 403.
+/// `DELETE` lives here.
 async fn delete_component(
     State(api): State<BrowseApi>,
     RequestPrincipal(principal): RequestPrincipal,
     ApiPath(path): ApiPath<ComponentPath>,
 ) -> Result<StatusCode, ApiError> {
-    if !api
-        .rbac
-        .is_admin(&principal)
-        .await
-        .map_err(ApiError::from)?
-    {
-        return Err(if principal.is_anonymous() {
-            ApiError::unauthenticated()
-        } else {
-            ApiError::forbidden()
-        });
-    }
+    super::visibility::require_admin(api.rbac.as_ref(), &principal).await?;
     let Some(component) = api.components.get(path.component_id).await? else {
         return Err(ApiError::route_not_found());
     };
@@ -483,66 +474,6 @@ fn folder_of(raw: Option<&str>) -> Result<Folder, ApiError> {
         prefix: format!("{body}/"),
         display: format!("/{body}/"),
     })
-}
-
-async fn assets_under(
-    api: &BrowseApi,
-    repository: &Repository,
-    folder: &Folder,
-) -> Result<Vec<(Asset, Option<String>)>, ApiError> {
-    let grouped = repository.repo_type == RepoType::Group;
-    let mut sources = Vec::new();
-    if grouped {
-        let members = repository
-            .group
-            .as_ref()
-            .map(|group| group.members.clone())
-            .unwrap_or_default();
-        for member in members {
-            if let Some(existing) = api.repositories.get_by_name(&member).await? {
-                sources.push(existing);
-            }
-        }
-    } else {
-        sources.push(repository.clone());
-    }
-    let mut seen = BTreeMap::new();
-    for source in sources {
-        let label = grouped.then(|| source.name.to_string());
-        for asset in collect(&api.assets, source.id, &folder.prefix).await? {
-            seen.entry(asset.path.clone())
-                .or_insert((asset, label.clone()));
-        }
-    }
-    Ok(seen.into_values().collect())
-}
-
-async fn collect(
-    assets: &Arc<dyn AssetRepo>,
-    repository: rustryx_core::ids::RepositoryId,
-    prefix: &str,
-) -> Result<Vec<Asset>, ApiError> {
-    let mut after = None;
-    let mut collected = Vec::new();
-    loop {
-        let page = assets
-            .list(
-                repository,
-                prefix,
-                &PageRequest {
-                    limit: ASSET_PAGE,
-                    after: after.clone(),
-                },
-            )
-            .await?;
-        let finished = page.next.is_none() || page.items.len() < ASSET_PAGE as usize;
-        collected.extend(page.items);
-        if finished || collected.len() >= ASSET_CAP {
-            collected.truncate(ASSET_CAP);
-            return Ok(collected);
-        }
-        after = page.next;
-    }
 }
 
 fn children(
@@ -667,6 +598,8 @@ async fn visible(
     }
 }
 
+#[cfg(test)]
+mod member_tests;
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
