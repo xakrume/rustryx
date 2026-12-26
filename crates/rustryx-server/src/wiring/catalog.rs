@@ -184,11 +184,6 @@ impl RouteModule for CatalogModule {
                 get(search_components).with_state(state.clone()),
             )
             .route(
-                "/api/v1/search/assets",
-                Requires::Public,
-                get(empty_page).with_state(state.clone()),
-            )
-            .route(
                 "/api/v1/me/tokens",
                 Requires::Interactive,
                 get(tokens::my_tokens)
@@ -341,10 +336,6 @@ async fn system_status(
             usage,
         },
     )))
-}
-
-async fn empty_page(_proof: Authorized<AdminGrant>) -> Json<Value> {
-    Json(json!({ "items": [], "next": null }))
 }
 
 async fn providers(_proof: Authorized<AdminGrant>) -> Json<Value> {

@@ -15,7 +15,7 @@ configure({ asyncUtilTimeout: 10_000 })
 beforeEach(() => {
   resetRepositories()
   resetContent()
-  serveDeferred('getAsset', 'deleteAsset')
+  serveDeferred('deleteAsset')
 })
 
 const first = (repository: string) =>

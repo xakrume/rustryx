@@ -315,3 +315,13 @@ fn page_serializes_items_and_the_continuation_token() {
         r#"{"items":[1,2],"next":"t"}"#
     );
 }
+
+#[test]
+fn a_store_without_asset_search_refuses_instead_of_finding_nothing() {
+    let found = block_on(Refusing(PolicyViolation::ReadOnly).search(
+        &AssetFilter::default(),
+        AssetOrder::Path,
+        &PageRequest::default(),
+    ));
+    assert!(matches!(found, Err(StoreError::Invalid(_))));
+}

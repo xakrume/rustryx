@@ -1017,7 +1017,7 @@ Nothing in core or `rustryx-api` was changed. These are the places where the con
 | 13 | core `BlobStoreRepo`, `BlobRepo`, `BlobStoreKind` | No update (core-gaps 10), no blob counts or free space, kinds are `local` and `s3` only. | `update`, usage queries; `azure` and `group` with UI-M2. |
 | 14 | `rustryx-auth` OIDC flow | The sealed flow data holds `state`, `nonce` and `verifier` only (no `return_to`); a session reissue needs the Keycloak refresh token handled somewhere (auth-core ADR-2); "no mapped role" is reported as `GroupLookupFailed` (core-gaps 20). | `return_to` in the flow data, a decision where the refresh token lives, `AuthError::AccessDenied`. |
 | 15 | core `Coordinate` | No `extension` or `classifier` (core-gaps 12), so selector samples and `coordinate.extension` are limited to group, name, version. | Add the fields. |
-| 16 | core `PageRequest` | No sort and no filters; the database orders users and components by id and assets by path, and its page token is not bound to filters. The contract's `sort` lists and filters need ports and indexes. | Extend the list ports per resource. |
+| 16 | core `PageRequest` | No sort and no filters; the database orders users and components by id and assets by path, and its page token is not bound to filters. Assets have `AssetRepo::search` with filters and both path orders since API-05; ranking by relevance is still missing. The contract's `sort` lists and filters need ports and indexes. | Extend the list ports per resource. |
 | 17 | `rustryx-api` | `GET /api/v1/openapi.json` is not served; no `Idempotency-Key` store; `X-Request-Id` and the rest are fine. | Serve the embedded YAML as JSON; an idempotency table with a 24 hour TTL. |
 
 ## 20. Maintaining the contract

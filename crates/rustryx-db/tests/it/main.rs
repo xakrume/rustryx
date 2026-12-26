@@ -31,6 +31,7 @@ mod webhook_delivery_tests;
 mod webhook_tests;
 
 mod allowlist_tests;
+mod asset_search_tests;
 mod asset_tests;
 mod audit_read_tests;
 mod audit_tests;

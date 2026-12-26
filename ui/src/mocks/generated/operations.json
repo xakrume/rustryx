@@ -6791,6 +6791,16 @@
    "path": "/api/v1/components/{component_id}"
   },
   {
+   "operationId": "listAssets",
+   "method": "get",
+   "path": "/api/v1/assets"
+  },
+  {
+   "operationId": "getAsset",
+   "method": "get",
+   "path": "/api/v1/assets/{asset_id}"
+  },
+  {
    "operationId": "getRepositoryTree",
    "method": "get",
    "path": "/api/v1/repositories/{name}/tree"
@@ -7227,18 +7237,6 @@
    "method": "post",
    "path": "/api/v1/repositories/{name}/actions/set-blocked",
    "issue": 59
-  },
-  {
-   "operationId": "listAssets",
-   "method": "get",
-   "path": "/api/v1/assets",
-   "issue": 62
-  },
-  {
-   "operationId": "getAsset",
-   "method": "get",
-   "path": "/api/v1/assets/{asset_id}",
-   "issue": 62
   },
   {
    "operationId": "deleteAsset",

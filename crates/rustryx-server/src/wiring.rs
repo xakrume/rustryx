@@ -13,6 +13,8 @@
 //! | `blobs` | the registry of open stores, its adapter for the format engine, the default store seed |
 //! | `formats` | the format engine and the SSRF policy of `upstream.*` |
 //! | `artifacts` | `/repository/{name}/...` and `/v2/...` |
+//! | `assets` | `GET /api/v1/assets`, `/api/v1/assets/{id}` and `/api/v1/search/assets` |
+//! | `visibility` | who may browse a repository, for the browse and the asset routes |
 //! | `repositories` | `/api/v1/repositories` and `GET /api/v1/blob-stores` |
 //! | `compat` | compat v1 compatibility under `/service/rest/v1` |
 //! | `bootstrap` | the bootstrap administrator and the default store, once the schema is servable |
@@ -25,6 +27,7 @@
 //! separate command and the readiness probe says when the schema is there.
 
 mod artifacts;
+mod assets;
 mod audit_guard;
 mod audit_log;
 mod authorizer;
@@ -59,6 +62,7 @@ mod settings;
 mod sso;
 mod store;
 mod upload_schema;
+mod visibility;
 
 #[cfg(test)]
 mod catalog_search_tests;
@@ -83,7 +87,7 @@ use rustryx_api::{
 };
 use rustryx_config::{AppConfig, LockBackendKind, LogFormat, ObservabilityConfig, OtlpProtocol};
 use rustryx_core::ports::{Authenticator, InvalidationBus, LockBackend, RbacChecker};
-use rustryx_db::repos::{PgProjectAccessRepo, PgProjectRepo, PgQuotaRepo};
+use rustryx_db::repos::{PgDownloadStatsRepo, PgProjectAccessRepo, PgProjectRepo, PgQuotaRepo};
 use rustryx_db::{PgLockBackend, PgStore};
 use rustryx_observability::LogFormat as ObsLogFormat;
 use rustryx_observability::{
@@ -341,6 +345,14 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         pool.clone(),
         gc,
     )?);
+    modules.push(assets_module(
+        config,
+        &repos,
+        &rbac,
+        base_url.clone(),
+        &pool,
+        &blob_registry,
+    ));
     modules.push(Arc::new(upload_schema::UploadSchemaModule::new(
         config.limits.max_blob_bytes,
         upload_schema::forms(formats.engine.registry()),
@@ -402,6 +414,29 @@ fn repository_module(
         .with_blobs(Arc::clone(&repos.blobs))
         .with_components(Arc::clone(&repos.components)),
     ))
+}
+
+fn assets_module(
+    config: &AppConfig,
+    repos: &Repos,
+    rbac: &Arc<Rbac>,
+    base_url: Option<url::Url>,
+    pool: &sqlx::PgPool,
+    stores: &Arc<rustryx_blob::BlobStoreRegistry>,
+) -> Arc<dyn RouteModule> {
+    Arc::new(assets::AssetsModule::new(assets::AssetsDeps {
+        repositories: Arc::clone(&repos.repositories),
+        assets: Arc::clone(&repos.assets),
+        blobs: Arc::clone(&repos.blobs),
+        blob_stores: Arc::clone(&repos.blob_stores),
+        users: Arc::clone(&repos.users),
+        downloads: Arc::new(PgDownloadStatsRepo::new(pool.clone())),
+        rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
+        stores: Arc::new(blobs::FormatStores::new(Arc::clone(stores))),
+        base_url,
+        require_https: config.server.require_https,
+        budget: assets::ScanBudget::default(),
+    }))
 }
 
 fn management_modules(
@@ -836,6 +871,7 @@ mod tests {
                 "settings",
                 "projects",
                 "ops",
+                "assets",
                 "upload-schema",
                 "component-upload",
             ]

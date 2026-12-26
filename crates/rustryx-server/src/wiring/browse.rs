@@ -14,13 +14,13 @@ use axum::routing::get;
 use http::{HeaderMap, StatusCode};
 use rustryx_api::{ApiError, ApiPath, ApiQuery, RequestPrincipal, Requires, RouteModule, RouteSet};
 use rustryx_core::error::StoreError;
-use rustryx_core::identity::{Action, Principal};
+use rustryx_core::identity::Principal;
 use rustryx_core::ids::ComponentId;
 use rustryx_core::model::{Asset, Component, RepoFormat, RepoType, Repository};
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AssetRepo, ComponentFilter, ComponentRepo, ContentStats, Decision, PageRequest, RbacChecker,
-    RepositoryRepo, ResourceRef,
+    AssetRepo, ComponentFilter, ComponentRepo, ContentStats, PageRequest, RbacChecker,
+    RepositoryRepo,
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -660,17 +660,7 @@ async fn visible(
     let Some(repository) = api.repositories.get_by_name(name).await? else {
         return Err(ApiError::route_not_found());
     };
-    let allowed = if api.rbac.is_admin(principal).await.map_err(ApiError::from)? {
-        true
-    } else {
-        let resource = ResourceRef::for_repository(&repository, "");
-        match api.rbac.check(principal, Action::Browse, &resource).await {
-            Ok(Decision::Allow) => true,
-            Ok(Decision::Deny) => false,
-            Err(error) => return Err(ApiError::from(error)),
-        }
-    };
-    if allowed {
+    if super::visibility::may_browse(api.rbac.as_ref(), principal, &repository).await? {
         Ok(repository)
     } else {
         Err(ApiError::route_not_found())

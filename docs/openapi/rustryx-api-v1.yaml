@@ -3318,7 +3318,13 @@ paths:
       tags: [Assets]
       summary: List assets
       description: Assets of one repository (or one component) ordered by path in byte order. Browse tree and checksum lookups
-        use this endpoint.
+        use this endpoint. At least one of `repository`, `component_id`, `sha256`, `sha1` and `md5` is required (400
+        `invalid_query`). A group repository lists the files of its members the caller may browse. A repository or component
+        that does not exist or is hidden from the caller gives an empty page. Where the caller holds less than the whole
+        repository (a content selector), every file is checked by its path; a page may then hold fewer items than `limit`.
+        `next` is the position of the last file of the page. It is absent when the request found that no further file the
+        caller may browse follows. When too many files outside the caller's access lie ahead the answer is 400
+        `invalid_query` and the caller narrows the listing with `prefix`.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R) per item
       parameters:
@@ -3377,7 +3383,8 @@ paths:
       operationId: getAsset
       tags: [Assets]
       summary: Get an asset
-      description: Get an asset. Needs `repo.browse(R)`.
+      description: Get an asset. Needs `repo.browse(R)`. An asset of a repository the caller may not browse is 404
+        `asset_not_found`, like one that does not exist.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R)
       parameters:
@@ -3591,7 +3598,14 @@ paths:
       operationId: searchAssets
       tags: [Search]
       summary: Search assets
-      description: Like component search, plus a path filter. Checksum lookups (`sha256`, `sha1`, `md5`) are exact and fast.
+      description: Files of the repositories the caller may browse, by keyword, component, path or checksum. Only the first
+        1000 hits per query are reachable (`truncated` on the last page). A query without any criterion is 400 `invalid_query`.
+        A search without a hit is 200 with an empty page, also when the named repository does not exist or is hidden. A group
+        repository means its members. Where the caller holds less than the whole repository (a content selector), every file
+        is checked by its path; a page may then hold fewer items than `limit`. `next` is the position of the last file of
+        the page. It is absent when the request found that no further file the caller may browse follows. When too many
+        files outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the search
+        with `path`.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R) per item
       parameters:
@@ -3599,8 +3613,9 @@ paths:
       - {$ref: '#/components/parameters/After'}
       - name: q
         in: query
-        description: Keyword query over group, name and version. A trailing `*` is a prefix match and needs at least 3 characters
-          before it (400 `query_too_short`); a quoted phrase matches in order.
+        description: Keyword query over group, name, version and path, without regard to case. Every word must occur somewhere
+          in them. A trailing `*` matches the beginning of a word and needs at least 3 characters before it (400 `query_too_short`);
+          a quoted phrase matches in order.
         schema:
           type: string
           minLength: 1
@@ -3613,17 +3628,17 @@ paths:
       - {$ref: '#/components/parameters/RepositoryFilter'}
       - name: group
         in: query
-        description: Namespace (exact or trailing `*`).
+        description: Namespace (exact, or a prefix of at least 3 characters with a trailing `*`). Case sensitive.
         schema:
           type: string
       - name: name
         in: query
-        description: Name (exact or trailing `*`).
+        description: Name (exact, or a prefix of at least 3 characters with a trailing `*`). Case sensitive.
         schema:
           type: string
       - name: version
         in: query
-        description: Version (exact or trailing `*`).
+        description: Version (exact, or a prefix of at least 3 characters with a trailing `*`). Case sensitive.
         schema:
           type: string
       - name: sha256
@@ -3646,18 +3661,19 @@ paths:
           pattern: ^[0-9a-f]{32}$
       - name: label
         in: query
-        description: Label name (UI-M2).
+        description: Label name (UI-M2). Not supported yet, the answer is 400 `invalid_query`.
         schema:
           type: string
       - name: path
         in: query
-        description: Path (exact or trailing `*`).
+        description: Path (exact, or a prefix of at least 3 characters with a trailing `*`). Case sensitive.
         schema:
           type: string
           maxLength: 2048
       - name: sort
         in: query
-        description: Sort order. A leading `-` means descending. The page token is bound to the sort order.
+        description: Sort order. A leading `-` means descending. The page token is bound to the sort order. Hits are not ranked
+          yet, so `relevance` is the path order.
         schema:
           type: string
           enum: [relevance, path, -path]
@@ -14457,13 +14473,15 @@ components:
           attributes:
             type: object
             additionalProperties: true
-            description: Format attributes.
+            description: Format attributes. Always empty today, the store keeps no attributes of a file.
           download_count_30d:
             type: [integer, 'null']
             minimum: 0
-            description: Downloads in the last 30 days. Null until download counters exist (BLOB-20).
+            description: Downloads in the last 30 days (UTC, today included). Counted in batches, may lag by seconds.
             format: int64
           uploader:
+            description: The account that uploaded the file. Null for a file a proxy cached, an anonymous or deleted uploader,
+              and always null for an anonymous caller.
             oneOf:
             - {$ref: '#/components/schemas/UserRef'}
             - type: 'null'
@@ -14483,7 +14501,7 @@ components:
             type: string
             enum: [ok, missing, unknown]
             description: '`missing` is an integrity warning (`verify-blobs` task). `unknown` unless `check_blob=true` was
-              requested.'
+              requested, and when the blob store did not answer the check.'
         required: [attributes, download_count_30d, uploader, blob, blob_state]
       example:
         id: 0192f6c4-5a1e-7000-8000-00000000005b
@@ -14637,6 +14655,7 @@ components:
           type: [string, 'null']
         truncated:
           type: boolean
+          description: True on the page that ends at the 1000th hit while more files match.
       required: [items, next, truncated]
       example:
         items:

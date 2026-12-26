@@ -11,11 +11,12 @@ use rustryx_core::ids::{AssetId, ComponentId, RepositoryId};
 use rustryx_core::model::{
     Asset, BlobRecord, DownloadTick, NewAsset, NewAssetLink, PublishOutcome, WriteOptions,
 };
-use rustryx_core::ports::{AssetRepo, Page, PageRequest};
+use rustryx_core::ports::{AssetFilter, AssetOrder, AssetRepo, Page, PageRequest};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::asset_search;
 use super::asset_write;
 use super::common::escape_like;
 use super::rows::{AssetRow, asset_select};
@@ -173,6 +174,19 @@ impl AssetRepo for PgAssetRepo {
             .into_iter()
             .map(AssetRow::into_asset)
             .collect()
+    }
+
+    async fn search(
+        &self,
+        filter: &AssetFilter,
+        order: AssetOrder,
+        page: &PageRequest,
+    ) -> Result<Page<Asset>, StoreError> {
+        asset_search::search(&self.pool, filter, order, page).await
+    }
+
+    fn search_position(&self, order: AssetOrder, asset: &Asset) -> Result<String, StoreError> {
+        Ok(asset_search::position_of(order, asset))
     }
 
     /// The phase 1 delete is the typed one with no options: a guard refuses it as a `Conflict`.
