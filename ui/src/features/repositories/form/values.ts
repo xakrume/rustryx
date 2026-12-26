@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { isApiError } from '@/api/errors'
 import { t } from '@/i18n'
 import '@/lib/zod-setup'
-import type { RepositoryCreate, RepositoryPatch, RepositoryView } from '../api'
+import type { RepositoryCreate, RepositoryPatch, RepositoryWithSettings } from '../api'
 import { configToJson, configValuesFrom, type ConfigField, type ConfigValue } from './format-config'
 
 /**
@@ -159,7 +159,7 @@ export function defaultValues(
 
 /** The values of an existing repository, for the edit form. The password is never part of them. */
 export function valuesFromRepository(
-  repo: RepositoryView,
+  repo: RepositoryWithSettings,
   fields: readonly ConfigField[],
 ): RepositoryFormValues {
   return defaultValues(fields, {

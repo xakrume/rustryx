@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { t } from '@/i18n'
 import { cn } from '@/lib/utils'
-import type { RepositoryView } from './api'
+import { hasSettings, type RepositoryView } from './api'
 import { HealthCell } from './health-cell'
 import { FormatBadge, ProblemWords, RepoTypeBadge, formatFillClass } from './repo-meta'
 
@@ -125,12 +125,23 @@ export function largestSize(rows: readonly RepositoryView[]): number {
 
 /**
  * Columns of the repository list. Name and size always show; the others join as the table gets
- * wider (container queries, see DataTable). `maxBytes` scales the size bars.
+ * wider (container queries, see DataTable). `maxBytes` scales the size bars. `withSettings` adds
+ * the columns whose values the server sends to an administrator only.
  */
 export function buildColumns(
   actions: RowActions,
   maxBytes: number,
+  withSettings: boolean,
 ): AnyColumnDef<RepositoryView>[] {
+  const blobStore: AnyColumnDef<RepositoryView> = {
+    id: 'blob_store',
+    header: t('repos.columns.blobStore'),
+    meta: { label: t('repos.columns.blobStore'), showFrom: '7xl' },
+    cell: ({ row }) =>
+      hasSettings(row.original) ? (
+        <span className="font-mono">{row.original.blob_store.name}</span>
+      ) : null,
+  }
   return [
     {
       accessorKey: 'name',
@@ -178,12 +189,7 @@ export function buildColumns(
       meta: { label: t('repos.columns.health'), showFrom: '6xl' },
       cell: ({ row }) => <HealthCell health={row.original.health} />,
     },
-    {
-      id: 'blob_store',
-      header: t('repos.columns.blobStore'),
-      meta: { label: t('repos.columns.blobStore'), showFrom: '7xl' },
-      cell: ({ row }) => <span className="font-mono">{row.original.blob_store.name}</span>,
-    },
+    ...(withSettings ? [blobStore] : []),
     {
       id: 'actions',
       header: () => <span className="sr-only">{t('repos.columns.actions')}</span>,

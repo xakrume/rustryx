@@ -3,6 +3,10 @@
 //!
 //! The list of all repositories and the list of one project use the same [`RepositoryViews`],
 //! so a repository reads the same in both and is hidden in both.
+//!
+//! Only an administrator sees how a repository is configured ([`Settings`]): the upstream of a
+//! proxy, the members of a group, the storage, the policies. For any other caller these keys are
+//! absent, because their values name hosts, accounts and repositories the caller may not know.
 
 use std::sync::Arc;
 
@@ -60,8 +64,8 @@ impl RepositoryViews {
         self.allow(principal, repository, Action::Browse).await
     }
 
-    /// The repository as this principal sees it. `with_stats` fills `stats` and `health` from
-    /// the values given.
+    /// The repository as this principal sees it: the settings only for an administrator.
+    /// `with_stats` fills `stats` and `health` from the values given.
     pub(in crate::wiring) async fn view(
         &self,
         principal: &Principal,
@@ -71,54 +75,64 @@ impl RepositoryViews {
         health: Option<&RepositoryHealth>,
         content: ContentStats,
     ) -> Result<RepositoryView, ApiError> {
-        let store = self
-            .blob_stores
-            .get(repository.blob_store_id)
-            .await?
-            .ok_or_else(|| ApiError::internal("repository blob store is missing"))?;
         let admin = self.admin_of(principal).await?;
+        let settings = if admin {
+            Some(self.settings_of(repository).await?)
+        } else {
+            None
+        };
         let permissions = self.permissions_of(principal, repository, admin).await?;
         Ok(RepositoryView {
             id: repository.id,
             name: repository.name.clone(),
             format: repository.format,
             repo_type: repository.repo_type,
-            blob_store_id: repository.blob_store_id,
             write_policy: repository.write_policy,
             allow_anonymous: repository.allow_anonymous,
             online: repository.online,
-            quota_bytes: repository.quota_bytes,
-            cleanup_policy_ids: repository.cleanup_policy_ids.clone(),
-            routing_rule_id: repository.routing_rule_id,
-            proxy: repository.proxy.as_ref().map(proxy_view),
-            group: repository.group.clone(),
-            format_config: repository.format_config.clone(),
             created_at: repository.created_at,
             updated_at: repository.updated_at,
-            blob_store: StoreRef {
-                id: store.id,
-                name: store.name,
-                kind: store.kind,
-            },
             url: format!("{origin}/repository/{}/", repository.name),
-            cleanup_policies: Vec::new(),
-            routing_rule: None,
+            settings,
             stats: with_stats.then(|| Stats {
                 component_count: content.components,
                 asset_count: content.assets,
                 size_bytes: content.size_bytes,
                 as_of: self.clock.now(),
             }),
-            health: with_stats.then(|| {
-                health_view(
-                    &health
-                        .cloned()
-                        .unwrap_or_else(|| RepositoryHealth::unscanned(repository.id)),
-                )
+            health: with_stats.then(|| match health {
+                Some(health) => health_view(health),
+                None => health_view(&RepositoryHealth::unscanned(repository.id)),
             }),
             permissions,
             upstream: None,
             anonymous_effective: repository.allow_anonymous && self.anonymous_enabled,
+        })
+    }
+
+    /// The configuration of the repository. The caller has checked that the principal is an
+    /// administrator.
+    async fn settings_of(&self, repository: &Repository) -> Result<Settings, ApiError> {
+        let store = self
+            .blob_stores
+            .get(repository.blob_store_id)
+            .await?
+            .ok_or_else(|| ApiError::internal("repository blob store is missing"))?;
+        Ok(Settings {
+            blob_store_id: repository.blob_store_id,
+            quota_bytes: repository.quota_bytes,
+            cleanup_policy_ids: repository.cleanup_policy_ids.clone(),
+            routing_rule_id: repository.routing_rule_id,
+            proxy: repository.proxy.as_ref().map(proxy_view),
+            group: repository.group.clone(),
+            format_config: repository.format_config.clone(),
+            blob_store: StoreRef {
+                id: store.id,
+                name: store.name,
+                kind: store.kind,
+            },
+            cleanup_policies: Vec::new(),
+            routing_rule: None,
         })
     }
 
@@ -172,30 +186,39 @@ pub(in crate::wiring) struct RepositoryView {
     name: RepoName,
     format: RepoFormat,
     repo_type: RepoType,
-    blob_store_id: BlobStoreId,
     write_policy: WritePolicy,
     allow_anonymous: bool,
     online: bool,
-    quota_bytes: Option<u64>,
-    cleanup_policy_ids: Vec<rustryx_core::ids::CleanupPolicyId>,
-    routing_rule_id: Option<rustryx_core::ids::RoutingRuleId>,
-    proxy: Option<ProxyView>,
-    group: Option<GroupConfig>,
-    format_config: serde_json::Value,
     #[serde(with = "rustryx_core::rfc3339")]
     created_at: OffsetDateTime,
     #[serde(with = "rustryx_core::rfc3339")]
     updated_at: OffsetDateTime,
-    blob_store: StoreRef,
     url: String,
-    cleanup_policies: Vec<Named>,
-    routing_rule: Option<Named>,
+    /// Present only for an administrator. `None` writes no key at all.
+    #[serde(flatten)]
+    settings: Option<Settings>,
     stats: Option<Stats>,
     /// Present when the caller asked for `include=stats`.
     health: Option<HealthView>,
     permissions: Permissions,
     upstream: Option<Quiet>,
     anonymous_effective: bool,
+}
+
+/// How a repository is configured. The keys stand next to those of [`RepositoryView`], all of
+/// them or none: within the settings `null` means "not set", never "hidden from you".
+#[derive(Serialize)]
+struct Settings {
+    blob_store_id: BlobStoreId,
+    quota_bytes: Option<u64>,
+    cleanup_policy_ids: Vec<rustryx_core::ids::CleanupPolicyId>,
+    routing_rule_id: Option<rustryx_core::ids::RoutingRuleId>,
+    proxy: Option<ProxyView>,
+    group: Option<GroupConfig>,
+    format_config: serde_json::Value,
+    blob_store: StoreRef,
+    cleanup_policies: Vec<Named>,
+    routing_rule: Option<Named>,
 }
 
 #[derive(Serialize)]

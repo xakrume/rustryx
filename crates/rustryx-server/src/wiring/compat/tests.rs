@@ -12,13 +12,14 @@ use rustryx_core::identity::{
 };
 use rustryx_core::ids::RoleId;
 use rustryx_core::model::{NewComponent, RepoFormat, RepoType};
+use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
     Authenticator, ComponentRepo, Decision, RbacChecker, RepositoryRepo, SystemClock,
 };
 use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
 use rustryx_testkit::MemStore;
-use rustryx_testkit::fixtures::repository;
-use serde_json::Value;
+use rustryx_testkit::fixtures::{PROXY_REMOTE_URL, repository};
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::{CompatDeps, CompatModule};
@@ -54,6 +55,34 @@ impl RbacChecker for Gate {
     }
 }
 
+/// Everyone may browse everything, only `nx-admin` is an administrator.
+struct Browsers;
+
+#[async_trait]
+impl RbacChecker for Browsers {
+    async fn check(
+        &self,
+        _: &Principal,
+        _: rustryx_core::identity::Action,
+        _: &rustryx_core::ports::ResourceRef,
+    ) -> Result<Decision, AuthError> {
+        Ok(Decision::Allow)
+    }
+
+    async fn is_admin(&self, principal: &Principal) -> Result<bool, AuthError> {
+        Ok(principal.has_role("nx-admin"))
+    }
+
+    async fn can_see_repository(
+        &self,
+        _: &Principal,
+        _: &str,
+        _: rustryx_core::model::RepoFormat,
+    ) -> Result<bool, AuthError> {
+        Ok(true)
+    }
+}
+
 struct AdminPassword;
 
 #[async_trait]
@@ -83,12 +112,15 @@ fn router() -> axum::Router {
 }
 
 fn router_over(store: MemStore) -> axum::Router {
-    let gate = Arc::new(Gate);
+    router_deciding(store, Arc::new(Gate))
+}
+
+fn router_deciding(store: MemStore, rbac: Arc<dyn RbacChecker>) -> axum::Router {
     let module = CompatModule::new(CompatDeps {
         repositories: Arc::new(store.clone()),
         blob_stores: Arc::new(store.clone()),
         components: Arc::new(store),
-        rbac: gate.clone(),
+        rbac: Arc::clone(&rbac),
         clock: Arc::new(SystemClock),
         base_url: None,
         require_https: false,
@@ -99,7 +131,7 @@ fn router_over(store: MemStore) -> axum::Router {
     let state = AppState::unwired()
         .with_settings(settings)
         .with_authenticator(Arc::new(AdminPassword))
-        .with_rbac(gate);
+        .with_rbac(rbac);
     RouterBuilder::new(state).module(Arc::new(module)).build()
 }
 
@@ -273,4 +305,62 @@ async fn must_not_tell_through_the_page_token_how_many_hidden_components_match()
     let (_, full) = call(&app, "GET", "/service/rest/v1/search", None, true).await;
     assert_eq!(full["items"].as_array().map(Vec::len), Some(100));
     assert!(full["continuationToken"].is_string());
+}
+
+/// The proxy `raw-proxy` and the group `raw-group` with the member `raw-inner`, all of which
+/// every caller may browse.
+async fn router_with_a_proxy_and_a_group() -> axum::Router {
+    let store = MemStore::with_builtin_roles().with_default_blob_store();
+    let proxy = repository("raw-proxy", RepoFormat::Raw, RepoType::Proxy);
+    let mut group = repository("raw-group", RepoFormat::Raw, RepoType::Group);
+    group.group.as_mut().expect("group settings").members =
+        vec![RepoName::parse("raw-inner").expect("name")];
+    for repo in [&proxy, &group] {
+        RepositoryRepo::create(&store, repo).await.expect("repo");
+    }
+    router_deciding(store, Arc::new(Browsers))
+}
+
+/// `attributes` of the repository in the list and in the detail.
+async fn attributes_of(app: &axum::Router, name: &str, admin: bool) -> [Value; 2] {
+    let uri = "/service/rest/v1/repositories";
+    let (status, list) = call(app, "GET", uri, None, admin).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let listed = list
+        .as_array()
+        .expect("list")
+        .iter()
+        .find(|repo| repo["name"] == name)
+        .expect("listed");
+    let (status, detail) = call(app, "GET", &format!("{uri}/{name}"), None, admin).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["name"], name);
+    [listed["attributes"].clone(), detail["attributes"].clone()]
+}
+
+#[tokio::test]
+async fn must_not_show_the_upstream_or_the_members_to_a_caller_who_is_no_administrator() {
+    let app = router_with_a_proxy_and_a_group().await;
+    for name in ["raw-proxy", "raw-group"] {
+        for attributes in attributes_of(&app, name, false).await {
+            assert_eq!(attributes, json!({}), "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_administrator_sees_the_upstream_and_the_members() {
+    let app = router_with_a_proxy_and_a_group().await;
+    for attributes in attributes_of(&app, "raw-proxy", true).await {
+        assert_eq!(
+            attributes,
+            json!({ "proxy": { "remoteUrl": PROXY_REMOTE_URL } })
+        );
+    }
+    for attributes in attributes_of(&app, "raw-group", true).await {
+        assert_eq!(
+            attributes,
+            json!({ "group": { "memberNames": ["raw-inner"] } })
+        );
+    }
 }

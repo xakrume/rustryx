@@ -2,10 +2,12 @@ import { configure, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { REPOSITORY_SETTINGS } from '@/api/repository-settings'
 import { resetContent } from '@/features/components/mock-content'
 import { repositories } from '@/mocks/store'
 import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
+import type { RepositoryView } from './api'
 import { bumpVersion, resetRepositories } from './mock-state'
 
 // The first renders of a file are slow when many test files run at once.
@@ -49,6 +51,19 @@ describe('repository settings', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
     expect(screen.getByText('No changes to save.')).toBeInTheDocument()
     await expectNoA11yViolations(container)
+  })
+
+  it('must_not_show_the_form_when_the_server_sent_no_settings', async () => {
+    const view: Partial<RepositoryView> = { ...stored('maven-releases') }
+    for (const key of REPOSITORY_SETTINGS) delete view[key]
+    renderApp('/repositories/maven-releases/settings', {
+      user: 'admin',
+      overrides: [http.get('/api/v1/repositories/:name', () => HttpResponse.json(view))],
+    })
+    expect(
+      await screen.findByRole('heading', { name: 'You do not have access' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
   })
 
   it('saves only what changed, with the version that was read, and shows the new state', async () => {

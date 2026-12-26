@@ -884,7 +884,7 @@ export interface paths {
         };
         /**
          * List repositories
-         * @description Repositories the caller may browse; the others are omitted (their existence is not revealed). Anonymous callers see public repositories when both anonymous switches are on. The bounded set is paged by name; a page may hold fewer items than `limit` after permission filtering, only `next: null` ends the list.
+         * @description Repositories the caller may browse; the others are omitted (their existence is not revealed). Anonymous callers see public repositories when both anonymous switches are on. The bounded set is paged by name; a page may hold fewer items than `limit` after permission filtering, only `next: null` ends the list. The settings of a repository (upstream, members, storage, policies) are present only for an administrator, see `RepositoryView`.
          */
         get: operations["listRepositories"];
         put?: never;
@@ -910,7 +910,7 @@ export interface paths {
         };
         /**
          * Get a repository
-         * @description 404 `repository_not_found` also for a repository the caller may not browse (hidden, not forbidden).
+         * @description 404 `repository_not_found` also for a repository the caller may not browse (hidden, not forbidden). The settings of the repository (upstream, members, storage, policies) are present only for an administrator, see `RepositoryView`.
          */
         get: operations["getRepository"];
         put?: never;
@@ -2006,7 +2006,7 @@ export interface paths {
          * Repositories of a project
          * @description Repositories of a project, by name. Needs `project.limited-guest(P) or anonymous`: whoever may read the project may list them. 404 `project_not_found` for a private project the caller has no role in, the same as for a project that does not exist.
          *
-         *     Repositories the caller may not browse are omitted (a token restricted to some repositories sees only those); a page may hold fewer items than `limit`, only `next: null` ends the list. `stats` and `health` are null here.
+         *     Repositories the caller may not browse are omitted (a token restricted to some repositories sees only those); a page may hold fewer items than `limit`, only `next: null` ends the list. `stats` and `health` are null here. The settings of a repository (upstream, members, storage, policies) are present only for an administrator of the node, see `RepositoryView`; a role in the project does not show them.
          */
         get: operations["listProjectRepositories"];
         put?: never;
@@ -6128,7 +6128,7 @@ export interface components {
             max_concurrent_upstream?: number;
         };
         /**
-         * @description A repository (rustryx-core `Repository`): `proxy` is present exactly for proxy repositories, `group` exactly for group repositories. Differences to the serde output of the core type: credentials are redacted and timestamps are RFC 3339 strings.
+         * @description A repository (rustryx-core `Repository`): `proxy` is set exactly for proxy repositories, `group` exactly for group repositories. Differences to the serde output of the core type: credentials are redacted, timestamps are RFC 3339 strings, and the settings (`blob_store_id`, `quota_bytes`, `cleanup_policy_ids`, `routing_rule_id`, `proxy`, `group`, `format_config`) are present only for an administrator. For any other caller they are absent, all together; `null` in a setting means not set, never hidden.
          * @example {
          *       "id": "0192f6c4-5a1e-7000-8000-00000000001f",
          *       "name": "maven-releases",
@@ -6159,8 +6159,11 @@ export interface components {
             name: components["schemas"]["RepoName"];
             format: components["schemas"]["RepoFormat"];
             repo_type: components["schemas"]["RepoType"];
-            /** Format: uuid */
-            blob_store_id: string;
+            /**
+             * Format: uuid
+             * @description Present only for an administrator.
+             */
+            blob_store_id?: string;
             write_policy: components["schemas"]["WritePolicy"];
             /** @description Anonymous read is allowed here. Also needs the global switch. */
             allow_anonymous: boolean;
@@ -6168,16 +6171,22 @@ export interface components {
             online: boolean;
             /**
              * Format: int64
-             * @description Size limit over distinct blobs.
+             * @description Size limit over distinct blobs. Present only for an administrator.
              */
-            quota_bytes: number | null;
-            cleanup_policy_ids: string[];
-            /** Format: uuid */
-            routing_rule_id: string | null;
-            proxy: components["schemas"]["ProxyConfig"] | null;
-            group: components["schemas"]["GroupConfig"] | null;
-            /** @description Format specific settings; the schema is `config_schema` of `GET /api/v1/formats`. */
-            format_config: {
+            quota_bytes?: number | null;
+            /** @description Present only for an administrator. */
+            cleanup_policy_ids?: string[];
+            /**
+             * Format: uuid
+             * @description Present only for an administrator.
+             */
+            routing_rule_id?: string | null;
+            /** @description Upstream of a proxy repository, null for the other types. Present only for an administrator. */
+            proxy?: components["schemas"]["ProxyConfig"] | null;
+            /** @description Members of a group repository, null for the other types. Present only for an administrator. */
+            group?: components["schemas"]["GroupConfig"] | null;
+            /** @description Format specific settings; the schema is `config_schema` of `GET /api/v1/formats`. Present only for an administrator. */
+            format_config?: {
                 [key: string]: unknown;
             };
             /** Format: date-time */
@@ -6254,7 +6263,7 @@ export interface components {
             circuit: "closed" | "half_open" | "open";
         };
         /**
-         * @description A repository with the view fields the UI needs.
+         * @description A repository with the view fields the UI needs. An administrator (`nx-admin` with an unrestricted credential) gets all of it. For any other caller, signed in or anonymous, the settings are absent, all together: `blob_store_id`, `quota_bytes`, `cleanup_policy_ids`, `routing_rule_id`, `proxy`, `group`, `format_config`, `blob_store`, `cleanup_policies` and `routing_rule`. The example shows what an administrator gets, the example of `RepositoryViewPage` what any other caller gets.
          * @example {
          *       "id": "0192f6c4-5a1e-7000-8000-00000000001f",
          *       "name": "maven-releases",
@@ -6314,26 +6323,29 @@ export interface components {
          *         "browse": true,
          *         "read": true,
          *         "write": true,
-         *         "delete": false,
-         *         "admin": false
+         *         "delete": true,
+         *         "admin": true
          *       },
          *       "upstream": null,
          *       "anonymous_effective": false
          *     }
          */
         RepositoryView: components["schemas"]["Repository"] & {
-            blob_store: components["schemas"]["BlobStoreRef"];
+            /** @description Present only for an administrator. */
+            blob_store?: components["schemas"]["BlobStoreRef"];
             /**
              * Format: uri
              * @description Base URL clients use, `<base_url>/repository/<name>/`.
              */
             url: string;
-            cleanup_policies: {
+            /** @description Present only for an administrator. */
+            cleanup_policies?: {
                 /** Format: uuid */
                 id: string;
                 name: string;
             }[];
-            routing_rule: {
+            /** @description Present only for an administrator. */
+            routing_rule?: {
                 /** Format: uuid */
                 id: string;
                 name: string;
@@ -6394,36 +6406,12 @@ export interface components {
          *           "name": "maven-releases",
          *           "format": "maven2",
          *           "repo_type": "hosted",
-         *           "blob_store_id": "0192f6c4-5a1e-7000-8000-000000000029",
          *           "write_policy": "allow_once",
          *           "allow_anonymous": false,
          *           "online": true,
-         *           "quota_bytes": null,
-         *           "cleanup_policy_ids": [
-         *             "0192f6c4-5a1e-7000-8000-00000000006f"
-         *           ],
-         *           "routing_rule_id": null,
-         *           "proxy": null,
-         *           "group": null,
-         *           "format_config": {
-         *             "version_policy": "release",
-         *             "layout_policy": "strict"
-         *           },
          *           "created_at": "2026-10-20T07:02:11Z",
          *           "updated_at": "2026-10-24T09:15:30Z",
-         *           "blob_store": {
-         *             "id": "0192f6c4-5a1e-7000-8000-000000000029",
-         *             "name": "default",
-         *             "kind": "local"
-         *           },
          *           "url": "https://repo.example.org/repository/maven-releases/",
-         *           "cleanup_policies": [
-         *             {
-         *               "id": "0192f6c4-5a1e-7000-8000-00000000006f",
-         *               "name": "maven-old-snapshots"
-         *             }
-         *           ],
-         *           "routing_rule": null,
          *           "stats": {
          *             "component_count": 1240,
          *             "asset_count": 5310,

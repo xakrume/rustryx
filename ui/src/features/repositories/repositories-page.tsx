@@ -69,7 +69,8 @@ const OFFLINE = 'false'
  * The summary and the map are counted from one unfiltered request for every repository with its
  * statistics (`repositoryStorageQuery`), so they do not change with the filters of the list.
  * The list shows name with address and state, format, type, usage (component count and size
- * from `include=stats`) and more columns on a wide screen. Its filters, sort and page size are
+ * from `include=stats`) and more columns on a wide screen, the blob store among them for an
+ * administrator only. Its filters, sort and page size are
  * in the address bar and server side; paging is by keyset ("load more"). The server sorts by
  * name and creation time only, so the list is not ordered by size: the size bars compare the
  * rows that are loaded. Row actions follow the repository's own `permissions`, so editing and
@@ -89,8 +90,13 @@ export function RepositoriesPage() {
   const storage = useQuery(repositoryStorageQuery)
   const maxBytes = useMemo(() => largestSize(list.items), [list.items])
   const columns = useMemo(
-    () => buildColumns({ onClientSetup: setSetupFor, onDelete: setDeleting }, maxBytes),
-    [maxBytes],
+    () =>
+      buildColumns(
+        { onClientSetup: setSetupFor, onDelete: setDeleting },
+        maxBytes,
+        permissions.isAdmin,
+      ),
+    [maxBytes, permissions.isAdmin],
   )
   const filters = useMemo(buildFilters, [])
 

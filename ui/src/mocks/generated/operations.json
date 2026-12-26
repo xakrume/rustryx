@@ -1337,36 +1337,12 @@
       "name": "maven-releases",
       "format": "maven2",
       "repo_type": "hosted",
-      "blob_store_id": "0192f6c4-5a1e-7000-8000-000000000029",
       "write_policy": "allow_once",
       "allow_anonymous": false,
       "online": true,
-      "quota_bytes": null,
-      "cleanup_policy_ids": [
-       "0192f6c4-5a1e-7000-8000-00000000006f"
-      ],
-      "routing_rule_id": null,
-      "proxy": null,
-      "group": null,
-      "format_config": {
-       "version_policy": "release",
-       "layout_policy": "strict"
-      },
       "created_at": "2026-10-20T07:02:11Z",
       "updated_at": "2026-10-24T09:15:30Z",
-      "blob_store": {
-       "id": "0192f6c4-5a1e-7000-8000-000000000029",
-       "name": "default",
-       "kind": "local"
-      },
       "url": "https://repo.example.org/repository/maven-releases/",
-      "cleanup_policies": [
-       {
-        "id": "0192f6c4-5a1e-7000-8000-00000000006f",
-        "name": "maven-old-snapshots"
-       }
-      ],
-      "routing_rule": null,
       "stats": {
        "component_count": 1240,
        "asset_count": 5310,
@@ -1466,8 +1442,8 @@
      "browse": true,
      "read": true,
      "write": true,
-     "delete": false,
-     "admin": false
+     "delete": true,
+     "admin": true
     },
     "upstream": null,
     "anonymous_effective": false
@@ -1538,8 +1514,8 @@
      "browse": true,
      "read": true,
      "write": true,
-     "delete": false,
-     "admin": false
+     "delete": true,
+     "admin": true
     },
     "upstream": null,
     "anonymous_effective": false
@@ -1611,8 +1587,8 @@
      "browse": true,
      "read": true,
      "write": true,
-     "delete": false,
-     "admin": false
+     "delete": true,
+     "admin": true
     },
     "upstream": null,
     "anonymous_effective": false
@@ -1701,8 +1677,8 @@
      "browse": true,
      "read": true,
      "write": true,
-     "delete": false,
-     "admin": false
+     "delete": true,
+     "admin": true
     },
     "upstream": null,
     "anonymous_effective": false
@@ -3604,36 +3580,12 @@
       "name": "maven-releases",
       "format": "maven2",
       "repo_type": "hosted",
-      "blob_store_id": "0192f6c4-5a1e-7000-8000-000000000029",
       "write_policy": "allow_once",
       "allow_anonymous": false,
       "online": true,
-      "quota_bytes": null,
-      "cleanup_policy_ids": [
-       "0192f6c4-5a1e-7000-8000-00000000006f"
-      ],
-      "routing_rule_id": null,
-      "proxy": null,
-      "group": null,
-      "format_config": {
-       "version_policy": "release",
-       "layout_policy": "strict"
-      },
       "created_at": "2026-10-20T07:02:11Z",
       "updated_at": "2026-10-24T09:15:30Z",
-      "blob_store": {
-       "id": "0192f6c4-5a1e-7000-8000-000000000029",
-       "name": "default",
-       "kind": "local"
-      },
       "url": "https://repo.example.org/repository/maven-releases/",
-      "cleanup_policies": [
-       {
-        "id": "0192f6c4-5a1e-7000-8000-00000000006f",
-        "name": "maven-old-snapshots"
-       }
-      ],
-      "routing_rule": null,
       "stats": {
        "component_count": 1240,
        "asset_count": 5310,

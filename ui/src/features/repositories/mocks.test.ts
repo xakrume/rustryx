@@ -1,5 +1,6 @@
 import { Blob as NodeBlob, File as NodeFile } from 'node:buffer'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { REPOSITORY_SETTINGS } from '@/api/repository-settings'
 import { resetContent } from '@/features/components/mock-content'
 import { handlers } from '@/mocks/handlers'
 import { startSession } from '@/mocks/session'
@@ -126,6 +127,41 @@ describe('repository list and detail', () => {
     })
     expect(await as('alice', 'maven-group')).toMatchObject({ write: false, delete: false })
     expect(await as(null, 'maven-proxy')).toMatchObject({ write: false, read: true })
+  })
+})
+
+describe('settings of a repository', () => {
+  const NAMES = ['maven-releases', 'npm-proxy', 'maven-group']
+  const keysOf = async (path: string, who: Who): Promise<string[]> => {
+    const { status, body } = await call('GET', path, undefined, who)
+    expect(status).toBe(200)
+    return Object.keys(body.items === undefined ? body : nth(body.items, 0))
+  }
+
+  it('gives an administrator every setting in the list and in the detail', async () => {
+    for (const name of NAMES) {
+      for (const path of [`/api/v1/repositories/${name}`, `/api/v1/repositories?q=${name}`]) {
+        expect(await keysOf(path, 'admin')).toEqual(
+          expect.arrayContaining([...REPOSITORY_SETTINGS]),
+        )
+      }
+    }
+  })
+
+  it('must_not_give_a_setting_to_a_developer_or_an_anonymous_caller', async () => {
+    const callers: [Who, string[]][] = [
+      ['alice', NAMES],
+      [null, ['npm-proxy', 'maven-group']],
+    ]
+    for (const [who, names] of callers) {
+      for (const name of names) {
+        for (const path of [`/api/v1/repositories/${name}`, `/api/v1/repositories?q=${name}`]) {
+          const keys = await keysOf(path, who)
+          expect(keys).toContain('write_policy')
+          expect(REPOSITORY_SETTINGS.filter((key) => keys.includes(key))).toEqual([])
+        }
+      }
+    }
   })
 })
 
