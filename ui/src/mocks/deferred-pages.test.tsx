@@ -15,7 +15,8 @@ describe('pages of deferred operations', () => {
   it('must_not_list_api_tokens_the_node_cannot_list', async () => {
     renderApp('/admin/tokens', { user: 'admin' })
     expect(await screen.findByText('The list could not be loaded')).toBeInTheDocument()
-    expect(screen.getByText('route_not_found')).toBeInTheDocument()
+    // POST /api/v1/api-tokens is served (TEN-04); GET of the same path is still deferred (#61).
+    expect(screen.getByText('method_not_allowed')).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'alice' })).not.toBeInTheDocument()
   })
 

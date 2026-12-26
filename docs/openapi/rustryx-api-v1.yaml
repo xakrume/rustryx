@@ -785,6 +785,7 @@ paths:
       summary: Create a robot or service token
       description: Returns the secret once. Registry login uses `robot+<project>+<name>` as user name and the token as password.
         Robot principals are refused on the session login route. Needs an interactive credential like `POST /me/tokens`.
+        409 `already_exists` when the robot name is taken.
       x-milestone: UI-M2
       x-required-privilege: project.project-admin(P) or nx-admin
       x-audit:
@@ -811,6 +812,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
@@ -5763,6 +5765,7 @@ paths:
       tags: [Robot tokens]
       summary: Create a project robot token
       description: Alias of `POST /api-tokens` with `project_id` filled from the path.
+        409 `already_exists` when the robot name is taken.
       x-milestone: UI-M2
       x-required-privilege: project.project-admin(P) or nx-admin
       x-audit:
@@ -5788,6 +5791,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}

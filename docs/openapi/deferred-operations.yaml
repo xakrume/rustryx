@@ -15,13 +15,6 @@
 # job `ui` fails. Tests that opted into a removed operation (`serveDeferred`) fail until they drop
 # it. See docs/ui-architecture.md, section 4.1.
 deferred:
-# TEN-04: project robots (4)
-- issue: 14
-  operations:
-  - createRobotToken
-  - setApiTokenEnabled
-  - listProjectRobots
-  - createProjectRobot
 # POL-03: immutable OCI tags (6)
 - issue: 18
   operations:
