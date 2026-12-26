@@ -1,6 +1,7 @@
 //! `error.details`: what a client may be told about a refusal beyond its code and message.
 //!
-//! The types mirror the schemas `ErrorDetails`, `FieldError` and `Dependent` of the contract.
+//! The types mirror the schemas `ErrorDetails`, `FieldError`, `Dependent` and
+//! `SelectorCompileIssue` of the contract.
 //! Every key is a field here, so a misspelt or repeated key cannot be written. Everything in
 //! them is client-visible. There is deliberately no conversion from an error type and no free
 //! JSON value: a handler names each piece it shows, and the text of a backend error (SQL,
@@ -65,6 +66,28 @@ impl Dependent {
     }
 }
 
+/// One compile error of a content selector expression. The answers of the selector helpers, which
+/// report a broken expression as a result and not as an error, carry the same object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CompileIssue {
+    kind: &'static str,
+    message: String,
+    offset: Option<usize>,
+}
+
+impl CompileIssue {
+    /// `kind` is the class of the error, `message` a text written for clients, `offset` the byte
+    /// in the expression. Without a position the key is rendered as null.
+    #[must_use]
+    pub fn new(kind: &'static str, message: impl Into<String>, offset: Option<usize>) -> Self {
+        Self {
+            kind,
+            message: clean_message(&message.into()),
+            offset,
+        }
+    }
+}
+
 /// The optional structured part of an error. A key that was not set is absent from the JSON.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ErrorDetails {
@@ -74,6 +97,8 @@ pub struct ErrorDetails {
     // that holds the resource has no name to show.
     #[serde(skip_serializing_if = "Option::is_none")]
     dependents: Option<Vec<Dependent>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    compile_errors: Vec<CompileIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     policy: Option<WritePolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -97,7 +122,8 @@ impl ErrorDetails {
         Self::default()
     }
 
-    /// Field level errors (`invalid_input`, `immutable_field`, `invalid_pattern`).
+    /// Field level errors (`invalid_input`, `immutable_field`, `invalid_pattern`,
+    /// `invalid_selector`).
     #[must_use]
     pub fn with_fields(self, fields: Vec<FieldError>) -> Self {
         Self { fields, ..self }
@@ -108,6 +134,15 @@ impl ErrorDetails {
     pub fn with_dependents(self, dependents: Vec<Dependent>) -> Self {
         Self {
             dependents: Some(dependents),
+            ..self
+        }
+    }
+
+    /// Why a content selector expression does not compile (`invalid_selector`).
+    #[must_use]
+    pub fn with_compile_errors(self, compile_errors: Vec<CompileIssue>) -> Self {
+        Self {
+            compile_errors,
             ..self
         }
     }

@@ -69,7 +69,9 @@ pub use authz::{
     RepoGrant, Requires,
 };
 pub use client_ip::{ClientIp, resolve_client_ip};
-pub use error::{ApiError, Challenge, DEFAULT_RETRY_AFTER, Dependent, ErrorDetails, FieldError};
+pub use error::{
+    ApiError, Challenge, CompileIssue, DEFAULT_RETRY_AFTER, Dependent, ErrorDetails, FieldError,
+};
 pub use extract::{ApiJson, ApiPath, ApiQuery};
 pub use https::OriginPolicy;
 pub use layers::record_repo;

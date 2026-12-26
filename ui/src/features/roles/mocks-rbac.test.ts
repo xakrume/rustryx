@@ -15,14 +15,6 @@ beforeEach(() => {
     'getPrivilege',
     'updatePrivilege',
     'deletePrivilege',
-    'createContentSelector',
-    'getContentSelector',
-    'updateContentSelector',
-    'deleteContentSelector',
-    'validateContentSelector',
-    'testContentSelector',
-    'previewContentSelector',
-    'getSelectorLanguage',
   )
 })
 

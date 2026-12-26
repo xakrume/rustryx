@@ -175,6 +175,57 @@ async fn selector_lifecycle_and_updated_at_always_advances() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn of_two_writers_that_read_the_same_selector_one_is_refused() {
+    let db = TestDb::new().await;
+    let store = db.store().await;
+    let created = ContentSelector {
+        id: ContentSelectorId::generate(),
+        name: unique("s"),
+        description: String::new(),
+        expression: "true".to_owned(),
+        updated_at: now(),
+    };
+    store.selectors.create(&created).await.unwrap();
+    let read = store.selectors.get(created.id).await.unwrap().unwrap();
+
+    let first = ContentSelector {
+        expression: "path =^ \"/a/\"".to_owned(),
+        ..read.clone()
+    };
+    let second = ContentSelector {
+        expression: "path =^ \"/b/\"".to_owned(),
+        ..read.clone()
+    };
+    let seen = read.updated_at;
+    assert!(store.selectors.update_seen(&first, seen).await.unwrap());
+    assert!(!store.selectors.update_seen(&second, seen).await.unwrap());
+    assert!(!store.selectors.delete_seen(read.id, seen).await.unwrap());
+    let stored = store.selectors.get(read.id).await.unwrap().unwrap();
+    assert_eq!(stored.expression, first.expression);
+    assert!(stored.updated_at > seen);
+
+    let ghost = ContentSelector {
+        id: ContentSelectorId::generate(),
+        ..read.clone()
+    };
+    assert!(matches!(
+        store.selectors.update_seen(&ghost, seen).await.unwrap_err(),
+        StoreError::NotFound(_)
+    ));
+    assert!(matches!(
+        store
+            .selectors
+            .delete_seen(ghost.id, seen)
+            .await
+            .unwrap_err(),
+        StoreError::NotFound(_)
+    ));
+    let at = stored.updated_at;
+    assert!(store.selectors.delete_seen(read.id, at).await.unwrap());
+    assert!(store.selectors.get(read.id).await.unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_selector_in_use_cannot_be_deleted_and_the_expression_is_bounded() {
     let db = TestDb::new().await;
     let store = db.store().await;

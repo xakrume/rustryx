@@ -85,6 +85,7 @@ pub use path::selector_path;
 pub use rbac::{Rbac, RbacStores};
 pub use scope::{Scope, ScopeError, TokenScopes, parse_scope};
 pub use selector::{
-    Program, RestrictedEngine, SelectorCompileError, SelectorEngine, SelectorEvalError,
-    SelectorInput, SelectorLimits,
+    Program, RestrictedEngine, SELECTOR_OPERATORS, SELECTOR_VARIABLES, SelectorCompileError,
+    SelectorEngine, SelectorEvalError, SelectorInput, SelectorLimits, SelectorOperator,
+    SelectorVariable,
 };
