@@ -106,6 +106,14 @@ impl ObjectStores for Objects {
         self.deleted.lock().unwrap().push(key);
         Ok(())
     }
+
+    async fn list_stale_staging(
+        &self,
+        _: BlobStoreId,
+        _: Duration,
+    ) -> Result<Vec<BlobKey>, BlobError> {
+        Ok(Vec::new())
+    }
 }
 
 struct World {

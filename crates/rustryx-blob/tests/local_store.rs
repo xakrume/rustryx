@@ -634,13 +634,14 @@ async fn store_reports_kind_root_and_debug() {
 }
 
 #[tokio::test]
-async fn the_local_store_lists_staging_and_keys_and_cannot_presign_or_resume() {
+async fn the_local_store_lists_staging_and_keys_and_resumes_but_cannot_presign() {
     let (_dir, store) = open().await;
     let caps = store.capabilities();
     assert!(caps.lists_staging, "a file system can list staging");
     assert!(caps.lists_keys);
-    assert!(!caps.can_presign && !caps.resumable);
-    assert!(store.resumable().is_none());
+    assert!(caps.resumable);
+    assert!(!caps.can_presign);
+    assert!(store.resumable().is_some());
 }
 
 #[tokio::test]
@@ -679,4 +680,65 @@ async fn head_reports_the_modification_time_of_the_file() {
     let meta = store.head(&key("dated")).await.unwrap().unwrap();
     let modified = meta.modified.expect("a file system reports mtime");
     assert!(time::OffsetDateTime::now_utc() - modified < time::Duration::minutes(5));
+}
+
+#[tokio::test]
+async fn a_local_resumable_upload_survives_reopen_and_commits_on_finalize() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("blobs");
+    let store = LocalBlobStore::open(&root).await.unwrap();
+    let resumable = store.resumable().unwrap();
+    let handle = resumable.begin_resumable(&key("layer")).await.unwrap();
+    resumable
+        .append(&handle, 0, Bytes::from_static(b"hel"))
+        .await
+        .unwrap();
+    assert!(store.head(&key("layer")).await.unwrap().is_none());
+    drop(store);
+
+    let store = LocalBlobStore::open(&root).await.unwrap();
+    let resumable = store.resumable().unwrap();
+    assert_eq!(resumable.length(&handle).await.unwrap(), 3);
+    let wrong = resumable
+        .append(&handle, 9, Bytes::from_static(b"!"))
+        .await
+        .unwrap_err();
+    assert!(matches!(wrong, BlobError::RangeNotSatisfiable));
+    resumable
+        .append(&handle, 3, Bytes::from_static(b"lo"))
+        .await
+        .unwrap();
+    let commit = resumable.finalize(handle.clone()).await.unwrap();
+    assert_eq!(commit, digest(b"hello"));
+    assert_eq!(read_all(&store, "layer", None).await, b"hello");
+    assert!(matches!(
+        resumable.length(&handle).await,
+        Err(BlobError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn an_abandoned_local_upload_is_listed_and_deleted_by_the_sweep() {
+    let (_dir, store) = open().await;
+    let resumable = store.resumable().unwrap();
+    let abandoned = resumable.begin_resumable(&key("left")).await.unwrap();
+    resumable
+        .append(&abandoned, 0, Bytes::from_static(b"x"))
+        .await
+        .unwrap();
+    let aborted = resumable.begin_resumable(&key("gone")).await.unwrap();
+    resumable.abort(aborted.clone()).await.unwrap();
+    resumable.abort(aborted).await.unwrap();
+
+    let stale = store.list_stale_staging(Duration::ZERO).await.unwrap();
+    assert_eq!(stale.len(), 1);
+    assert!(stale[0].as_str().starts_with("_staging/uploads/"));
+    assert!(store.get(&stale[0], None).await.is_err());
+    store.delete(&stale[0]).await.unwrap();
+    store.delete(&stale[0]).await.unwrap();
+    assert!(matches!(
+        resumable.length(&abandoned).await,
+        Err(BlobError::NotFound)
+    ));
+    assert!(store.head(&key("left")).await.unwrap().is_none());
 }

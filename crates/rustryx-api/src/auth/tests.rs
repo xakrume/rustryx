@@ -8,7 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use rustryx_core::AuthError;
-use rustryx_core::identity::{AuthMethod, Credentials};
+use rustryx_core::identity::{AuthMethod, Credentials, Principal};
 use rustryx_core::ports::Decision;
 
 use super::*;
@@ -239,6 +239,43 @@ async fn a_chain_that_recognises_nothing_is_401() {
     let router = test_router(ready_state().with_authenticator(auth));
     let reply = call(&router, with_auth("/api/whoami", "Bearer some.token.value")).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
+/// Accepts one registry bearer, the way the `/v2` hook does on a node.
+struct AcceptRegistry;
+
+#[async_trait::async_trait]
+impl crate::RegistryBearerTokens for AcceptRegistry {
+    async fn accept(&self, token: &str) -> Result<Principal, AuthError> {
+        if token == "registry.token" {
+            Ok(principal("docker", AuthMethod::ApiToken, "nx-developer"))
+        } else {
+            Err(AuthError::InvalidToken("registry token was rejected"))
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_registry_token_is_accepted_on_v2_when_the_chain_refuses_it() {
+    let auth = StubAuth::new(|credentials, _| match credentials {
+        Credentials::Bearer(_) => Err(AuthError::InvalidToken("unsupported bearer token")),
+        _ => Ok(None),
+    });
+    let router = test_router(
+        ready_state()
+            .with_authenticator(auth)
+            .with_registry_bearer(Arc::new(AcceptRegistry)),
+    );
+    let accepted = call(&router, with_auth("/v2/", "Bearer registry.token")).await;
+    assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.text());
+    assert_eq!(accepted.text(), "docker");
+
+    let api = call(&router, with_auth("/api/whoami", "Bearer registry.token")).await;
+    assert_eq!(api.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(api.error_code(), "invalid_token");
+
+    let refused = call(&router, with_auth("/v2/", "Bearer not-a-token")).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

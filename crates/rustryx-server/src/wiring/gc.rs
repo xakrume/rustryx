@@ -12,6 +12,8 @@
 //!    references and deletes the ROW. Only after it answers `true` is the OBJECT deleted. A
 //!    blob that gained a reference after the mark is kept. A failed object delete after the
 //!    row commit is an orphan object: counted as failed and as `blob_orphan_leak_total`.
+//! 3. **Staging.** After the blob sweep, stale staging files and abandoned resumable
+//!    sessions older than the same minimum age are listed and deleted.
 //!
 //! A stop request and the run lock are checked before every batch of both passes. A run
 //! starts through `POST /api/v1/gc/runs` or through the `blob_gc` task handler.
@@ -56,6 +58,12 @@ pub trait ObjectStores: Send + Sync {
     async fn ready(&self, store: BlobStoreId) -> Result<(), BlobError>;
     /// Deletes one object. Deleting a missing key succeeds.
     async fn delete(&self, store: BlobStoreId, key: &BlobKey) -> Result<(), BlobError>;
+    /// Staging files and abandoned resumable sessions older than `min_age`.
+    async fn list_stale_staging(
+        &self,
+        store: BlobStoreId,
+        min_age: std::time::Duration,
+    ) -> Result<Vec<BlobKey>, BlobError>;
 }
 
 #[async_trait]
@@ -69,6 +77,17 @@ impl ObjectStores for BlobStoreRegistry {
 
     async fn delete(&self, store: BlobStoreId, key: &BlobKey) -> Result<(), BlobError> {
         self.store_by_id(store).await?.delete(key).await
+    }
+
+    async fn list_stale_staging(
+        &self,
+        store: BlobStoreId,
+        min_age: std::time::Duration,
+    ) -> Result<Vec<BlobKey>, BlobError> {
+        self.store_by_id(store)
+            .await?
+            .list_stale_staging(min_age)
+            .await
     }
 }
 
@@ -219,6 +238,9 @@ impl GcRunner {
         if let Flow::Halt(status) = self.sweep(run, &stores, cutoff, &mut tally, lease).await? {
             return Ok(status);
         }
+        if let Flow::Halt(status) = self.sweep_staging(run, &stores, lease).await? {
+            return Ok(status);
+        }
         Ok(if tally.counts.failed > 0 {
             TaskRunStatus::Failed
         } else {
@@ -307,6 +329,40 @@ impl GcRunner {
                     }
                 }
                 self.progress(run, tally).await?;
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    /// Removes staging files and abandoned resumable sessions older than the run's
+    /// minimum age. A store that cannot list them returns an empty answer; that is
+    /// not treated as "none", and nothing is deleted from such a listing.
+    async fn sweep_staging(
+        &self,
+        run: &GcRun,
+        stores: &[BlobStoreDef],
+        lease: &mut dyn LockGuard,
+    ) -> Result<Flow, StoreError> {
+        let min_age = std::time::Duration::from_secs(run.options.min_age_secs);
+        for store in stores {
+            if let Flow::Halt(status) = self.checkpoint(run, lease).await? {
+                return Ok(Flow::Halt(status));
+            }
+            if let Err(error) = self.objects.ready(store.id).await {
+                tracing::error!(store = %store.name, %error, "gc skips staging of a store it cannot open");
+                continue;
+            }
+            let stale = match self.objects.list_stale_staging(store.id, min_age).await {
+                Ok(keys) => keys,
+                Err(error) => {
+                    tracing::warn!(store = %store.name, %error, "gc could not list stale staging");
+                    continue;
+                }
+            };
+            for key in stale {
+                if let Err(error) = self.objects.delete(store.id, &key).await {
+                    tracing::warn!(store = %store.name, key = key.as_str(), %error, "gc could not delete stale staging");
+                }
             }
         }
         Ok(Flow::Continue)

@@ -34,10 +34,10 @@ pub type ChallengeSelector = Arc<dyn Fn(&Parts) -> Challenge + Send + Sync>;
 /// Accepts a bearer the authenticator chain does not recognise, on `/v2` only.
 ///
 /// The OCI registry token is not an API token and not an internal session JWT. The chain
-/// answers `None` for it. This hook turns a token it can verify into a principal. A token it
-/// cannot verify is a refusal (`Err`), never an anonymous caller: the client did present a
-/// credential. The hook is not asked on any other path, so a registry token does not open
-/// `/api/v1`.
+/// answers `None` for it, or refuses it as an unclaimed bearer. This hook turns a token it
+/// can verify into a principal. A token it cannot verify is a refusal (`Err`), never an
+/// anonymous caller: the client did present a credential. The hook is not asked on any
+/// other path, so a registry token does not open `/api/v1`.
 #[async_trait]
 pub trait RegistryBearerTokens: Send + Sync {
     /// Verifies `token` and returns the principal it names.

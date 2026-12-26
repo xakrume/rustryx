@@ -43,14 +43,15 @@ impl Authenticator for AdminOnly {
         credentials: &Credentials,
         _context: &AuthContext,
     ) -> Result<Option<Principal>, AuthError> {
-        Ok(match credentials {
+        match credentials {
             Credentials::Bearer(token) if token.expose() == "admin" => {
                 let mut admin = principal_with_roles(&[ROLE_NX_ADMIN]);
                 admin.username = "admin".to_owned();
-                Some(admin)
+                Ok(Some(admin))
             }
-            _ => None,
-        })
+            Credentials::Bearer(_) => Err(AuthError::InvalidToken("unsupported bearer token")),
+            _ => Ok(None),
+        }
     }
 }
 

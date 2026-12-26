@@ -5,8 +5,9 @@ local directory and for S3-compatible object storage, plus the hashing, registry
 disk-floor and metrics helpers around them. Spec anchors: README 8.1 (async and hashing),
 architecture 1.4 (streaming, multipart), SRE-08/13 (metrics), SRE-31/32/34 (quota, memory,
 disk), BLOB-16 (presigned redirects), BLOB-19 (key listing for `verify_blobs`), Rust
-engineering 2, 3, 6, 7. Not in this crate yet: Azure, group stores, resumable uploads, S3
+engineering 2, 3, 6, 7. Not in this crate yet: Azure, group stores, S3
 encryption and pool options (wave 2, stream F; the registry refuses those kinds by name).
+Local and S3 implement resumable uploads.
 
 ## Guarantees
 
@@ -52,8 +53,9 @@ when both land in the same shard; with opaque `UUIDv7` keys it does not arise.
 ## Local store
 
 ```
-<root>/_staging/<uuidv7 hex>.part      in-flight writes, never served
-<root>/<b0>/<b1>/<key>                 committed blobs
+<root>/_staging/<uuidv7 hex>.part           in-flight writes, never served
+<root>/_staging/uploads/<handle>/           resumable sessions, never served
+<root>/<b0>/<b1>/<key>                      committed blobs
 ```
 
 Write protocol: `begin` creates `_staging/<id>.part` with `O_EXCL`; `write` goes through
@@ -69,11 +71,22 @@ the consumer. Ranges follow HTTP semantics: the end is clamped, a start past the
 byte is `RangeNotSatisfiable`.
 
 `list_stale_staging(min_age)` returns `_staging/<id>.part` for staging files whose
-modification time is older than `min_age`; `delete` accepts exactly those keys (a staging
-key never serves content through `get` or `head`). Nothing deletes staging at startup:
+modification time is older than `min_age`, and `_staging/uploads/<handle>` for resumable
+sessions whose newest file is older than `min_age`. `delete` accepts exactly those keys
+(a staging key never serves content through `get` or `head`). Nothing deletes staging at startup:
 on a shared RWX volume another node may be writing into it. A merely slow upload keeps
 refreshing its modification time; one stalled for longer than `min_age` is
 indistinguishable from an abandoned one, and deleting it makes its commit fail cleanly.
+
+### Resumable uploads
+
+`begin_resumable` creates `_staging/uploads/<handle>/` and writes the target key into
+`key`. Each `append` writes the next numbered `.part` file; a wrong offset is
+`RangeNotSatisfiable` and stages nothing. `length` is the sum of the part sizes.
+`finalize` streams the parts through the normal writer, so the blob stays invisible
+until commit and a digest mismatch is decided by the publish path, which then deletes
+the committed object. The session is the directory: a new process that opens the same
+root continues it. The node holds one chunk, not the layer.
 
 HA: the root must be a shared RWX volume (SRE-34). Directory permissions follow the
 umask of the process; restrict the root to the service account.
@@ -115,6 +128,11 @@ How it holds:
   rename or `create_dir_all`) is `InsufficientStorage` too, not an opaque backend failure.
 
 ## S3 store
+
+Resumable sessions live under `<prefix>_uploads/<handle>/`: a `key` object and one
+object per chunk. Chunks are regular `PutObject`s, so a `PATCH` smaller than 5 MiB is
+legal. `finalize` streams those objects through the normal writer. A new process that
+opens the same bucket continues the session.
 
 ### Configuration (`BlobStoreDef::config` JSON)
 
@@ -200,9 +218,11 @@ artifacts, which only hold what they received.
 ### Required: bucket lifecycle rule for incomplete multipart uploads
 
 A killed process cannot abort its uploads, and `object_store` 0.14 cannot list open
-multipart uploads, so `capabilities().lists_staging` is false for S3, `list_stale_staging`
-returns an empty list that means "cannot tell" (never "none"; the GC job checks the
-capability before it trusts an empty answer) and the bucket must clean up by itself.
+multipart uploads, so `capabilities().lists_staging` is false for S3. `list_stale_staging`
+still returns abandoned resumable sessions (`_staging/uploads/<handle>`), which are
+regular objects under `<prefix>_uploads/`. An empty answer still means "cannot tell"
+about multipart leftovers (never "none"); the GC job deletes whatever the listing
+returns and the bucket must clean multipart leftovers by itself.
 Without the rule, parts of every interrupted upload stay in the bucket and are billed
 forever.
 
@@ -336,7 +356,7 @@ rejected before the write.
 | `lists_staging` | true | **false**: an empty `list_stale_staging` means "cannot tell", the bucket lifecycle rule is the contract |
 | `lists_keys` | true | true |
 | `can_presign` | false | true when a signer exists and `presign.enabled` |
-| `resumable` | false | false (stream F) |
+| `resumable` | true | true |
 
 ## Metrics
 
@@ -417,7 +437,7 @@ thread-local recorder would never see, so every test gives its store a name of i
 | B4 | Low-level `MultipartStore`, multipart created lazily, single `PutObject` up to one part | `put_multipart` | explicit control of ids and aborts for `Drop`, one request for the common small artifact, and a fake backend for unit tests |
 | B5 | Parts uploaded sequentially, bounded wait for a slot | pipelined parts, unbounded queue | memory per upload equals one part (architecture 1.4); a queue of waiting uploads is what README 8.1 forbids |
 | B6 | `Drop` cleanup spawns on a store-owned `TaskTracker` | bare `tokio::spawn` or blocking removal in `Drop` | rule against fire-and-forget; shutdown can wait; no blocking call in `Drop` |
-| B7 | `list_stale_staging` is empty on S3 and `lists_staging` is false | list through raw signed HTTP; return `Unsupported` | `object_store` has no listing of multipart uploads; the lifecycle rule is the contract; the port says an empty answer from such a store means "cannot tell", and `Unsupported` would fail a GC run that ignores capabilities |
+| B7 | `lists_staging` is false on S3; `list_stale_staging` still returns abandoned resumable sessions | list multipart uploads through raw signed HTTP; return `Unsupported` | `object_store` has no listing of multipart uploads; the lifecycle rule is the contract for those; resumable sessions are regular objects and can be listed |
 | B8 | JSON holds secret references, `SecretResolver` supplies values | secrets in JSON | CONTRIBUTING rule 5; unknown fields rejected; error text never echoes values |
 | B9 | One client retry policy (3 attempts, 30 s budget) plus per-call deadlines | no client retries | the client exposes one policy for all requests; safe for idempotent S3 calls |
 | B10 | `HEAD` before a ranged `GET` on S3 | map the error text | exact `RangeNotSatisfiable` without parsing opaque errors |

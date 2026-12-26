@@ -269,6 +269,15 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Resolved, ApiError> 
             Err(error.into())
         }
         Err(failure) => {
+            // The production chain never returns `Ok(None)`: a bearer nobody claimed is
+            // `InvalidToken`. `/v2` still has to ask the registry hook, or `docker login`
+            // receives a token it cannot present.
+            if matches!(failure.error, AuthError::InvalidToken(_))
+                && let Some(principal) = registry_bearer(state, parts, &credentials).await?
+            {
+                record_attempt(state.metrics(), Some(principal.auth_method), None);
+                return Ok(Resolved::named(principal));
+            }
             record_attempt_for(state.metrics(), failure.method, &failure.error);
             Err(failure.error.into())
         }

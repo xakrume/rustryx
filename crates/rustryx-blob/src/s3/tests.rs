@@ -534,7 +534,7 @@ async fn health_succeeds_when_the_probe_key_is_absent() {
 }
 
 #[tokio::test]
-async fn stale_listing_is_empty_because_s3_cannot_list_uploads() {
+async fn stale_listing_is_empty_because_s3_cannot_list_multipart_uploads() {
     let fx = fixture();
     let mut writer = fx.store.begin(&key("open"), None).await.unwrap();
     writer.write(pattern(PART * 2)).await.unwrap();
@@ -623,4 +623,74 @@ fn building_from_config_needs_no_network_and_validates() {
     bad.endpoint = Some("http://127.0.0.1:9000".into());
     bad.allow_http = false;
     assert!(S3BlobStore::new("unit", &bad, None).is_err());
+}
+
+#[tokio::test]
+async fn an_s3_resumable_upload_survives_a_new_store_on_the_same_bucket() {
+    let fx = fixture();
+    let resumable = fx.store.resumable().unwrap();
+    let handle = resumable.begin_resumable(&key("layer")).await.unwrap();
+    resumable
+        .append(&handle, 0, Bytes::from_static(b"hel"))
+        .await
+        .unwrap();
+    assert!(fx.store.head(&key("layer")).await.unwrap().is_none());
+
+    let again = S3BlobStore::from_backends(
+        Arc::clone(&fx.target) as Arc<dyn ObjectStore>,
+        Arc::clone(&fx.fake) as Arc<dyn MultipartStore>,
+        "",
+        settings(4),
+    )
+    .unwrap();
+    let resumable = again.resumable().unwrap();
+    assert_eq!(resumable.length(&handle).await.unwrap(), 3);
+    let wrong = resumable
+        .append(&handle, 9, Bytes::from_static(b"!"))
+        .await
+        .unwrap_err();
+    assert!(matches!(wrong, BlobError::RangeNotSatisfiable));
+    resumable
+        .append(&handle, 3, Bytes::from_static(b"lo"))
+        .await
+        .unwrap();
+    let commit = resumable.finalize(handle.clone()).await.unwrap();
+    assert_eq!(commit, digest(b"hello"));
+    assert_eq!(read_all(&again, "layer", None).await, b"hello");
+    assert!(matches!(
+        resumable.length(&handle).await,
+        Err(BlobError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn an_abandoned_s3_upload_is_listed_and_deleted_by_the_sweep() {
+    let fx = fixture();
+    let resumable = fx.store.resumable().unwrap();
+    let abandoned = resumable.begin_resumable(&key("left")).await.unwrap();
+    resumable
+        .append(&abandoned, 0, Bytes::from_static(b"x"))
+        .await
+        .unwrap();
+    let aborted = resumable.begin_resumable(&key("gone")).await.unwrap();
+    resumable.abort(aborted.clone()).await.unwrap();
+    resumable.abort(aborted).await.unwrap();
+
+    let stale = fx.store.list_stale_staging(Duration::ZERO).await.unwrap();
+    assert_eq!(stale.len(), 1);
+    assert!(stale[0].as_str().starts_with("_staging/uploads/"));
+    fx.store.delete(&stale[0]).await.unwrap();
+    fx.store.delete(&stale[0]).await.unwrap();
+    assert!(matches!(
+        resumable.length(&abandoned).await,
+        Err(BlobError::NotFound)
+    ));
+    assert!(fx.store.head(&key("left")).await.unwrap().is_none());
+    let leftover: Vec<_> = fx.target.list(None).try_collect().await.unwrap();
+    assert!(
+        leftover
+            .iter()
+            .all(|meta| !meta.location.as_ref().contains("_uploads/")),
+        "{leftover:?}"
+    );
 }
