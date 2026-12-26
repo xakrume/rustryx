@@ -18,25 +18,27 @@ use rustryx_api::{
     RouteModule, RouteSet,
 };
 use rustryx_core::error::StoreError;
-use rustryx_core::identity::{Action, Principal};
+use rustryx_core::identity::Principal;
 use rustryx_core::ids::{BlobStoreId, RepositoryId};
 use rustryx_core::model::{
-    BlobStoreKind, GroupConfig, ProxyConfig, RepoFormat, RepoType, Repository, WritePolicy,
+    GroupConfig, ProxyConfig, RepoFormat, RepoType, Repository, WritePolicy,
 };
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AuditSink, BlobRepo, BlobStoreRepo, Clock, ComponentRepo, ContentStats, Decision, RbacChecker,
-    RepositoryRepo, ResourceRef, ScanRepo,
+    AuditSink, BlobRepo, BlobStoreRepo, Clock, ComponentRepo, ContentStats, RbacChecker,
+    RepositoryRepo, ScanRepo,
 };
-use rustryx_core::scan::{LicenseBuckets, RepositoryHealth};
+use rustryx_core::scan::RepositoryHealth;
 use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
 use url::Url;
 
 use super::mutation_audit::{AuditedCaller, Change};
 
 mod stores;
+mod view;
+
+pub(super) use view::{RepositoryView, RepositoryViews};
 
 /// Public URL and upstream rules the repository routes need.
 pub struct RepoHttp {
@@ -66,16 +68,21 @@ impl RepositoriesModule {
         clock: Arc<dyn Clock>,
         http: RepoHttp,
     ) -> Self {
+        let views = RepositoryViews {
+            blob_stores: Arc::clone(&blob_stores),
+            rbac,
+            clock: Arc::clone(&clock),
+            base_url: http.base_url,
+            fallback_scheme: super::public_url::fallback_scheme(http.require_https),
+            anonymous_enabled: http.anonymous_enabled,
+        };
         Self {
             state: RepoApi {
                 repositories,
                 blob_stores,
-                rbac,
+                views,
                 audit,
                 clock,
-                base_url: http.base_url,
-                fallback_scheme: super::public_url::fallback_scheme(http.require_https),
-                anonymous_enabled: http.anonymous_enabled,
                 upstream: http.upstream,
                 scans: None,
                 blobs: None,
@@ -143,12 +150,9 @@ impl RouteModule for RepositoriesModule {
 struct RepoApi {
     repositories: Arc<dyn RepositoryRepo>,
     blob_stores: Arc<dyn BlobStoreRepo>,
-    rbac: Arc<dyn RbacChecker>,
+    views: RepositoryViews,
     audit: Arc<dyn AuditSink>,
     clock: Arc<dyn Clock>,
-    base_url: Option<Url>,
-    fallback_scheme: &'static str,
-    anonymous_enabled: bool,
     upstream: UpstreamUrlPolicy,
     scans: Option<Arc<dyn ScanRepo>>,
     blobs: Option<Arc<dyn BlobRepo>>,
@@ -222,127 +226,10 @@ struct GroupBody {
 }
 
 #[derive(Serialize)]
-struct Page<T> {
-    items: Vec<T>,
-    next: Option<String>,
+pub(super) struct Page<T> {
+    pub(super) items: Vec<T>,
+    pub(super) next: Option<String>,
 }
-
-#[derive(Serialize)]
-struct RepositoryView {
-    id: RepositoryId,
-    name: RepoName,
-    format: RepoFormat,
-    repo_type: RepoType,
-    blob_store_id: BlobStoreId,
-    write_policy: WritePolicy,
-    allow_anonymous: bool,
-    online: bool,
-    quota_bytes: Option<u64>,
-    cleanup_policy_ids: Vec<rustryx_core::ids::CleanupPolicyId>,
-    routing_rule_id: Option<rustryx_core::ids::RoutingRuleId>,
-    proxy: Option<ProxyView>,
-    group: Option<GroupConfig>,
-    format_config: serde_json::Value,
-    #[serde(with = "rustryx_core::rfc3339")]
-    created_at: OffsetDateTime,
-    #[serde(with = "rustryx_core::rfc3339")]
-    updated_at: OffsetDateTime,
-    blob_store: StoreRef,
-    url: String,
-    cleanup_policies: Vec<Named>,
-    routing_rule: Option<Named>,
-    stats: Option<Stats>,
-    /// Present when the caller asked for `include=stats`.
-    health: Option<HealthView>,
-    permissions: Permissions,
-    upstream: Option<Quiet>,
-    anonymous_effective: bool,
-}
-
-#[derive(Serialize)]
-struct ProxyView {
-    remote_url: String,
-    auth: Option<RedactedAuth>,
-    content_max_age_secs: u64,
-    metadata_max_age_secs: u64,
-    negative_cache_ttl_secs: u64,
-    max_concurrent_upstream: u32,
-    registry_id: Option<rustryx_core::ids::RegistryId>,
-    ca_certificate_ids: Vec<rustryx_core::ids::TrustedCertificateId>,
-    namespace_allowlist: Vec<String>,
-    bandwidth_limit_kbps: Option<u32>,
-}
-
-#[derive(Serialize)]
-struct RedactedAuth {
-    username: String,
-    password_set: bool,
-}
-
-#[derive(Serialize)]
-struct StoreRef {
-    id: BlobStoreId,
-    name: String,
-    kind: BlobStoreKind,
-}
-
-#[derive(Serialize)]
-struct Named {
-    id: String,
-    name: String,
-}
-
-#[derive(Serialize)]
-struct Stats {
-    component_count: u64,
-    asset_count: u64,
-    size_bytes: u64,
-    #[serde(with = "rustryx_core::rfc3339")]
-    as_of: OffsetDateTime,
-}
-
-#[derive(Serialize)]
-struct HealthView {
-    scanned: bool,
-    component_count: u64,
-    scanned_components: u64,
-    critical: u64,
-    severe: u64,
-    moderate: u64,
-    licenses: LicenseBuckets,
-    #[serde(with = "rustryx_core::rfc3339::option")]
-    scanned_at: Option<OffsetDateTime>,
-}
-
-fn health_view(health: &RepositoryHealth) -> HealthView {
-    HealthView {
-        scanned: health.scanned,
-        component_count: health.component_count,
-        scanned_components: health.scanned_components,
-        critical: health.critical,
-        severe: health.severe,
-        moderate: health.moderate,
-        licenses: health.licenses,
-        scanned_at: health.scanned_at,
-    }
-}
-
-#[derive(Serialize)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "the five flags are the API contract, not a state machine"
-)]
-struct Permissions {
-    browse: bool,
-    read: bool,
-    write: bool,
-    delete: bool,
-    admin: bool,
-}
-
-/// Placeholder so `upstream` serializes as `null` until proxy health exists.
-#[derive(Serialize)]
-struct Quiet;
 
 async fn list(
     State(api): State<RepoApi>,
@@ -350,7 +237,7 @@ async fn list(
     ApiQuery(query): ApiQuery<ListQuery>,
     headers: HeaderMap,
 ) -> Result<Json<Page<RepositoryView>>, ApiError> {
-    let origin = public_origin(&api, &headers)?;
+    let origin = api.views.public_origin(&headers)?;
     let (rows, next) = visible(&api, &principal, &query).await?;
     let with_stats = wants_stats(&query);
     let health = if with_stats {
@@ -368,10 +255,9 @@ async fn list(
         let row = health.get(&repository.id);
         let counted = content.get(&repository.id).copied().unwrap_or_default();
         items.push(
-            view(
-                &api, &principal, repository, &origin, with_stats, row, counted,
-            )
-            .await?,
+            api.views
+                .view(&principal, repository, &origin, with_stats, row, counted)
+                .await?,
         );
     }
     Ok(Json(Page { items, next }))
@@ -388,20 +274,21 @@ async fn get_one(
     ApiPath(path): ApiPath<NamePath>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let origin = public_origin(&api, &headers)?;
+    let origin = api.views.public_origin(&headers)?;
     let repository = load_visible(&api, &principal, &path.name).await?;
     let health = health_by_id(&api).await?;
     let content = content_by_id(&api, std::slice::from_ref(&repository)).await?;
-    let body = view(
-        &api,
-        &principal,
-        &repository,
-        &origin,
-        true,
-        health.get(&repository.id),
-        content.get(&repository.id).copied().unwrap_or_default(),
-    )
-    .await?;
+    let body = api
+        .views
+        .view(
+            &principal,
+            &repository,
+            &origin,
+            true,
+            health.get(&repository.id),
+            content.get(&repository.id).copied().unwrap_or_default(),
+        )
+        .await?;
     let mut response = Json(body).into_response();
     let etag = format!("\"{}\"", repository.updated_at.unix_timestamp());
     if let Ok(value) = http::HeaderValue::from_str(&etag) {
@@ -418,7 +305,7 @@ async fn create(
     ApiJson(body): ApiJson<CreateBody>,
 ) -> Result<Response, ApiError> {
     // The address is checked before anything is written: an invalid `Host` creates nothing.
-    let origin = public_origin(&api, &headers)?;
+    let origin = api.views.public_origin(&headers)?;
     let repository = build(&api, body).await?;
     match api.repositories.create(&repository).await {
         Ok(()) => {}
@@ -435,16 +322,17 @@ async fn create(
     caller
         .record(api.audit.as_ref(), api.clock.now(), change)
         .await?;
-    let body = view(
-        &api,
-        caller.principal(),
-        &repository,
-        &origin,
-        false,
-        None,
-        ContentStats::default(),
-    )
-    .await?;
+    let body = api
+        .views
+        .view(
+            caller.principal(),
+            &repository,
+            &origin,
+            false,
+            None,
+            ContentStats::default(),
+        )
+        .await?;
     let mut response = (http::StatusCode::CREATED, Json(body)).into_response();
     let location = format!("/api/v1/repositories/{}", repository.name);
     if let Ok(value) = http::HeaderValue::from_str(&location) {
@@ -469,7 +357,7 @@ async fn visible(
     rows.retain(|repository| matches_query(repository, query));
     let mut kept = Vec::new();
     for repository in rows {
-        if may_browse(api, principal, &repository).await? {
+        if api.views.may_browse(principal, &repository).await? {
             kept.push(repository);
         }
     }
@@ -525,19 +413,32 @@ fn page(
             .iter()
             .position(|repository| repository.name.as_str() == after)
         else {
-            return Err(ApiError::bad_request(
-                "invalid_page_token",
-                "The page token is malformed or was issued for another request",
-            ));
+            return Err(invalid_page_token());
         };
         rows = rows.split_off(position.saturating_add(1));
     }
+    Ok(first_page(rows, limit))
+}
+
+/// The first `limit` rows and the token of the page after them: the name of the last row.
+pub(super) fn first_page(
+    mut rows: Vec<Repository>,
+    limit: usize,
+) -> (Vec<Repository>, Option<String>) {
     let more = rows.len() > limit;
     rows.truncate(limit);
     let next = more
         .then(|| rows.last().map(|repository| repository.name.to_string()))
         .flatten();
-    Ok((rows, next))
+    (rows, next)
+}
+
+/// 400 for an `after` this list did not hand out.
+pub(super) fn invalid_page_token() -> ApiError {
+    ApiError::bad_request(
+        "invalid_page_token",
+        "The page token is malformed or was issued for another request",
+    )
 }
 
 async fn load_visible(
@@ -548,7 +449,7 @@ async fn load_visible(
     let Some(repository) = api.repositories.get_by_name(name).await? else {
         return Err(ApiError::route_not_found());
     };
-    if may_browse(api, principal, &repository).await? {
+    if api.views.may_browse(principal, &repository).await? {
         Ok(repository)
     } else {
         Err(ApiError::route_not_found())
@@ -747,141 +648,6 @@ async fn content_by_id(
     };
     let ids: Vec<RepositoryId> = rows.iter().map(|repository| repository.id).collect();
     Ok(components.repository_stats(&ids).await?)
-}
-
-async fn view(
-    api: &RepoApi,
-    principal: &Principal,
-    repository: &Repository,
-    origin: &str,
-    with_stats: bool,
-    health: Option<&RepositoryHealth>,
-    content: ContentStats,
-) -> Result<RepositoryView, ApiError> {
-    let store = api
-        .blob_stores
-        .get(repository.blob_store_id)
-        .await?
-        .ok_or_else(|| ApiError::internal("repository blob store is missing"))?;
-    let admin = admin_of(api, principal).await?;
-    let permissions = permissions_of(api, principal, repository, admin).await?;
-    Ok(RepositoryView {
-        id: repository.id,
-        name: repository.name.clone(),
-        format: repository.format,
-        repo_type: repository.repo_type,
-        blob_store_id: repository.blob_store_id,
-        write_policy: repository.write_policy,
-        allow_anonymous: repository.allow_anonymous,
-        online: repository.online,
-        quota_bytes: repository.quota_bytes,
-        cleanup_policy_ids: repository.cleanup_policy_ids.clone(),
-        routing_rule_id: repository.routing_rule_id,
-        proxy: repository.proxy.as_ref().map(proxy_view),
-        group: repository.group.clone(),
-        format_config: repository.format_config.clone(),
-        created_at: repository.created_at,
-        updated_at: repository.updated_at,
-        blob_store: StoreRef {
-            id: store.id,
-            name: store.name,
-            kind: store.kind,
-        },
-        url: format!("{origin}/repository/{}/", repository.name),
-        cleanup_policies: Vec::new(),
-        routing_rule: None,
-        stats: with_stats.then(|| Stats {
-            component_count: content.components,
-            asset_count: content.assets,
-            size_bytes: content.size_bytes,
-            as_of: api.clock.now(),
-        }),
-        health: with_stats.then(|| {
-            health_view(
-                &health
-                    .cloned()
-                    .unwrap_or_else(|| RepositoryHealth::unscanned(repository.id)),
-            )
-        }),
-        permissions,
-        upstream: None,
-        anonymous_effective: repository.allow_anonymous && api.anonymous_enabled,
-    })
-}
-
-fn proxy_view(proxy: &ProxyConfig) -> ProxyView {
-    ProxyView {
-        remote_url: proxy.remote_url.clone(),
-        auth: proxy.auth.as_ref().map(|auth| RedactedAuth {
-            username: auth.username.clone(),
-            password_set: true,
-        }),
-        content_max_age_secs: proxy.content_max_age_secs,
-        metadata_max_age_secs: proxy.metadata_max_age_secs,
-        negative_cache_ttl_secs: proxy.negative_cache_ttl_secs,
-        max_concurrent_upstream: proxy.max_concurrent_upstream,
-        registry_id: proxy.registry_id,
-        ca_certificate_ids: proxy.ca_certificate_ids.clone(),
-        namespace_allowlist: proxy.namespace_allowlist.clone(),
-        bandwidth_limit_kbps: proxy.bandwidth_limit_kbps,
-    }
-}
-
-fn public_origin(api: &RepoApi, headers: &HeaderMap) -> Result<String, ApiError> {
-    super::public_url::origin(api.base_url.as_ref(), api.fallback_scheme, headers)
-}
-
-async fn may_browse(
-    api: &RepoApi,
-    principal: &Principal,
-    repository: &Repository,
-) -> Result<bool, ApiError> {
-    if admin_of(api, principal).await? {
-        return Ok(true);
-    }
-    allow(api, principal, repository, Action::Browse).await
-}
-
-async fn permissions_of(
-    api: &RepoApi,
-    principal: &Principal,
-    repository: &Repository,
-    admin: bool,
-) -> Result<Permissions, ApiError> {
-    if admin {
-        return Ok(Permissions {
-            browse: true,
-            read: true,
-            write: true,
-            delete: true,
-            admin: true,
-        });
-    }
-    Ok(Permissions {
-        browse: allow(api, principal, repository, Action::Browse).await?,
-        read: allow(api, principal, repository, Action::Read).await?,
-        write: allow(api, principal, repository, Action::Write).await?,
-        delete: allow(api, principal, repository, Action::Delete).await?,
-        admin: false,
-    })
-}
-
-async fn admin_of(api: &RepoApi, principal: &Principal) -> Result<bool, ApiError> {
-    api.rbac.is_admin(principal).await.map_err(ApiError::from)
-}
-
-async fn allow(
-    api: &RepoApi,
-    principal: &Principal,
-    repository: &Repository,
-    action: Action,
-) -> Result<bool, ApiError> {
-    let resource = ResourceRef::for_repository(repository, "");
-    match api.rbac.check(principal, action, &resource).await {
-        Ok(Decision::Allow) => Ok(true),
-        Ok(Decision::Deny) => Ok(false),
-        Err(error) => Err(ApiError::from(error)),
-    }
 }
 
 fn invalid(message: &str) -> ApiError {
