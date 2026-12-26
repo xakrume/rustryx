@@ -22,7 +22,7 @@ export function Table({ className, label, containerClassName, ...props }: TableP
       // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users must be able to scroll the region
       tabIndex={0}
       className={cn(
-        'relative w-full overflow-auto rounded-lg border border-border bg-card shadow-xs',
+        'relative w-full overflow-auto rounded-lg border border-border bg-card',
         containerClassName,
       )}
     >

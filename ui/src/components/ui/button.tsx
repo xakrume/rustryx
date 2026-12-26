@@ -5,8 +5,10 @@ import type { ComponentProps } from 'react'
 import { cn } from '@/lib/utils'
 
 /**
- * Squared off with a 6px corner. Primary actions use the accent token. Hover only changes
- * brightness or a quiet fill: a transform on hover shifts layout under the pointer.
+ * A 6px corner and no shadow. The primary action is the accent fill; the everyday button
+ * (outline) is a pale gray fill with a hairline edge, which is decoration: its text names it.
+ * Hover only changes brightness or the fill: a transform on hover shifts layout under the
+ * pointer.
  * Height comes from --control-h, so density and the 44px touch minimum apply everywhere.
  * The pointer cursor is explicit: Tailwind 4 does not set it on buttons.
  */
@@ -15,17 +17,16 @@ export const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default:
-          'bg-accent text-on-accent shadow-xs hover:brightness-[0.92] dark:hover:brightness-110',
+        default: 'bg-accent text-on-accent hover:brightness-[0.92] dark:hover:brightness-110',
         secondary: 'bg-secondary text-on-secondary hover:brightness-95 dark:hover:brightness-125',
-        outline: 'border border-input bg-card text-foreground shadow-xs hover:bg-muted',
+        outline: 'border border-border bg-muted text-foreground hover:bg-secondary',
         ghost: 'text-foreground hover:bg-foreground/[0.06] dark:hover:bg-foreground/10',
         destructive:
-          'bg-destructive text-on-destructive shadow-xs hover:brightness-[0.92] dark:hover:brightness-110',
+          'bg-destructive text-on-destructive hover:brightness-[0.92] dark:hover:brightness-110',
         link: 'rounded-sm px-0 text-link underline-offset-4 hover:underline active:brightness-100',
       },
       size: {
-        default: 'h-(--control-h) px-3.5',
+        default: 'h-(--control-h) px-3',
         sm: 'h-[calc(var(--control-h)-0.25rem)] px-2.5 text-[0.8125rem]',
         icon: 'size-(--control-h)',
       },

@@ -80,7 +80,7 @@ test.describe('shell smoke test (mock backend, production CSP)', () => {
     await page.getByRole('menuitemradio', { name: 'Dark' }).click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor)
-    expect(background).toBe('rgb(12, 19, 34)')
+    expect(background).toBe('rgb(13, 17, 23)')
     await page.reload()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
   })

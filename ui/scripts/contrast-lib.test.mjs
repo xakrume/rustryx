@@ -39,7 +39,7 @@ describe('design tokens', () => {
 
   it('must_not_pass_a_low_contrast_pair', () => {
     // A light blue such as #5eb0ff with white text is about 2.2:1: the checker has to reject it.
-    const broken = tokensCss.replace('--color-accent: #1554d1;', '--color-accent: #5eb0ff;')
+    const broken = tokensCss.replace('--color-accent: #0969da;', '--color-accent: #5eb0ff;')
     const { results } = evaluate(broken)
     const bad = results.filter((r) => !r.pass && r.theme === 'light' && r.fg === 'on-accent')
     expect(bad).toHaveLength(1)
@@ -49,8 +49,8 @@ describe('design tokens', () => {
     const extra = tokensCss
       .replace('@theme {', '@theme {\n  --color-mystery: #123456;')
       .replace(
-        '--color-background: #0c1322;',
-        '--color-background: #0c1322;\n  --color-mystery: #654321;',
+        '--color-background: #0d1117;',
+        '--color-background: #0d1117;\n  --color-mystery: #654321;',
       )
     const { errors } = evaluate(extra)
     expect(errors.some((e) => e.includes('--color-mystery'))).toBe(true)

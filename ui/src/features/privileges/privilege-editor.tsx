@@ -217,7 +217,7 @@ function KindField({
   ] as const
   return (
     <fieldset className="space-y-2">
-      <legend className="text-sm font-medium">{t('privileges.editor.kind')}</legend>
+      <legend className="text-sm font-semibold">{t('privileges.editor.kind')}</legend>
       {options.map(([value, label, hint, disabled]) => (
         <div key={value} className="flex items-start gap-2">
           <input
