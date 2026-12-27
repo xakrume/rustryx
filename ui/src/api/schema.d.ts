@@ -1188,7 +1188,9 @@ export interface paths {
         };
         /**
          * List components
-         * @description Components of repositories the caller may browse (content selectors are evaluated per item, so a page may hold fewer items than `limit`). Exact filters; use the search endpoints for text queries across repositories.
+         * @description Components of one repository; `repository` is required (400 `invalid_query`). A repository of which no grant covers anything is 404, like one that does not exist. Exact filters; use the search endpoints for text queries across repositories.
+         *
+         *     Where the caller holds less than the whole repository (a content selector, a project role), every file is checked by its path. A component is listed only when the caller may browse at least one of its files, and `asset_count` and `size_bytes` cover those files alone. The format coordinate is not known here, so a selector that asks for one does not match. A page may then hold fewer items than `limit`. `next` is the position of the last component of the page. It is null when the request found that no further component the caller may browse follows. One request reads a limited number of components and of their files (10000 files), so a page can end early with `next` set. When too many components outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the listing with a filter.
          */
         get: operations["listComponents"];
         put?: never;
@@ -1218,7 +1220,9 @@ export interface paths {
         };
         /**
          * Get a component
-         * @description Get a component. Needs `repo.browse(R)`.
+         * @description Get a component with its files. Needs `repo.browse(R)`. A component of a repository the caller may not browse is 404, like one that does not exist.
+         *
+         *     Where the caller holds less than the whole repository (a content selector, a project role), every file is checked by its path. `assets`, `asset_count`, `size_bytes` and `assets_truncated` cover only the files the caller may browse, and a component without such a file is 404 too. The format coordinate is not known here, so a selector that asks for one does not match.
          */
         get: operations["getComponent"];
         put?: never;
@@ -1286,7 +1290,13 @@ export interface paths {
         };
         /**
          * List one folder of a repository
-         * @description Lazy tree: one level per call. Content selectors that are plain prefixes are applied by prefix containment (a folder is visible when some permitted asset lies under it); other selectors are evaluated on the children of the page. Group repositories merge the members the caller may browse (first wins on a path conflict) and name the serving member; any other member adds no file, no folder and no name. Proxy repositories show cached content only. OCI repositories have no path tree: 409 `unsupported_for_format`, use `GET /components`.
+         * @description Lazy tree: one level per call. Proxy repositories show cached content only. OCI repositories have no path tree: 409 `unsupported_for_format`, use `GET /components`.
+         *
+         *     Where the caller holds less than the whole repository (a content selector, a project role), every file is checked by its path. A file the caller may not browse is left out, and a folder shows only when a file the caller may browse lies under it; a folder with none is an empty page, like one that does not exist. The format coordinate of a file is not known here, so a selector that asks for one does not match and the file stays hidden. A repository of which no grant covers anything is 404, like one that does not exist.
+         *
+         *     Group repositories merge the members the caller may browse and name the serving member; any other member adds no file, no folder and no name. A file of a member shows when the caller may browse its path both in the member and in the group; on a path several members have, the first one whose file shows wins.
+         *
+         *     The tree is built from at most 2000 files under the folder per repository or group member. Files that are left out do not count, but one request passes over a limited number of them (10000 rows read per repository or group member), so files behind more hidden ones may be missing; open a deeper folder to reach them.
          */
         get: operations["getRepositoryTree"];
         put?: never;
@@ -15399,6 +15409,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];
