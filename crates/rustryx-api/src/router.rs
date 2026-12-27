@@ -37,8 +37,7 @@ use crate::layers::{
     panic_response, request_timeout, security_headers, shed_response,
 };
 use crate::rate_limit::{
-    AUTH_FAILURE_BURST, AUTH_FAILURE_PER_MINUTE, FailureGuardState, LimitState, RateLimiter,
-    auth_failure_guard, rate_limit,
+    FailureGuardState, LimitState, RateLimiter, auth_failure_guard, rate_limit,
 };
 use crate::request_id::request_id_layer;
 use crate::routes::{RouteCatalog, RouteSet};
@@ -154,16 +153,12 @@ impl RouterBuilder {
         });
 
         // Shares the on/off switch of the rate limit but has its own, slowly refilling
-        // bucket per client address (see `auth_failure_guard`).
-        let guard = state.settings().rate_limit.map(|_| {
-            FailureGuardState::new(
-                Arc::new(RateLimiter::per_minute(
-                    AUTH_FAILURE_PER_MINUTE,
-                    AUTH_FAILURE_BURST,
-                )),
-                state.metrics().cloned(),
-            )
-        });
+        // bucket per client address (see `auth_failure_guard`). The limiter is the one of the
+        // state, so that a handler that verifies a password from a request body counts in the
+        // same buckets as the guard.
+        let guard = state
+            .auth_failure_limiter()
+            .map(|limiter| FailureGuardState::new(Arc::clone(limiter), state.metrics().cloned()));
 
         // The 405 handler is set per group, before the group's layers are applied, so
         // that those layers wrap it: a CORS preflight (an `OPTIONS` request that no

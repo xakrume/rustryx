@@ -19,6 +19,7 @@ use crate::client_ip::ClientIp;
 use crate::error::ApiError;
 use crate::extract::ApiJson;
 use crate::https::is_https;
+use crate::rate_limit::BodyPasswordBudget;
 use crate::request_id::RequestId;
 use crate::session::SessionManager;
 
@@ -77,6 +78,16 @@ pub(super) fn user_ref(principal: &Principal) -> Option<UserRef> {
 /// HTTP is as readable on the wire as one in an `Authorization` header, and this endpoint is the
 /// one a browser form uses. The refusal comes before the Origin check and before any
 /// authenticator is called, so it cannot be used to guess passwords either.
+///
+/// Third comes the failure limit of the client address ([`BodyPasswordBudget`]). The guard around
+/// the middleware reads the `Authorization` header only, and this password is in the body, so it
+/// is counted here, in the same bucket: an address that has no failed credential check left is
+/// answered 429 `rate_limited` before the chain is called, and no audit row is written, because
+/// no attempt was made. A refused credential (wrong password, unknown user, disabled account, a
+/// token as the password) takes a token from the address; an outage, an overload and a lockout
+/// do not, and neither do the HTTPS and Origin refusals. A body has nothing the guard could
+/// remember as a good credential, so once other failures have spent the budget of an address, a
+/// correct password from it waits for the refill too. Sessions that are open are not affected.
 pub(super) async fn login(
     State(api): State<AuthApi>,
     parts: Parts,
@@ -96,6 +107,7 @@ pub(super) async fn login(
         tracing::info!("login refused: the Origin is not the service origin");
         return Err(ApiError::csrf_rejected());
     }
+    let budget = BodyPasswordBudget::admit(&api.app, &parts).await?;
     let sessions = sessions_or_unavailable(&api)?;
     let Some(authenticator) = api.app.authenticator() else {
         return Err(ApiError::unavailable("authentication_unavailable")
@@ -103,6 +115,7 @@ pub(super) async fn login(
     };
     let ip = client_ip(&parts);
     let fail = |error: AuthError| async {
+        budget.failed(&error).await;
         api.record_best_effort(Entry {
             kind: AuditKind::LoginFailure,
             action: "auth.login",
@@ -213,5 +226,7 @@ pub(super) async fn logout(State(api): State<AuthApi>, parts: Parts) -> Result<R
     Ok(response)
 }
 
+#[cfg(test)]
+mod limit_tests;
 #[cfg(test)]
 mod tests;

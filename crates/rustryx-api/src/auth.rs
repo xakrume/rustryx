@@ -14,8 +14,20 @@
 //! Rules that hold on every path through this module:
 //!
 //! - No credential means anonymous. A header that is present but unusable (unknown scheme,
-//!   malformed, duplicated) is a 401, never anonymous: a client that tried to authenticate must
-//!   not be silently downgraded to a weaker identity.
+//!   malformed, duplicated) or that the chain refuses is a 401, never anonymous: a client that
+//!   tried to authenticate must not be silently downgraded to a weaker identity.
+//! - The one exception: a request that signs in with a password in its body. The composition
+//!   root names those requests ([`AppState::with_body_sign_in`]); this crate does not know
+//!   them. Their client sends along the token it still holds, and a dead token must not keep
+//!   its user from signing in again. So when such a request carries a `Bearer` that the chain
+//!   refuses as a credential (unknown, invalid, expired, revoked, of a disabled account: the
+//!   failures that answer 401), the bearer is ignored and the request goes on as anonymous,
+//!   marked with [`RejectedBearer`]. The route must then verify the password in the body or
+//!   answer 401: it never serves a marked request as an anonymous one. The failed attempt is
+//!   still counted, and the refused bearer never becomes a known good credential of its
+//!   address (`rate_limit.rs`). Nothing else is ignored. A `Basic` header, a header that does
+//!   not parse, a dependency failure (503), a lockout and a missing authenticator answer on
+//!   these requests as on every other one.
 //! - Credentials are read from the `Authorization` header and the session cookie only. A token
 //!   in the query string is ignored, because URLs end up in logs, proxies and history.
 //! - Credentials presented while no authenticator is wired are a 503, never accepted.
@@ -53,7 +65,7 @@ use rustryx_observability::MetricsHandle;
 use tracing::Span;
 
 use crate::client_ip::ClientIp;
-use crate::error::ApiError;
+use crate::error::{ApiError, refuses_credential};
 use crate::https::is_https;
 use crate::request_id::RequestId;
 use crate::session::{CSRF_HEADER, CookieSession, SESSION_COOKIE, SessionManager, SessionProblem};
@@ -143,11 +155,27 @@ pub(crate) struct SessionLost(pub(crate) SessionProblem);
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveSession(pub(crate) CookieSession);
 
+/// Marks a request whose `Authorization: Bearer` the chain refused and which went on as an
+/// anonymous one all the same, because it signs in with a password in its body (the exception
+/// in the rules of this module).
+///
+/// On the request it tells the route that the client did present a credential, and that it was
+/// refused: the route verifies the password in the body or answers 401, and must not serve the
+/// request as an anonymous one. The middleware puts the same mark on the response, where it
+/// tells the guard of failed credentials that the header did not pass authentication, whatever
+/// the status says.
+///
+/// Only the middleware makes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RejectedBearer(());
+
 /// What the credential of a request resolved to.
 struct Resolved {
     principal: Principal,
     session: Option<CookieSession>,
     lost: Option<SessionProblem>,
+    /// The request carried a bearer that was refused and ignored ([`RejectedBearer`]).
+    rejected_bearer: bool,
 }
 
 impl Resolved {
@@ -156,6 +184,14 @@ impl Resolved {
             principal: Principal::anonymous(),
             session: None,
             lost: None,
+            rejected_bearer: false,
+        }
+    }
+
+    fn rejected_bearer() -> Self {
+        Self {
+            rejected_bearer: true,
+            ..Self::anonymous()
         }
     }
 
@@ -171,6 +207,7 @@ impl Resolved {
             principal,
             session: None,
             lost: None,
+            rejected_bearer: false,
         }
     }
 }
@@ -187,6 +224,7 @@ pub(crate) async fn authenticate(
             principal,
             session,
             lost,
+            rejected_bearer,
         }) => {
             Span::current().record("user", principal.username.as_str());
             parts.extensions.insert(principal);
@@ -196,7 +234,14 @@ pub(crate) async fn authenticate(
             if let Some(session) = &session {
                 parts.extensions.insert(ActiveSession(session.clone()));
             }
+            if rejected_bearer {
+                parts.extensions.insert(RejectedBearer(()));
+            }
             let mut response = next.run(Request::from_parts(parts, body)).await;
+            if rejected_bearer {
+                // Whatever the route answered, the header did not authenticate this request.
+                response.extensions_mut().insert(RejectedBearer(()));
+            }
             if let Some(session) = session {
                 reissue_if_due(&state, &session, &mut response).await;
             }
@@ -224,9 +269,9 @@ fn auth_context(state: &AppState, parts: &Parts) -> AuthContext {
     context.with_deadline(Instant::now() + state.settings().request_timeout)
 }
 
-async fn resolve(state: &AppState, parts: &Parts) -> Result<Resolved, ApiError> {
+/// The credential of the `Authorization` header, `Anonymous` when there is no header.
+fn header_credentials(state: &AppState, parts: &Parts) -> Result<Credentials, ApiError> {
     let credentials = match credentials_from_headers(&parts.headers) {
-        Ok(Credentials::Anonymous) => return resolve_cookie(state, parts).await,
         Ok(credentials) => credentials,
         Err(error) => {
             record_attempt(state.metrics(), None, Some(&error));
@@ -243,6 +288,35 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Resolved, ApiError> 
         record_attempt(state.metrics(), None, Some(&AuthError::InvalidCredentials));
         return Err(ApiError::https_required());
     }
+    Ok(credentials)
+}
+
+/// The answer to a header credential that did not authenticate the request. `error` is what
+/// the chain said, or `InvalidCredentials` when no member of it claimed the credential.
+///
+/// It is the 401 (or 429, 403, 503) of `error`, with the one exception of the module text: a
+/// bearer the chain refuses as a credential, on a request that signs in with a password in its
+/// body, is ignored. Whether the bearer is refused for good is read from the error alone, so
+/// an outage or a lockout never makes a caller anonymous.
+fn refused(
+    state: &AppState,
+    parts: &Parts,
+    credentials: &Credentials,
+    error: AuthError,
+) -> Result<Resolved, ApiError> {
+    let dead_bearer = matches!(credentials, Credentials::Bearer(_)) && refuses_credential(&error);
+    if dead_bearer && state.signs_in_with_body(parts) {
+        tracing::info!(%error, "refused bearer ignored: the request signs in with its body");
+        return Ok(Resolved::rejected_bearer());
+    }
+    Err(error.into())
+}
+
+async fn resolve(state: &AppState, parts: &Parts) -> Result<Resolved, ApiError> {
+    let credentials = match header_credentials(state, parts)? {
+        Credentials::Anonymous => return resolve_cookie(state, parts).await,
+        credentials => credentials,
+    };
     let Some(authenticator) = state.authenticator() else {
         return Err(ApiError::unavailable("authentication_unavailable")
             .with_source("credentials were presented but no authenticator is wired".into()));
@@ -266,11 +340,11 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Resolved, ApiError> 
             }
             let error = AuthError::InvalidCredentials;
             record_attempt(state.metrics(), None, Some(&error));
-            Err(error.into())
+            refused(state, parts, &credentials, error)
         }
         Err(failure) => {
             record_attempt_for(state.metrics(), failure.method, &failure.error);
-            Err(failure.error.into())
+            refused(state, parts, &credentials, failure.error)
         }
     }
 }
@@ -378,9 +452,8 @@ async fn verify_session(
         Ok(Some(principal)) if principal.auth_method == AuthMethod::InternalJwt => {
             record_attempt(state.metrics(), Some(principal.auth_method), None);
             Ok(Resolved {
-                principal,
                 session: Some(session),
-                lost: None,
+                ..Resolved::named(principal)
             })
         }
         // Whatever the chain made of the cookie, an internal session token is what it must be.
@@ -578,5 +651,7 @@ impl<S: Send + Sync> FromRequestParts<S> for RequestClientIp {
 
 #[cfg(test)]
 mod cookie_tests;
+#[cfg(test)]
+mod rejected_bearer_tests;
 #[cfg(test)]
 mod tests;

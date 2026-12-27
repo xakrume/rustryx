@@ -180,9 +180,9 @@ The merge and claim rules have unit tests. There is no test-server group reposit
 
 **Login.** `npm login --registry https://<host>/repository/<name>/` asks for a user name and a
 password and sends them as `PUT /-/user/org.couchdb.user:<user>` with the password in the JSON
-body and no `Authorization` header. The server verifies that password before the engine
-authorizes the request (`wiring/artifacts/npm_login.rs`), with the rules of
-`POST /api/v1/auth/login`:
+body. A first login has no `Authorization` header; a client that still holds a token for the
+registry sends that token along. The server verifies the password before the engine authorizes
+the request (`wiring/artifacts/npm_login.rs`), with the rules of `POST /api/v1/auth/login`:
 
 * over plain HTTP with `server.require_https` on it is `403 https_required` and the password is
   not tried;
@@ -191,6 +191,18 @@ authorizes the request (`wiring/artifacts/npm_login.rs`), with the rules of
   locked account is `429`;
 * the password in the body wins over the `Authorization` header. A valid old token does not turn a
   wrong password into a new token;
+* an old token that is no longer valid does not block the login. On this one request a `Bearer`
+  token that is expired, revoked or unknown is ignored and the password decides: the right one is
+  `201`, a wrong one is the `401` above. Such a request without a password in its body is `401`
+  as well, in every repository, also where anonymous callers may read. Everything else about the
+  header is as on any request: a wrong `Basic` password is `401`, and a token that could not be
+  checked (`503`) is not treated as a dead one;
+* a client address has ten failed credential checks, and one comes back every six seconds
+  (`limits.rate_limit.enabled`). Wrong passwords in the body are counted together with wrong
+  credentials in the `Authorization` header of any request. An address that has none left gets
+  `429 rate_limited` with `Retry-After` before its password is tried, also when the password is
+  correct and also when the header holds a valid token. Requests that only carry a valid token
+  are not affected;
 * a body larger than 16 KiB, or a `name` that is not the user of the URL, is `400`.
 
 A request whose body has no password still works with `Authorization: Basic`. A caller with a token
@@ -214,10 +226,9 @@ What to know as a user:
 
 * The client stores the token for one registry URL. To install from a group and publish to a hosted
   repository, sign in to both, or put one API token into `.npmrc` for both.
-* **An old token in `.npmrc` that is expired or revoked blocks the login.** The client sends it
-  along, and the server refuses an invalid `Authorization` header with `401` before it looks at the
-  route. Remove the `//<host>/repository/<name>/:_authToken=...` line from `.npmrc` and sign in
-  again.
+* An old token in `.npmrc` that is expired or revoked does not have to be removed first: sign in
+  again and the client replaces it. Until then every other command with that token is `401`,
+  `npm logout` included.
 * An account without a local or LDAP password (Keycloak) cannot use `npm login`. Create an API
   token in the UI and set it as `_authToken`.
 
@@ -230,7 +241,9 @@ counts are zero.
 
 The login and logout rules are tested over HTTP in `tests/session.rs` (the handler) and in
 `rustryx-server`, `wiring/artifacts/npm_login_tests.rs` and `npm_logout_tests.rs` (the whole path).
-A run of the real client is not among the tests.
+The dead token is in `npm_stale_token_tests.rs` and the failure limit of an address in
+`npm_address_limit_tests.rs`, next to them; what the limit does over time is tested in
+`rustryx-api` (`router/tests/body_password.rs`). A run of the real client is not among the tests.
 
 ### 2.6 Errors and headers
 
@@ -351,8 +364,10 @@ Metrics (bounded labels only, no package names): `npm_publish_total{result}`,
 * No `format_config`. No per-repository version policy.
 * Search does not rank, does not apply qualifiers other than `scope:`, and stops after
   `search_scan_limit` components. A proxy search is empty rather than forwarded.
-* An invalid or expired token in the `Authorization` header is refused before the login route, so
-  the client must drop it first (section 2.5).
+* The exception for a dead token covers `npm login` only (section 2.5). `npm logout` with a token
+  that is no longer valid is `401`, and so is `POST /api/v1/auth/login` with one in its header.
+* The login path of a repository that does not exist is `404` for a dead token, as for a request
+  without a credential.
 * No login through a browser, and none for accounts without a local or LDAP password. Keycloak
   users create an API token in the UI.
 * `_rev` does not reject a stale write. Two concurrent unpublishes are serialized by the

@@ -19,13 +19,18 @@ use std::time::Duration;
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use http::header::AUTHORIZATION;
+use http::request::Parts;
 use moka::future::Cache;
+use rustryx_core::error::AuthError;
 use rustryx_core::identity::Principal;
 use rustryx_observability::MetricsHandle;
 use tokio::time::Instant;
 
+use crate::auth::RejectedBearer;
 use crate::client_ip::ClientIp;
-use crate::error::ApiError;
+use crate::error::{ApiError, refuses_credential};
+use crate::state::AppState;
 
 /// Most distinct clients tracked at once.
 const MAX_TRACKED_CLIENTS: u64 = 100_000;
@@ -247,6 +252,19 @@ pub(crate) fn address_key(ip: IpAddr) -> ClientKey {
     }
 }
 
+/// The 429 of an address that has no failed credential check left, counted as shed.
+fn too_many_failures(metrics: Option<&MetricsHandle>, wait: Duration) -> ApiError {
+    if let Some(metrics) = metrics {
+        metrics.record_shed("auth_failure_limit");
+    }
+    ApiError::new(
+        http::StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        "Too many failed authentication attempts, slow down",
+    )
+    .with_retry_after(wait)
+}
+
 /// Wraps `authenticate` from the outside, keyed on the client address.
 ///
 /// The per-user limiter inside authentication only sees callers that already proved who
@@ -254,8 +272,18 @@ pub(crate) fn address_key(ip: IpAddr) -> ClientKey {
 /// charges the address for every request that carried credentials and was answered 401,
 /// and refuses further credentialed requests from it with 429 until the bucket refills,
 /// except credentials that verified from this address within the last ten minutes.
-/// Requests without an `Authorization` header are never charged or refused: clients
-/// such as docker, maven and npm first send an anonymous request to learn the challenge.
+///
+/// The guard reads the `Authorization` header and nothing else. A request without the
+/// header is never charged or refused here: clients such as docker, maven and npm first
+/// send an anonymous request to learn the challenge. A password that arrives in a request
+/// body is therefore counted by the handler that verifies it, in the same bucket
+/// ([`BodyPasswordBudget`]), and such a request can be refused with the same 429 with or
+/// without the header.
+///
+/// A response that carries [`RejectedBearer`] never makes its header a known good
+/// credential, whatever its status: the middleware let the request pass although the chain
+/// refused that bearer, and what answered was the password in the body.
+///
 /// Without a known peer address (in-process use) there is nothing to key on and the
 /// guard stays out of the way; the server always sets one.
 pub(crate) async fn auth_failure_guard(
@@ -263,7 +291,7 @@ pub(crate) async fn auth_failure_guard(
     request: Request,
     next: Next,
 ) -> Response {
-    let Some(credential) = request.headers().get(http::header::AUTHORIZATION) else {
+    let Some(credential) = request.headers().get(AUTHORIZATION) else {
         return next.run(request).await;
     };
     let Some(ip) = request.extensions().get::<ClientIp>().and_then(|c| c.0) else {
@@ -273,30 +301,89 @@ pub(crate) async fn auth_failure_guard(
     let fingerprint = state.fingerprint.hash_one(credential.as_bytes());
     let known = state.known_good.contains_key(&(key.clone(), fingerprint));
     if !known && let Some(wait) = state.limiter.wait_time(&key).await {
-        if let Some(metrics) = &state.metrics {
-            metrics.record_shed("auth_failure_limit");
-        }
-        return ApiError::new(
-            http::StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            "Too many failed authentication attempts, slow down",
-        )
-        .with_retry_after(wait)
-        .into_response();
+        return too_many_failures(state.metrics.as_ref(), wait).into_response();
     }
     let response = next.run(request).await;
     let status = response.status();
-    if status == http::StatusCode::UNAUTHORIZED {
-        state.limiter.charge(key).await;
-    } else if status.is_success()
+    let passed = status.is_success()
         || status.is_redirection()
         || status == http::StatusCode::FORBIDDEN
-        || status == http::StatusCode::NOT_FOUND
-    {
+        || status == http::StatusCode::NOT_FOUND;
+    if status == http::StatusCode::UNAUTHORIZED {
+        state.limiter.charge(key).await;
+    } else if passed && response.extensions().get::<RejectedBearer>().is_none() {
         // Authentication passed (the answer is about what the caller may do).
         state.known_good.insert((key, fingerprint), ()).await;
     }
     response
+}
+
+/// The failure budget of a client address, for a password that arrives in a request body.
+///
+/// `POST /api/v1/auth/login` and the routes that call
+/// [`verify_body_password`](crate::verify_body_password) take the password from the body, where
+/// [`auth_failure_guard`] does not look. Without this type one address could try one password
+/// on any number of accounts and never be refused: the login guard of the chain counts per
+/// account, and one or two tries per account do not lock anything.
+///
+/// The bucket is the one of the guard: ten failed checks at once per address, ten more per
+/// minute, shared by header credentials and body passwords. Unlike the guard, there is no
+/// memory of good credentials here, because a body has nothing the middleware could
+/// fingerprint. So an address that has spent its budget waits for the refill before any
+/// password from it is looked at, a correct one included. Sessions that are already open and
+/// tokens in the header are not affected: they never come here.
+///
+/// With the rate limit off, or without a known client address, the budget stays out of the
+/// way, like the guard.
+pub(crate) struct BodyPasswordBudget {
+    /// Where a failure of this request is charged. `None` when nothing is counted, and when
+    /// the request carries an `Authorization` header: the guard charges the 401 of such a
+    /// request, and one failed request costs one token.
+    charge: Option<(Arc<RateLimiter>, ClientKey)>,
+}
+
+impl BodyPasswordBudget {
+    /// Admits a request to the verification of its password. Call it before the authenticator
+    /// sees the password, after the refusals that are not about the password (HTTPS, Origin).
+    ///
+    /// The check ignores the `Authorization` header and the credentials the guard remembers:
+    /// a caller that holds a valid token must not be able to try passwords without a limit by
+    /// sending the token along.
+    ///
+    /// # Errors
+    /// 429 `rate_limited` with `Retry-After`, the answer of the guard: the address has no
+    /// failed check left, and the password must not be looked at.
+    pub(crate) async fn admit(state: &AppState, parts: &Parts) -> Result<Self, ApiError> {
+        let unlimited = Self { charge: None };
+        let Some(limiter) = state.auth_failure_limiter() else {
+            return Ok(unlimited);
+        };
+        let Some(ip) = parts.extensions.get::<ClientIp>().and_then(|c| c.0) else {
+            return Ok(unlimited);
+        };
+        let key = address_key(ip);
+        if let Some(wait) = limiter.wait_time(&key).await {
+            return Err(too_many_failures(state.metrics(), wait));
+        }
+        if parts.headers.contains_key(AUTHORIZATION) {
+            return Ok(unlimited);
+        }
+        Ok(Self {
+            charge: Some((Arc::clone(limiter), key)),
+        })
+    }
+
+    /// Counts the failed sign-in of the admitted request, when `error` refuses the credential:
+    /// a wrong password, an unknown user, a disabled account, a token in place of the
+    /// password. The caller answers those with 401. A lockout, an outage of a provider or of
+    /// the login guard and an overload are not the client guessing, and are not charged.
+    pub(crate) async fn failed(&self, error: &AuthError) {
+        if let Some((limiter, key)) = &self.charge
+            && refuses_credential(error)
+        {
+            limiter.charge(key.clone()).await;
+        }
+    }
 }
 
 #[cfg(test)]

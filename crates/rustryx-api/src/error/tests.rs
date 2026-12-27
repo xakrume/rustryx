@@ -710,3 +710,36 @@ fn must_not_attach_details_when_converting_an_error() {
         assert!(error.details().is_none(), "{error}");
     }
 }
+
+/// Every variant, so that the list of `refuses_credential` cannot drift from the statuses.
+#[test]
+fn the_refusals_of_a_credential_are_exactly_the_failures_answered_with_401() {
+    let lockout = AuthError::LockedOut {
+        retry_after: Duration::from_secs(60),
+    };
+    let backend = AuthError::Backend {
+        context: "verify",
+        source: "pool".into(),
+    };
+    let all = [
+        (AuthError::InvalidCredentials, true),
+        (AuthError::AccountDisabled, true),
+        (AuthError::InvalidToken("bad sig"), true),
+        (AuthError::TokenExpired, true),
+        (AuthError::TokenRevoked, true),
+        (lockout, false),
+        (AuthError::UsernameConflict, false),
+        (AuthError::GroupLookupFailed("x".into()), false),
+        (AuthError::AccessDenied("no role"), false),
+        (AuthError::ProviderUnavailable("x".into()), false),
+        (AuthError::Overloaded, false),
+        (AuthError::GuardUnavailable, false),
+        (backend, false),
+    ];
+    for (error, refusal) in all {
+        let text = format!("{error:?}");
+        assert_eq!(refuses_credential(&error), refusal, "{text}");
+        let unauthorized = ApiError::from(error).status() == StatusCode::UNAUTHORIZED;
+        assert_eq!(unauthorized, refusal, "{text}");
+    }
+}
