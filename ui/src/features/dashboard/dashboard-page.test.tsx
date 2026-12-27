@@ -2,6 +2,7 @@ import { configure, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
+import { repositories } from '@/mocks/store'
 import { renderApp } from '@/test/utils'
 
 // The first renders of a file are slow when many test files run at once.
@@ -15,6 +16,14 @@ describe('dashboard', () => {
     expect(await main.findByRole('heading', { name: 'Repositories' })).toBeInTheDocument()
     expect(main.queryByRole('heading', { name: 'Storage' })).not.toBeInTheDocument()
     expect(main.queryByRole('heading', { name: 'Recent activity' })).not.toBeInTheDocument()
+  })
+
+  it('must_not_count_a_repository_closed_to_anonymous_callers_for_an_anonymous_visitor', async () => {
+    const open = repositories.filter((r) => r.allow_anonymous).length
+    expect(open).toBeLessThan(repositories.length)
+    renderApp('/')
+    const main = within(await screen.findByRole('main'))
+    expect(await main.findByRole('link', { name: `${open} repositories` })).toBeInTheDocument()
   })
 
   it('shows an administrator storage, setup steps and recent activity', async () => {

@@ -1,8 +1,10 @@
 //! `GET /api/v1/dashboard/summary`: the numbers on the home page.
 //!
-//! Repository counts are open to every caller. Storage, recent activity and the setup
-//! checklist are for administrators (`nx-admin`), checked against the role, not against
-//! "is signed in": the audit log must not reach an ordinary account.
+//! The route is open to every caller, the numbers are not. The repository counts cover the
+//! repositories in which the caller may browse at least something, the same rule as the
+//! repository list. Storage, recent activity and the setup checklist are for administrators
+//! (`nx-admin`), checked against the role, not against "is signed in": the audit log must not
+//! reach an ordinary account.
 //!
 //! In the checklist, `set_base_url` is done when `server.base_url` is configured, and
 //! `create_token` when the calling administrator owns an active API token.
@@ -14,6 +16,7 @@ use axum::extract::State;
 use axum::routing::get;
 use rustryx_api::{ApiError, RequestPrincipal, Requires, RouteModule, RouteSet};
 use rustryx_core::identity::Principal;
+use rustryx_core::model::Repository;
 use rustryx_core::ports::{
     AuditQuery, AuditReadRepo, BlobRepo, BlobStoreRepo, Clock, PageRequest, RbacChecker,
     RepositoryRepo, TokenRepo,
@@ -22,6 +25,7 @@ use serde_json::{Map, Value, json};
 
 use super::audit_log::event_view;
 use super::catalog::token_is_active;
+use super::visibility::{Sight, sights};
 
 /// Newest audit events shown on the home page.
 const RECENT_EVENTS: u32 = 10;
@@ -100,17 +104,10 @@ async fn summary(
     State(api): State<DashboardApi>,
     RequestPrincipal(principal): RequestPrincipal,
 ) -> Result<Json<Value>, ApiError> {
-    let repos = api.repositories.list().await?;
-    let mut by_format = Map::new();
-    let mut by_type = Map::new();
-    let mut offline = 0_u64;
-    for repository in &repos {
-        if !repository.online {
-            offline += 1;
-        }
-        bump(&mut by_format, repository.format.as_str());
-        bump(&mut by_type, repository.repo_type.as_str());
-    }
+    let repositories = api.repositories.list().await?;
+    // The checklist is about the node, so it asks the whole list, before the caller's share.
+    let has_repository = !repositories.is_empty();
+    let seen = sights(api.rbac.as_ref(), &principal, repositories).await?;
     let admin = api
         .rbac
         .is_admin(&principal)
@@ -120,25 +117,41 @@ async fn summary(
         (
             Some(storage(&api).await?),
             Some(recent_activity(&api).await?),
-            Some(setup_checklist(&api, &principal, !repos.is_empty()).await?),
+            Some(setup_checklist(&api, &principal, has_repository).await?),
         )
     } else {
         (None, None, None)
     };
     Ok(Json(json!({
         "public_only": principal.is_anonymous(),
-        "repositories": {
-            "total": repos.len(),
-            "offline": offline,
-            "by_format": by_format,
-            "by_type": by_type
-        },
+        "repositories": repository_counts(&seen),
         "storage": storage,
         "recent_activity": recent_activity,
         "failed_tasks": if admin { json!([]) } else { Value::Null },
         "setup_checklist": setup_checklist,
         "degraded": if admin { json!(false) } else { Value::Null }
     })))
+}
+
+/// The counts of the repositories the caller sees. One seen in part counts like any other: the
+/// repository list shows it too.
+fn repository_counts(seen: &[(Repository, Sight)]) -> Value {
+    let mut by_format = Map::new();
+    let mut by_type = Map::new();
+    let mut offline = 0_u64;
+    for (repository, _) in seen {
+        if !repository.online {
+            offline += 1;
+        }
+        bump(&mut by_format, repository.format.as_str());
+        bump(&mut by_type, repository.repo_type.as_str());
+    }
+    json!({
+        "total": seen.len(),
+        "offline": offline,
+        "by_format": by_format,
+        "by_type": by_type
+    })
 }
 
 /// One row per blob store with the space its blob rows hold, the same number
@@ -204,5 +217,7 @@ fn bump(map: &mut Map<String, Value>, key: &str) {
     map.insert(key.to_owned(), json!(count));
 }
 
+#[cfg(test)]
+mod sight_tests;
 #[cfg(test)]
 mod tests;

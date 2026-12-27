@@ -74,6 +74,12 @@ async fn health_by_id(api: &RepoApi) -> Result<HashMap<RepositoryId, RepositoryH
     Ok(rolled)
 }
 
+/// The health of a repository; for a group, the sum over its members.
+///
+/// The sum covers every member, also one the caller may not see: whoever sees the group as a
+/// whole gets it. Nothing shows today, because a production build has no scans. Before scanning
+/// is wired this must be narrowed (#117), in one of two ways: sum only the members the caller
+/// sees as a whole, or give the sum of a group only to an administrator.
 fn rollup(
     repos: &[Repository],
     id: RepositoryId,
