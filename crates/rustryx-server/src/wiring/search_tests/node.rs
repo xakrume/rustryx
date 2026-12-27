@@ -40,6 +40,8 @@ use crate::wiring::component_listing::ComponentBudget;
 pub(super) const NOT_SECRET: &str = r#"!(path =~ "^/secret/.*")"#;
 /// Only what lies below `/public/`.
 pub(super) const PUBLIC: &str = r#"path =~ "^/public/.*""#;
+/// Files of another format: both repositories are raw, so no file can match.
+pub(super) const OTHER_FORMAT: &str = r#"format == "maven2""#;
 
 /// What an account holds: to browse and read, unless the grant says otherwise.
 #[derive(Clone, Copy)]

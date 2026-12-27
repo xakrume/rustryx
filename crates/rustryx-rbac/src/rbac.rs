@@ -30,7 +30,9 @@ use crate::metrics::{self, DecisionKind};
 use crate::path::selector_path;
 use crate::projects::Member;
 use crate::scope::TokenScopes;
-use crate::selector::{RestrictedEngine, SelectorCompileError, SelectorEngine, SelectorInput};
+use crate::selector::{
+    RestrictedEngine, SelectorCompileError, SelectorEngine, SelectorInput, SelectorScope,
+};
 use crate::state::{Builtin, State};
 
 /// Every action, for "can the principal do anything here" questions.
@@ -501,6 +503,30 @@ impl<E: SelectorEngine> Rbac<E> {
         }
     }
 
+    /// Whether a selector may match something in the repository. A missing or broken selector
+    /// and an evaluation error mean it does not; only a store failure is an error.
+    async fn selector_may_match(
+        &self,
+        id: ContentSelectorId,
+        repository: &str,
+        format: RepoFormat,
+    ) -> Result<bool, AuthError> {
+        let Some(selector) = self.state.selector(id).await? else {
+            return Ok(false);
+        };
+        let Some(program) = selector.program.as_deref() else {
+            return Ok(false);
+        };
+        let scope = SelectorScope { format, repository };
+        match self.state.engine.may_match(program, &scope) {
+            Ok(possible) => Ok(possible),
+            Err(error) => {
+                tracing::debug!(selector_id = %id, %error, "selector could not be evaluated for the repository, it does not count");
+                Ok(false)
+            }
+        }
+    }
+
     /// `only` narrows the question to one action; `None` asks for any.
     async fn is_visible(
         &self,
@@ -529,19 +555,17 @@ impl<E: SelectorEngine> Rbac<E> {
                     format: grant_format,
                     repository: grant_repository,
                 } => view_covers(*grant_format, grant_repository, repository, format),
-                // A selector that is gone or broken matches nothing, so it
-                // cannot make the repository visible. Which paths it matches is
-                // not evaluated: visibility is about the repository.
+                // Evaluated with the format and the name alone. A selector that is gone,
+                // broken or false whatever the path cannot make the repository visible;
+                // what depends on the path or the coordinate counts as a match.
                 PrivilegeGrant::RepositoryContentSelector {
                     repository: grant_repository,
                     selector_id,
                 } => {
                     repository_matches(grant_repository, repository)
                         && self
-                            .state
-                            .selector(*selector_id)
+                            .selector_may_match(*selector_id, repository, format)
                             .await?
-                            .is_some_and(|s| s.program.is_some())
                 }
                 // Application grants name no repository and an unknown grant cannot be
                 // evaluated: neither makes a repository visible.

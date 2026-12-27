@@ -6,15 +6,16 @@ mod native;
 mod node;
 mod routes;
 
-use node::{Account, Grant, NOT_SECRET, Node, PUBLIC};
+use node::{Account, Grant, NOT_SECRET, Node, OTHER_FORMAT, PUBLIC};
 use serde_json::Value;
 
 use super::assets::ScanBudget;
 use super::component_listing::ComponentBudget;
 
 /// One account for each kind of caller of `first`; `both` also holds the whole of `second`, and
-/// `reader` may read `first`, browse nothing of it, and holds the whole of `second`.
-const CALLERS: [Account; 6] = [
+/// `reader` may read `first`, browse nothing of it, and holds the whole of `second`. The
+/// selector of `other-format` can match no file of `first`.
+const CALLERS: [Account; 7] = [
     ("not-secret", &[Grant::Part("first", NOT_SECRET)]),
     ("public-only", &[Grant::Part("first", PUBLIC)]),
     ("whole", &[Grant::Whole("first")]),
@@ -26,6 +27,7 @@ const CALLERS: [Account; 6] = [
         "reader",
         &[Grant::ReadOnly("first"), Grant::Whole("second")],
     ),
+    ("other-format", &[Grant::Part("first", OTHER_FORMAT)]),
     ("nobody", &[]),
 ];
 

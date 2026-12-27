@@ -68,15 +68,19 @@ If the store has no `nx-anonymous` role, anonymous callers get nothing.
 privilege that applies to the repository allows any action, within the token
 scopes. For anonymous callers only `browse` and `read` count, and nothing is visible while
 the global anonymous switch is off. A selector privilege counts only while its selector
-exists and compiles; which paths it matches is not evaluated. Administrators see everything
-their scopes allow. The signature carries a name and a format, so the repository's own
-`allow_anonymous` flag is not visible here (see [gaps in core](#gaps-in-rustryx-core), gap 1).
+exists and compiles and may match something in the repository: the expression is evaluated with
+the format and the repository name, and with the path and the coordinate unknown (see
+[unknown values](#unknown-values-three-valued-logic)). `format == "maven2"` therefore does not
+make a raw repository visible. Which paths match is not evaluated, so a selector that depends
+on the path or the coordinate counts even when no stored file matches it.
+Administrators see everything their scopes allow. The signature carries a name and a format, so
+the repository's own `allow_anonymous` flag is not visible here (see [gaps in core](#gaps-in-rustryx-core), gap 1).
 
 ### Failure semantics
 
 | Situation | Result |
 |---|---|
-| Selector does not compile, was deleted, or cannot be evaluated | the privilege contributes nothing; other privileges still apply |
+| Selector does not compile, was deleted, or cannot be evaluated | the privilege contributes nothing, to a decision and to visibility alike; other privileges still apply |
 | Path is not canonical (`.` or `..` segment, `//`, control character) | selector privileges do not match |
 | Store or selector lookup fails | `Err(AuthError::Backend { .. })`, never `Ok(Allow)`; callers must treat `Err` as a refusal |
 | Cached answer older than its TTL | not used; a failed reload is an error, the old answer is not served |
@@ -178,6 +182,24 @@ missing data could have had. So `!(coordinate.groupId == "evil")` does **not** g
 access to a path whose group is not known, and `coordinate.classifier != "sources"` does
 not grant a component whose classifier nobody supplied
 (`must_not_match_a_negated_comparison_on_an_unknown_classifier`).
+
+The engine answers a second question with the same logic. `SelectorEngine::may_match(program,
+scope)` takes a `SelectorScope`, the format and the repository name, and leaves the path and
+the whole coordinate unknown. Only false means "cannot match"; true and unknown both mean "may
+match". The logic is monotone (filling in an unknown value never changes a result that was
+already true or false), so an expression that is false here is false for every path:
+
+| Expression | `may_match` for the raw repository `r` |
+|---|---|
+| `format == "maven2"` | no |
+| `format == "maven2" && path.startsWith("/x")` | no |
+| `format == "maven2" \|\| path.startsWith("/x")` | yes |
+| `repository == "other"` | no |
+| `path.startsWith("/x")`, `coordinate.group == "g"` | yes |
+
+The answer grants nothing: it only decides whether a repository is shown at all, and each path
+is still decided by `evaluate`. An engine that cannot tell must answer yes. An error (a
+repository name over the input limit, the step budget) counts as no, as for `evaluate`.
 
 ### Limits (all apply when the selector is saved or loaded)
 
@@ -287,9 +309,9 @@ explicit area grant, so there is no second route to administrator rights), and a
 
 `holds_some_of_repository(principal, repository, action)` is `can_see_repository` narrowed to
 one action: true when some privilege that applies to the repository lists that action, within
-the token scopes. A selector privilege counts whichever paths it matches, as above. The
-repository is known here, so an anonymous caller holds nothing of one that is closed to
-anonymous callers. A role in the project of the repository is not looked at: `check` decides
+the token scopes. A selector privilege counts when its selector may match something in the
+repository, as above. The repository is known here, so an anonymous caller holds nothing of one
+that is closed to anonymous callers. A role in the project of the repository is not looked at: `check` decides
 it. The listings ask this question with `browse`: a caller who may only read or write in a
 repository has nothing to browse there, so the browse routes answer 404 and a search leaves
 the repository out, while `can_see_repository` still calls it visible for the choice between
@@ -623,6 +645,7 @@ Core revision 2 (docs/core-gaps.md 12 to 15) and are adopted above. Found while 
 | `tests/selector_corpus.rs` + `fixtures/selector_corpus.json` | the corpus, and that the ADR numbers match the fixture |
 | `tests/selector_limits.rs` | length, depth, regex cost, input size, step budget, unknown values, anchoring, errors |
 | `tests/selector_props.rs` | never panics on arbitrary text, token soup, regexes; differential test against a reference model; path canonicalization |
+| `tests/selector_may_match.rs` | the question without a path: what rules a repository out, and that no matching path is ever ruled out |
 | `tests/rbac_decisions.rs` | roles, nesting, grants, formats, selectors |
 | `tests/rbac_access.rs` | anonymous, token scopes, visibility, store errors |
 | `tests/rbac_anonymous.rs` | the two anonymous gates, the switch handle, no store access behind a closed gate |

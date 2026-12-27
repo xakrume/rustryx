@@ -78,9 +78,18 @@ pub struct SelectorInput<'a> {
     pub coordinate: Option<&'a Coordinate>,
 }
 
+/// What a selector sees when the question is about a repository and not about one path.
+#[derive(Debug, Clone, Copy)]
+pub struct SelectorScope<'a> {
+    /// Repository format, exposed as `format` (its canonical lowercase label).
+    pub format: RepoFormat,
+    /// Repository name, exposed as `repository`.
+    pub repository: &'a str,
+}
+
 /// Compiles and evaluates content selector expressions.
 ///
-/// Both methods are synchronous and never block, so there is nothing to cancel.
+/// All methods are synchronous and never block, so there is nothing to cancel.
 /// Implementations must be pure: the same program and input always give the
 /// same answer, because compiled programs are cached and shared between tasks.
 pub trait SelectorEngine: Send + Sync + 'static {
@@ -100,5 +109,18 @@ pub trait SelectorEngine: Send + Sync + 'static {
         &self,
         program: &Self::Program,
         input: &SelectorInput<'_>,
+    ) -> Result<bool, SelectorEvalError>;
+
+    /// Whether the selector may match something in a repository, whatever the path.
+    ///
+    /// `Ok(false)` only when no path and no coordinate can make the expression true for this
+    /// format and repository. An engine that cannot tell must answer `Ok(true)`: a wrong
+    /// `Ok(false)` hides a repository from a caller who holds a part of it. `Ok(true)` grants
+    /// nothing, each path is still decided by [`SelectorEngine::evaluate`]. Callers must treat
+    /// `Err` exactly like `Ok(false)`.
+    fn may_match(
+        &self,
+        program: &Self::Program,
+        scope: &SelectorScope<'_>,
     ) -> Result<bool, SelectorEvalError>;
 }

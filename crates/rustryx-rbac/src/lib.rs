@@ -87,5 +87,5 @@ pub use scope::{Scope, ScopeError, TokenScopes, parse_scope};
 pub use selector::{
     Program, RestrictedEngine, SELECTOR_OPERATORS, SELECTOR_VARIABLES, SelectorCompileError,
     SelectorEngine, SelectorEvalError, SelectorInput, SelectorLimits, SelectorOperator,
-    SelectorVariable,
+    SelectorScope, SelectorVariable,
 };

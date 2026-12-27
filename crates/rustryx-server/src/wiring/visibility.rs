@@ -50,7 +50,8 @@ pub(super) enum Sight {
 ///
 /// A content selector is decided per path, so the answer for the root says nothing about a
 /// file: a selector that leaves a directory out matches the root, one that names a directory
-/// does not. Such a caller gets `ByPath` whenever a grant applies to the repository at all.
+/// does not. Such a caller gets `ByPath` whenever a selector of the caller may match something in
+/// the repository, which the authorizer tells from its format and name.
 pub(super) async fn sight(
     rbac: &dyn RbacChecker,
     principal: &Principal,
