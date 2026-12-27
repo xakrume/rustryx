@@ -24,8 +24,9 @@
 //!   failures that answer 401), the bearer is ignored and the request goes on as anonymous,
 //!   marked with [`RejectedBearer`]. The route must then verify the password in the body or
 //!   answer 401: it never serves a marked request as an anonymous one. The failed attempt is
-//!   still counted, and the refused bearer never becomes a known good credential of its
-//!   address (`rate_limit.rs`). Nothing else is ignored. A `Basic` header, a header that does
+//!   still counted, the refused bearer never becomes a known good credential of its address,
+//!   and it costs the address a failed check unless the request then signs in or meets a
+//!   failure of the server (`rate_limit.rs`). Nothing else is ignored. A `Basic` header, a header that does
 //!   not parse, a dependency failure (503), a lockout and a missing authenticator answer on
 //!   these requests as on every other one.
 //! - Credentials are read from the `Authorization` header and the session cookie only. A token

@@ -282,7 +282,11 @@ fn too_many_failures(metrics: Option<&MetricsHandle>, wait: Duration) -> ApiErro
 ///
 /// A response that carries [`RejectedBearer`] never makes its header a known good
 /// credential, whatever its status: the middleware let the request pass although the chain
-/// refused that bearer, and what answered was the password in the body.
+/// refused that bearer, and what answered was the password in the body. The refused bearer
+/// was a failed credential check all the same, so such a request is charged for every 4xx
+/// answer, not for 401 alone: a login path of a repository that does not exist (404) or a
+/// login document that is refused (400) must not be a free way to present tokens. Only a
+/// request that then signed in (2xx) or met a failure of the server (5xx) costs nothing.
 ///
 /// Without a known peer address (in-process use) there is nothing to key on and the
 /// guard stays out of the way; the server always sets one.
@@ -309,9 +313,11 @@ pub(crate) async fn auth_failure_guard(
         || status.is_redirection()
         || status == http::StatusCode::FORBIDDEN
         || status == http::StatusCode::NOT_FOUND;
-    if status == http::StatusCode::UNAUTHORIZED {
+    // The middleware refused this bearer and let the request pass for the password in its body.
+    let rejected = response.extensions().get::<RejectedBearer>().is_some();
+    if status == http::StatusCode::UNAUTHORIZED || (rejected && status.is_client_error()) {
         state.limiter.charge(key).await;
-    } else if passed && response.extensions().get::<RejectedBearer>().is_none() {
+    } else if passed && !rejected {
         // Authentication passed (the answer is about what the caller may do).
         state.known_good.insert((key, fingerprint), ()).await;
     }

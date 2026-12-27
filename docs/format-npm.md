@@ -367,7 +367,8 @@ Metrics (bounded labels only, no package names): `npm_publish_total{result}`,
 * The exception for a dead token covers `npm login` only (section 2.5). `npm logout` with a token
   that is no longer valid is `401`, and so is `POST /api/v1/auth/login` with one in its header.
 * The login path of a repository that does not exist is `404` for a dead token, as for a request
-  without a credential.
+  without a credential. The dead token still costs the client address a failed credential check
+  there, as on every `4xx` answer of a login.
 * No login through a browser, and none for accounts without a local or LDAP password. Keycloak
   users create an API token in the UI.
 * `_rev` does not reject a stale write. Two concurrent unpublishes are serialized by the

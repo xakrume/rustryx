@@ -507,6 +507,7 @@ async fn must_not_remember_the_dead_token_of_a_login_as_a_good_credential() {
 
 /// The hook cannot know that a repository exists. The answer is the 404 an anonymous request
 /// gets, it tells nothing an anonymous request could not learn, and the token is not remembered.
+/// It was a failed credential check all the same: the address has nine left, not ten.
 #[tokio::test]
 async fn a_dead_token_on_the_login_path_of_an_unknown_repository_is_not_found() {
     let (node, chain) = node().await;
@@ -520,6 +521,10 @@ async fn a_dead_token_on_the_login_path_of_an_unknown_repository_is_not_found() 
     assert_eq!(anonymous.status, reply.status);
     assert_eq!(chain.passwords(), 0);
 
-    spend_the_budget(&node).await;
+    for guess in 0..9 {
+        let reply = node.whoami(&format!("ryx_guess{guess}")).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "guess {guess}");
+    }
+    assert_rate_limited(&node.whoami("ryx_guess9").await);
     assert_rate_limited(&node.whoami(&old).await);
 }

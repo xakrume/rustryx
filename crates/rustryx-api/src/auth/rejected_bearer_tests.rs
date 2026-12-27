@@ -217,7 +217,8 @@ async fn must_not_ignore_a_bearer_the_registry_hook_refuses() {
 
 /// The route of the predicate, as a route that found no password in the body would see the
 /// request: who is calling, and whether a bearer was refused. `?refuse` makes it answer 401,
-/// which is what such a route owes a marked request.
+/// which is what such a route owes a marked request. `?missing` is the 404 of a repository that
+/// does not exist and `?outage` the 503 of a chain that could not check the password.
 struct SignInRoute;
 
 impl RouteModule for SignInRoute {
@@ -231,8 +232,14 @@ impl RouteModule for SignInRoute {
 }
 
 async fn seen_by_the_route(parts: Parts) -> Result<String, ApiError> {
-    if parts.uri.query() == Some("refuse") {
-        return Err(ApiError::unauthenticated());
+    match parts.uri.query() {
+        Some("refuse") => return Err(ApiError::unauthenticated()),
+        Some("missing") => {
+            let status = StatusCode::NOT_FOUND;
+            return Err(ApiError::new(status, "not_found", "Not found"));
+        }
+        Some("outage") => return Err(ApiError::unavailable("identity_provider_unavailable")),
+        _ => {}
     }
     let marked = parts.extensions.get::<RejectedBearer>().is_some();
     let caller = parts
@@ -348,4 +355,46 @@ async fn a_refused_bearer_whose_request_ends_in_401_is_charged_to_the_address() 
     let reply = call(&router, from_peer(Method::PUT, &refuse, Some(DEAD))).await;
     assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(reply.error_code(), "rate_limited");
+}
+
+/// The answer is not 401, and the bearer was a failed credential check all the same. A login
+/// path of a repository that does not exist must not be a free way to present tokens.
+#[tokio::test(start_paused = true)]
+async fn a_refused_bearer_whose_request_ends_in_another_client_error_is_charged_too() {
+    let router = limited_router();
+    let missing = format!("{SIGN_IN}?missing");
+    for attempt in 0..10 {
+        let reply = call(&router, from_peer(Method::PUT, &missing, Some(DEAD))).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "attempt {attempt}");
+    }
+    let reply = call(&router, from_peer(Method::PUT, &missing, Some(DEAD))).await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(reply.error_code(), "rate_limited");
+
+    // A bearer that verified is not charged for the same answer: the 404 is about the route.
+    let router = limited_router();
+    for attempt in 0..15 {
+        let reply = call(&router, from_peer(Method::PUT, &missing, Some(GOOD))).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "attempt {attempt}");
+    }
+}
+
+/// A user who signs in again with an old token in the client did nothing wrong, and an outage is
+/// not the client guessing.
+#[tokio::test(start_paused = true)]
+async fn a_refused_bearer_whose_request_signs_in_or_meets_an_outage_costs_nothing() {
+    let router = limited_router();
+    let outage = format!("{SIGN_IN}?outage");
+    for attempt in 0..15 {
+        let signed_in = call(&router, from_peer(Method::PUT, SIGN_IN, Some(DEAD))).await;
+        assert_eq!(signed_in.status, StatusCode::OK, "attempt {attempt}");
+        let down = call(&router, from_peer(Method::PUT, &outage, Some(DEAD))).await;
+        assert_eq!(
+            down.status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "attempt {attempt}"
+        );
+    }
+    // Every failed check the address may have is still there.
+    spend_the_budget(&router).await;
 }
