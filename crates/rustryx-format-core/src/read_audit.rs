@@ -21,7 +21,9 @@
 //! - reads the node makes for itself ([`DownloadSource::Internal`]).
 //!
 //! The row never carries the query string or a header, so a token in a URL or in
-//! `Authorization` cannot reach it. The server wraps the sink in a redactor for everything else.
+//! `Authorization` cannot reach it. A format whose paths can hold a secret replaces it through
+//! [`crate::FormatHandler::audit_path`]. The server wraps the sink in a redactor for everything
+//! else.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,19 +84,20 @@ pub(crate) struct Attempt {
 }
 
 impl Attempt {
-    /// The attempt of a classified request, not yet authorized.
-    pub(crate) fn of(repository: &Repository, request: &ArtifactRequest) -> Self {
+    /// The attempt of a classified request, not yet authorized. `path` is the path of the request
+    /// as the format lets it be recorded.
+    pub(crate) fn of(repository: &Repository, request: &ArtifactRequest, path: &str) -> Self {
         Self {
             action: request.action,
             kind: request.kind,
-            target: format!("{}:{}", repository.name, request.path),
+            target: format!("{}:{path}", repository.name),
             authorized: false,
         }
     }
 
     /// The attempt of a request the format has not classified yet: the action follows the
-    /// method, the target is the raw path, capped.
-    pub(crate) fn raw(repository: &Repository, head: &RequestHead) -> Self {
+    /// method, the target is `path`, capped: the raw path as the format lets it be recorded.
+    pub(crate) fn raw(repository: &Repository, head: &RequestHead, path: &str) -> Self {
         let action = if matches!(head.method, Method::GET | Method::HEAD) {
             Action::Read
         } else if head.method == Method::DELETE {
@@ -102,7 +105,7 @@ impl Attempt {
         } else {
             Action::Write
         };
-        let path: String = head.path.chars().take(MAX_RAW_PATH_CHARS).collect();
+        let path: String = path.chars().take(MAX_RAW_PATH_CHARS).collect();
         Self {
             action,
             kind: ContentKind::Artifact,
@@ -505,7 +508,7 @@ mod tests {
     fn an_unclassified_request_names_its_raw_path_capped_and_its_error() {
         let mut long = head(Method::GET, Principal::anonymous());
         long.path = format!("..%2f{}", "a".repeat(2000));
-        let raw = Attempt::raw(&repository(), &long);
+        let raw = Attempt::raw(&repository(), &long, &long.path);
         assert_eq!(raw.action, Action::Read);
         assert!(raw.target.chars().count() <= MAX_RAW_PATH_CHARS + "libs:".len());
 
@@ -525,9 +528,11 @@ mod tests {
         assert_eq!(event.detail["reason"], error.code());
 
         let put = head(Method::PUT, user());
-        assert_eq!(Attempt::raw(&repository(), &put).action, Action::Write);
+        let raw = Attempt::raw(&repository(), &put, &put.path);
+        assert_eq!(raw.action, Action::Write);
         let delete = head(Method::DELETE, user());
-        assert_eq!(Attempt::raw(&repository(), &delete).action, Action::Delete);
+        let raw = Attempt::raw(&repository(), &delete, &delete.path);
+        assert_eq!(raw.action, Action::Delete);
     }
 
     #[test]

@@ -271,7 +271,7 @@ async fn described_url(router: &axum::Router, host: &str, name: &str) -> String 
     native
 }
 
-fn npm_publish_body() -> Vec<u8> {
+pub(super) fn npm_publish_body() -> Vec<u8> {
     format!(
         r#"{{"_id":"left-pad","name":"left-pad","dist-tags":{{"latest":"1.0.0"}},"versions":{{"1.0.0":{{"name":"left-pad","version":"1.0.0","_id":"left-pad@1.0.0","dist":{{"shasum":"{NPM_SHASUM}","integrity":"{NPM_INTEGRITY}","tarball":"http://elsewhere.invalid/left-pad/-/left-pad-1.0.0.tgz"}}}}}},"_attachments":{{"left-pad-1.0.0.tgz":{{"content_type":"application/octet-stream","data":"{NPM_TARBALL_BASE64}","length":17}}}}}}"#
     )

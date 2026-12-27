@@ -16,7 +16,8 @@
 //! of the conventions), so [`AuditedCaller::record`] returns [`Unrecorded`], which `?` turns into
 //! the 503 the handler answers with. The ports have no transaction that spans a change and its
 //! record: the change stays stored, and the message of the 503 says so. Only token creation takes
-//! its change back (`catalog/tokens.rs`), because nobody ever saw the secret of that token.
+//! its change back (`catalog/tokens.rs`, `npm_tokens.rs`), because nobody ever saw the secret of
+//! that token.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -61,6 +62,20 @@ impl<S: Send + Sync> FromRequestParts<S> for AuditedCaller {
 }
 
 impl AuditedCaller {
+    /// The caller of a route that has no extractor: a package client that signs in or out reaches
+    /// the token issuer through the format engine (`npm_tokens.rs`).
+    pub(super) fn of(
+        principal: Principal,
+        client_ip: Option<IpAddr>,
+        request_id: Option<String>,
+    ) -> Self {
+        Self {
+            principal,
+            client_ip,
+            request_id,
+        }
+    }
+
     /// The caller, for the decisions of the handler.
     pub(super) fn principal(&self) -> &Principal {
         &self.principal
@@ -220,6 +235,13 @@ impl Change {
             "scopes": token.scopes,
             "expires_at": token.expires_at.map(rfc3339),
         }))
+    }
+
+    /// `token.revoke`. The target is the id and the detail the name, for the same reasons as in
+    /// [`Change::token_created`].
+    pub(super) fn token_revoked(token: &ApiToken) -> Self {
+        Self::new(AuditKind::TokenChange, "token.revoke", token.id.to_string())
+            .with_detail(json!({ "name": token.name }))
     }
 }
 

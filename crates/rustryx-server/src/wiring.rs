@@ -53,6 +53,7 @@ mod if_match;
 pub mod maintenance;
 mod mutation_audit;
 mod node_status;
+mod npm_tokens;
 mod ops;
 mod project_view;
 mod projects;

@@ -363,6 +363,9 @@ fn npm(
         if anonymous { Vec::new() } else { vec![TOKEN] },
         "browse",
     )];
+    if !anonymous {
+        out.push(npm_login(url, publish.filter(|_| can_write)));
+    }
     if can_write && let Some(publish) = publish {
         out.push(snippet(
             "npm-publish",
@@ -377,6 +380,27 @@ fn npm(
         ));
     }
     out
+}
+
+/// The other way to get a token into `.npmrc`. The client stores it for one registry URL, so a
+/// group that publishes to its hosted member needs a login for each.
+fn npm_login(url: &str, publish: Option<&str>) -> Snippet {
+    let login = format!("npm login --registry {url}");
+    let content = match publish.filter(|publish| *publish != url) {
+        Some(publish) => format!("{login}\nnpm login --registry {publish}"),
+        None => login,
+    };
+    snippet(
+        "npm-login",
+        "npm",
+        "Sign in with a user name and password instead of a token",
+        "login",
+        "bash",
+        None,
+        content,
+        Vec::new(),
+        "browse",
+    )
 }
 
 fn pypi(url: &str, publish: Option<&str>, anonymous: bool, can_write: bool) -> Vec<Snippet> {
@@ -716,4 +740,40 @@ fn raw(url: &str, publish: Option<&str>, anonymous: bool, can_write: bool) -> Ve
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GROUP: &str = "https://repo.example.test/repository/npm-all/";
+    const HOSTED: &str = "https://repo.example.test/repository/npm-hosted/";
+
+    fn login_of(snippets: &[Snippet]) -> Option<&str> {
+        let login = snippets.iter().find(|snippet| snippet.id == "npm-login")?;
+        Some(login.content.as_str())
+    }
+
+    #[test]
+    fn npm_offers_the_login_next_to_the_token() {
+        let snippets = npm(HOSTED, "npm-hosted", Some(HOSTED), false, true);
+        let expected = format!("npm login --registry {HOSTED}");
+        assert_eq!(login_of(&snippets), Some(expected.as_str()));
+        assert!(snippets[0].content.contains("_authToken=<TOKEN>"));
+    }
+
+    #[test]
+    fn npm_signs_in_to_the_publish_target_only_for_a_caller_who_may_publish() {
+        let writer = npm(GROUP, "npm-all", Some(HOSTED), false, true);
+        let both = format!("npm login --registry {GROUP}\nnpm login --registry {HOSTED}");
+        assert_eq!(login_of(&writer), Some(both.as_str()));
+        let reader = npm(GROUP, "npm-all", Some(HOSTED), false, false);
+        let one = format!("npm login --registry {GROUP}");
+        assert_eq!(login_of(&reader), Some(one.as_str()));
+    }
+
+    #[test]
+    fn must_not_ask_for_a_login_where_anonymous_callers_may_read() {
+        assert!(login_of(&npm(GROUP, "npm-all", None, true, false)).is_none());
+    }
 }

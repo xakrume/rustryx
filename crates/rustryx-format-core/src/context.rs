@@ -408,6 +408,12 @@ impl FormatContext {
         self.meta.request_id.as_deref()
     }
 
+    /// Peer address of the client, if the HTTP layer knows it.
+    #[must_use]
+    pub fn client_ip(&self) -> Option<IpAddr> {
+        self.meta.client_ip
+    }
+
     /// The repository ports.
     #[must_use]
     pub fn ports(&self) -> &Ports {

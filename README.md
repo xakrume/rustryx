@@ -31,7 +31,7 @@ that table. Known gaps are in [docs/core-gaps.md](docs/core-gaps.md).
 | Formats | State |
 |---|---|
 | Maven, Helm (classic index), raw, Pub | hosted, proxy and group work |
-| npm | hosted works; proxy and group have unit tests only; `npm login` answers 501 |
+| npm | hosted works; proxy and group have unit tests only; `npm login` works with a local or LDAP password |
 | PyPI | implemented, but no test uploads, downloads or proxies a file |
 | Docker and OCI | pull and a single-request push work; `docker push` fails, because no blob store supports chunked upload yet; proxy and group are untested |
 | RPM, APT, APK | served by `rustryx-format-raw` as plain file trees, with an administrator action that syncs a proxy; no index generation, signing or metadata merge, and no end to end test |
