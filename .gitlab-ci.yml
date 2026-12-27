@@ -338,6 +338,7 @@ secret-detection:
   extends: .code-security
   # Run early so a failure in unrelated tests cannot skip this report.
   needs: []
+  cache: [] # Source scanners do not need or write the Rust build cache.
   variables:
     GIT_DEPTH: "0"
   script:
@@ -390,6 +391,7 @@ dependency-scan:
   extends: .code-security
   # Run early so a failure in unrelated tests cannot skip this report.
   needs: []
+  cache: [] # Source scanners do not need or write the Rust build cache.
   script:
     - ci/install-tool.sh trivy
     - |
