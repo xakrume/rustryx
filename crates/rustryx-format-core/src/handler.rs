@@ -1,5 +1,7 @@
 //! The contract a package format implements.
 
+use std::borrow::Cow;
+
 use async_trait::async_trait;
 use axum_core::body::Body;
 use http::Response;
@@ -76,6 +78,15 @@ pub trait FormatHandler: Send + Sync + 'static {
         req: ArtifactRequest,
         body: Body,
     ) -> Result<Response<Body>, FormatError>;
+
+    /// The path an audit record may name for a request to `path`, which is raw before the request
+    /// is classified and normalized after it.
+    ///
+    /// A format whose URLs can hold a secret returns the path without it. The default is the
+    /// path itself.
+    fn audit_path<'a>(&self, path: &'a str) -> Cow<'a, str> {
+        Cow::Borrowed(path)
+    }
 
     /// Merger for index documents when a group of this format is read. `None`
     /// means a group returns the first member's document.

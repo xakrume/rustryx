@@ -43,6 +43,7 @@ mod health;
 mod https;
 mod layers;
 mod native;
+mod password;
 mod ports;
 mod rate_limit;
 mod read_only;
@@ -76,6 +77,7 @@ pub use extract::{ApiJson, ApiPath, ApiQuery};
 pub use https::OriginPolicy;
 pub use layers::record_repo;
 pub use native::{AuthApiDeps, AuthApiSettings, NativeAuthModule, TokenPolicy};
+pub use password::{BodyPasswordRefusal, verify_body_password};
 pub use ports::{
     GroupSnapshot, IssuedSession, OidcCallback, OidcCompletion, OidcLogin, OidcLoginPort,
     OidcStart, SessionIssuer, SessionRequest, SsoRefreshRequest, SsoRefreshed, SsoSessionRefresher,

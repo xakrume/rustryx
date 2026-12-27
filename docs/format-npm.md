@@ -33,7 +33,8 @@ requirements and their tests, 6 decisions, 7 deviations and open issues, 8 runni
 | `DELETE /<package>/-/<file>.tgz/-rev/<rev>` | hosted, removes that version |
 | `GET /-/package/<package>/dist-tags`, `PUT` and `DELETE /-/package/<package>/dist-tags/<tag>` | hosted reads and writes; a group merges the `GET`; a proxy serves the part from the upstream document |
 | `GET /-/ping`, `GET /-/whoami` | supported on every repository type |
-| `PUT /-/user/org.couchdb.user:<name>`, `DELETE /-/user/token/<token>` | supported when a `TokenIssuer` is configured; otherwise `501` |
+| `PUT /-/user/org.couchdb.user:<name>`, `DELETE /-/user/token/<token>` | supported on every repository type for accounts with a local or LDAP password (section 2.5) |
+| `POST /-/v1/login` (the login through a browser) | not part of the route table (`404`); the client falls back to the password login |
 | `GET /-/v1/search` | hosted searches components; a proxy answers an empty result; a group merges member results by package name |
 | `POST /-/npm/v1/security/advisories/bulk`, `.../audits`, `.../audits/quick` | supported: an empty advisory report, never an error for a missing database |
 | Directory listings, CouchDB `_all_docs`, `npm star`, access documents, team routes | not part of the route table (`404`) |
@@ -177,20 +178,59 @@ The merge and claim rules have unit tests. There is no test-server group reposit
 `GET /-/ping` is `{}`. `GET /-/whoami` is `{"username": ...}` for an authenticated caller and
 `401` for anonymous (`npm whoami` must not print a name).
 
-`PUT /-/user/org.couchdb.user:<user>` issues a token only when all of these hold: the caller is
-already authenticated with a password (`BasicLocal` or `BasicLdap`), the URL user is that
-principal, the body is JSON no larger than 16 KiB, and if `name` is present it equals the URL
-user. The password field is not used and not logged. A token-authenticated caller (API token or
-OIDC) is `403`: a token must not mint another token. Anonymous is `401`. A document that is not
-JSON or names someone else is `400`. With no `TokenIssuer`, login and logout answer `501` and
-`{"code":"not_configured"}`. A successful login is `201` with `ok`, `id`, a fixed `rev` string
-and `token`. Logout deletes through the issuer and is `{"ok":true}`.
+**Login.** `npm login --registry https://<host>/repository/<name>/` asks for a user name and a
+password and sends them as `PUT /-/user/org.couchdb.user:<user>` with the password in the JSON
+body and no `Authorization` header. The server verifies that password before the engine
+authorizes the request (`wiring/artifacts/npm_login.rs`), with the rules of
+`POST /api/v1/auth/login`:
+
+* over plain HTTP with `server.require_https` on it is `403 https_required` and the password is
+  not tried;
+* a wrong password, an unknown user, a disabled account and an API token in place of the password
+  are the same `401`. The login guard counts the failure and the audit log gets `auth.login`. A
+  locked account is `429`;
+* the password in the body wins over the `Authorization` header. A valid old token does not turn a
+  wrong password into a new token;
+* a body larger than 16 KiB, or a `name` that is not the user of the URL, is `400`.
+
+A request whose body has no password still works with `Authorization: Basic`. A caller with a token
+alone (API token or OIDC) is `403`: a token must not mint another token. Anonymous is `401`. The
+caller needs read access to the repository.
+
+A successful login is `201` with `ok`, `id`, a fixed `rev` string and `token`. The token is a
+personal API token named `npm login`, valid for 90 days, without scopes: it has the rights of its
+owner, because a token for one repository could not install through a group. It is listed with the
+other tokens of the user, and the audit log gets `token.create`. When that record cannot be
+written the token is revoked and the answer is `503`. Every login makes a new token.
+
+**Logout.** `npm logout --registry <url>` sends `DELETE /-/user/token/<token>`. The caller's own
+token is revoked, also when it was revoked before, and the next request with it is `401`. The audit
+log gets `token.revoke`. A token of another user and a string that is no token are the same `404`.
+The path holds the token, so the audit log names it `-/user/token/[redacted]`, and the access log
+holds the route template only. A reverse proxy in front of the node writes its own access log: keep
+the path of these requests out of it.
+
+What to know as a user:
+
+* The client stores the token for one registry URL. To install from a group and publish to a hosted
+  repository, sign in to both, or put one API token into `.npmrc` for both.
+* **An old token in `.npmrc` that is expired or revoked blocks the login.** The client sends it
+  along, and the server refuses an invalid `Authorization` header with `401` before it looks at the
+  route. Remove the `//<host>/repository/<name>/:_authToken=...` line from `.npmrc` and sign in
+  again.
+* An account without a local or LDAP password (Keycloak) cannot use `npm login`. Create an API
+  token in the UI and set it as `_authToken`.
+
+An `NpmHandler` built without a `TokenIssuer` answers `501` and `{"code":"not_implemented"}` on
+both routes. The server always supplies one.
 
 Audit `POST`s ignore the body (callers send gzip) and answer `200`. The bulk route is `{}`. The
 quick and full audit routes are a report whose advisory map is empty and whose vulnerability
 counts are zero.
 
-These login and logout rules are implemented and are not covered by an HTTP test.
+The login and logout rules are tested over HTTP in `tests/session.rs` (the handler) and in
+`rustryx-server`, `wiring/artifacts/npm_login_tests.rs` and `npm_logout_tests.rs` (the whole path).
+A run of the real client is not among the tests.
 
 ### 2.6 Errors and headers
 
@@ -216,7 +256,8 @@ There is no `format_config` object. Limits are `NpmConfig` on the handler:
 | `search_scan_limit` | 2000 components |
 | `search_max_results` | 50 |
 
-`NpmHandler::with_token_issuer` is optional. Without it the legacy login routes answer `501`.
+`NpmHandler::with_token_issuer` is optional for the crate. Without it the login and logout routes
+answer `501`. The server sets it (`wiring/npm_tokens.rs`).
 
 Repository write policy does not make a tarball replaceable. `deny` still refuses hosted writes
 and deletes through format-core. `allow_once` does not block a second version, because the
@@ -300,17 +341,20 @@ Metrics (bounded labels only, no package names): `npm_publish_total{result}`,
    version come from the earlier member, so `dist` and the tarball lookup agree.
 8. **Audit is an empty success.** Failing `npm install` because this registry has no advisory
    database would be a false alarm. The body says nothing is known.
-9. **Login does not check the password in the body.** The HTTP layer already authenticated a
-   password login. A bearer token cannot call this route to mint another token.
+9. **The handler does not check the password in the body.** The server verifies it before the
+   engine runs, with the same chain and the same login guard as every other password. The handler
+   only insists that the principal was authenticated with a password. A bearer token cannot call
+   this route to mint another token.
 
 ## 7. Deviations and open issues
 
 * No `format_config`. No per-repository version policy.
 * Search does not rank, does not apply qualifiers other than `scope:`, and stops after
   `search_scan_limit` components. A proxy search is empty rather than forwarded.
-* Login and logout need a `TokenIssuer` supplied by the composition root. Without one they are
-  `501`. Keycloak users are expected to create an API token in the UI. These routes have no HTTP
-  test.
+* An invalid or expired token in the `Authorization` header is refused before the login route, so
+  the client must drop it first (section 2.5).
+* No login through a browser, and none for accounts without a local or LDAP password. Keycloak
+  users create an API token in the UI.
 * `_rev` does not reject a stale write. Two concurrent unpublishes are serialized by the
   generation compare-and-set, but the set of versions removed is whatever each body listed.
 * A failed rollback after a publish that stored a tarball and then could not update the document

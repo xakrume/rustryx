@@ -3,19 +3,30 @@
 //!
 //! ## Login
 //!
-//! `npm login` with `--auth-type=legacy` (and scripts that do the same with `curl`) `PUT`s a user
-//! document to `/-/user/org.couchdb.user:<name>` and expects a token back
-//! (<https://github.com/npm/registry/blob/main/docs/user/authentication.md>). This registry does
-//! not own passwords: the HTTP layer authenticates the request (Basic with a local or LDAP
-//! account) before it reaches the format, so the handler only answers when the request was
-//! already authenticated **with a password** as the user named in the URL. The password in the
-//! body is never read for a decision and never logged. A caller that arrives with a token (an
-//! API token, an OIDC bearer token) is refused: a token must not be able to mint more tokens, and
-//! a Keycloak user has no password here, so Keycloak users create an API token in the UI and put
-//! it into `.npmrc` as `_authToken`.
+//! `npm login` `PUT`s a user document to `/-/user/org.couchdb.user:<name>` and expects a token
+//! back (<https://github.com/npm/registry/blob/main/docs/user/authentication.md>). The client puts
+//! the password into the body and sends no `Authorization` header. This crate does not verify
+//! passwords: the composition root recognises the request with [`crate::login_user`], checks the
+//! password of the body and replaces the principal before the engine authorizes the request. A
+//! password in an `Authorization: Basic` header is checked by the HTTP layer.
 //!
-//! Issuing the token is the composition root's job (the format has no token repository): give the
-//! handler a [`TokenIssuer`]. Without one both routes answer `501`.
+//! The handler is the second line. It issues a token only when the principal was authenticated
+//! **with a password** as the user named in the URL, and it never reads or logs the password. A
+//! caller that arrives with a token alone (an API token, an OIDC bearer token) is refused: a token
+//! must not be able to mint more tokens. A Keycloak user has no password here, so Keycloak users
+//! create an API token in the UI and put it into `.npmrc` as `_authToken`.
+//!
+//! Issuing the token is the composition root's job too (the format has no token repository): give
+//! the handler a [`TokenIssuer`]. A handler built without one answers `501` on both routes. The
+//! server always gives one.
+//!
+//! The browser login (`POST /-/v1/login`) is not part of the route table. It must stay a `404`:
+//! the client falls back to the password document on a `4xx` and gives up on a `5xx`.
+//!
+//! ## Logout
+//!
+//! `npm logout` sends `DELETE /-/user/token/<token>`, so the path holds the secret. The handler
+//! gives the engine a path without it for the audit record (`FormatHandler::audit_path`).
 //!
 //! ## Audit
 //!
@@ -23,9 +34,12 @@
 //! registry has none to give, and an error would make `npm install` print a warning or fail with
 //! `--audit-level`; an empty result is the honest answer ("nothing known"), documented as such.
 
+use std::net::IpAddr;
+
 use async_trait::async_trait;
 use axum_core::body::Body;
 use http::{Response, StatusCode};
+use rustryx_core::Secret;
 use rustryx_core::identity::{AuthMethod, Principal};
 use rustryx_format_core::stream::read_bounded;
 use rustryx_format_core::{ArtifactRequest, FormatContext, FormatError};
@@ -36,24 +50,46 @@ use crate::metrics;
 use crate::respond;
 
 /// Largest login document read. A real one is about 150 bytes.
-const MAX_LOGIN_BODY: u64 = 16 * 1024;
+pub const MAX_LOGIN_BODY: u64 = 16 * 1024;
+
+/// Who asks for a token or gives one back, with what the audit record of it names.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionCaller<'a> {
+    /// The authenticated caller.
+    pub principal: &'a Principal,
+    /// Peer address of the client.
+    pub client_ip: Option<IpAddr>,
+    /// Request id.
+    pub request_id: Option<&'a str>,
+}
+
+impl<'a> SessionCaller<'a> {
+    fn of(cx: &'a FormatContext) -> Self {
+        Self {
+            principal: cx.principal(),
+            client_ip: cx.client_ip(),
+            request_id: cx.request_id(),
+        }
+    }
+}
 
 /// Mints and revokes the API tokens that the legacy login and logout routes hand out.
 ///
 /// Implemented by the composition root over the token repository and the auth crate.
 #[async_trait]
 pub trait TokenIssuer: Send + Sync {
-    /// Issues a new API token for `principal` and returns its plaintext, which is shown once.
+    /// Issues a new API token for `caller` and returns its plaintext, which is shown once.
     ///
     /// # Errors
     /// Any [`FormatError`]; the handler passes it on.
-    async fn issue(&self, principal: &Principal) -> Result<String, FormatError>;
+    async fn issue(&self, caller: SessionCaller<'_>) -> Result<Secret, FormatError>;
 
-    /// Revokes `token` if it belongs to `principal`.
+    /// Revokes `token` if it belongs to `caller`. A token that is already revoked is a success.
     ///
     /// # Errors
-    /// Any [`FormatError`]; `NotFound` for a token that is not the principal's.
-    async fn revoke(&self, principal: &Principal, token: &str) -> Result<(), FormatError>;
+    /// Any [`FormatError`]; `NotFound` for a token that is not the caller's, whether it exists or
+    /// not.
+    async fn revoke(&self, caller: SessionCaller<'_>, token: &str) -> Result<(), FormatError>;
 }
 
 /// The answer to the audit routes: no advisories. The shape depends on the route generation:
@@ -133,7 +169,7 @@ impl NpmHandler {
             .await
             .map_err(|_| FormatError::bad_request("the login document is missing or too large"))?;
         // The document is checked for shape and name only; its `password` field is ignored: the
-        // request was authenticated by the HTTP layer before it got here.
+        // password was verified before the request got here.
         let value: Value = serde_json::from_slice(&document)
             .map_err(|_| FormatError::bad_request("the login document is not valid JSON"))?;
         let named = value.get("name").and_then(Value::as_str);
@@ -146,7 +182,7 @@ impl NpmHandler {
             metrics::session("login", "not_configured");
             return Ok(not_configured());
         };
-        let token = issuer.issue(principal).await?;
+        let token = issuer.issue(SessionCaller::of(cx)).await?;
         metrics::session("login", "ok");
         Ok(respond::json(
             StatusCode::CREATED,
@@ -155,7 +191,7 @@ impl NpmHandler {
                 "id": format!("org.couchdb.user:{user}"),
                 // A vestige of CouchDB that clients ignore.
                 "rev": "_we_dont_use_revs_any_more",
-                "token": token,
+                "token": token.expose(),
             }),
         ))
     }
@@ -166,15 +202,14 @@ impl NpmHandler {
         cx: &FormatContext,
         token: &str,
     ) -> Result<Response<Body>, FormatError> {
-        let principal = cx.principal();
-        if principal.is_anonymous() {
+        if cx.principal().is_anonymous() {
             return Err(FormatError::Unauthenticated);
         }
         let Some(issuer) = &self.tokens else {
             metrics::session("logout", "not_configured");
             return Ok(not_configured());
         };
-        issuer.revoke(principal, token).await?;
+        issuer.revoke(SessionCaller::of(cx), token).await?;
         metrics::session("logout", "ok");
         Ok(respond::ok(StatusCode::OK))
     }

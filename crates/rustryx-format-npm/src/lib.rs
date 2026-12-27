@@ -60,8 +60,8 @@ pub mod variant;
 pub mod version;
 mod view;
 
-pub use handler::{NpmConfig, NpmHandler};
+pub use handler::{NpmConfig, NpmHandler, login_user};
 pub use name::{NameError, PackageName};
 pub use packument::{Packument, PackumentError, ParseMode};
-pub use session::TokenIssuer;
+pub use session::{MAX_LOGIN_BODY, SessionCaller, TokenIssuer};
 pub use variant::Variant;

@@ -6,7 +6,8 @@
 //! That is why the routes are declared as delegated (`RouteSet::delegated`, the one spelled out
 //! opt-out of the structural deny-by-default) and why this file stays free of any permission check:
 //! all it does is find the repository, build the request head and copy the engine's labels onto
-//! the response.
+//! the response. One request needs more before the engine: `npm login` carries its password in the
+//! body, and `npm_login` verifies it.
 //!
 //! Format handlers are registered in `wiring::formats`. `/v2` is the OCI distribution API:
 //! the ping, the token endpoint and the catalog are mounted here, and
@@ -21,8 +22,8 @@ use axum::routing::{any, get};
 use http::header::{AUTHORIZATION, USER_AGENT};
 use http::{HeaderMap, StatusCode};
 use rustryx_api::{
-    ApiError, RequestClientIp, RequestPrincipal, RouteModule, RouteSet, current_request_id,
-    record_repo,
+    ApiError, AppState, RequestClientIp, RequestPrincipal, RouteModule, RouteSet,
+    current_request_id, record_repo,
 };
 use rustryx_core::identity::Principal;
 use rustryx_core::names::RepoName;
@@ -39,10 +40,14 @@ use url::Url;
 /// route catalogue.
 const REASON: &str = "format engine: it classifies the request and authorizes it per repository, action and coordinate";
 
+mod npm_login;
 mod oci;
 
 #[derive(Clone)]
 struct ArtifactState {
+    /// The state of the HTTP layer, for a password that arrives in a body: its authenticator, its
+    /// HTTPS rule and its metrics. Set when the routes are mounted.
+    api: AppState,
     engine: FormatEngine,
     repositories: Arc<dyn RepositoryRepo>,
     base_url: Option<Url>,
@@ -77,6 +82,8 @@ impl ArtifactModule {
     ) -> Self {
         Self {
             state: ArtifactState {
+                // Until the routes are mounted there is no authenticator, which is a refusal.
+                api: AppState::unwired(),
                 engine,
                 repositories,
                 base_url,
@@ -95,6 +102,10 @@ impl RouteModule for ArtifactModule {
     }
 
     fn mount_artifacts(&self, routes: RouteSet) -> RouteSet {
+        let state = ArtifactState {
+            api: routes.app_state().clone(),
+            ..self.state.clone()
+        };
         let artifact_routes = Router::new()
             .route("/repository/{name}", any(serve_repository))
             .route("/repository/{name}/", any(serve_repository))
@@ -104,7 +115,7 @@ impl RouteModule for ArtifactModule {
             .route("/v2/token", get(oci_token).post(token_post))
             .route("/v2/_catalog", get(oci_catalog))
             .route("/v2/{*path}", any(oci_repository))
-            .with_state(self.state.clone());
+            .with_state(state);
         routes.delegated(REASON, artifact_routes)
     }
 }
@@ -157,6 +168,11 @@ fn sensitive_authorization(mut headers: HeaderMap) -> HeaderMap {
     headers
 }
 
+fn user_agent(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(USER_AGENT)?;
+    value.to_str().ok().map(str::to_owned)
+}
+
 async fn serve_repository(
     State(state): State<ArtifactState>,
     RequestPrincipal(principal): RequestPrincipal,
@@ -181,19 +197,19 @@ async fn serve_repository(
         Ok(url) => url,
         Err(error) => return error.into_response(),
     };
-    let user_agent = parts
-        .headers
-        .get(USER_AGENT)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    let signed_in = npm_login::sign_in(&state, &parts, rest, &repository, principal, body).await;
+    let (principal, body) = match signed_in {
+        Ok(passed) => passed,
+        Err(answer) => return *answer,
+    };
     let mut head = RequestHead::new(parts.method.clone(), rest, principal, base)
-        .with_headers(sensitive_authorization(parts.headers))
         .with_client(ClientInfo {
             ip,
-            user_agent,
+            user_agent: user_agent(&parts.headers),
             request_id: current_request_id().map(|id| id.as_str().to_owned()),
             ..ClientInfo::default()
-        });
+        })
+        .with_headers(sensitive_authorization(parts.headers));
     if let Some(query) = parts.uri.query() {
         head = head.with_query(query);
     }
@@ -242,6 +258,10 @@ async fn oci_repository(
 
 #[cfg(test)]
 mod anonymous_tests;
+#[cfg(test)]
+mod npm_login_tests;
+#[cfg(test)]
+mod npm_logout_tests;
 #[cfg(test)]
 mod project_role_tests;
 #[cfg(test)]

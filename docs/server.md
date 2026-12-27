@@ -156,7 +156,8 @@ else: a token in the query string is ignored), runs the authenticator chain from
 **Passwords over plain HTTP.** TLS ends in front of the node, so a request is "HTTPS" only
 when the peer is in `server.trusted_proxies` and the right-most `X-Forwarded-Proto` (or
 `Forwarded: proto=`) says `https`. With `server.require_https` on (the default) HTTP
-Basic credentials and the JSON password login (`POST /api/v1/auth/login`) from any other
+Basic credentials, the JSON password login (`POST /api/v1/auth/login`) and the password in the
+body of `npm login` from any other
 request are refused with 403 `https_required`, before the chain sees them. Bearer tokens, the session cookie (which is `Secure`) and `/metrics`
 are not subject to the guard. A development node on plain HTTP sets
 `RUSTRYX_SERVER_REQUIRE_HTTPS=false`.
