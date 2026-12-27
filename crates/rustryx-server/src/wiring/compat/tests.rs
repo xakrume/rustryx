@@ -119,7 +119,8 @@ fn router_deciding(store: MemStore, rbac: Arc<dyn RbacChecker>) -> axum::Router 
     let module = CompatModule::new(CompatDeps {
         repositories: Arc::new(store.clone()),
         blob_stores: Arc::new(store.clone()),
-        components: Arc::new(store),
+        components: Arc::new(store.clone()),
+        assets: Arc::new(store),
         rbac: Arc::clone(&rbac),
         clock: Arc::new(SystemClock),
         base_url: None,

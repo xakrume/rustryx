@@ -40,6 +40,7 @@ mod bus;
 mod catalog;
 mod client_setup;
 mod compat;
+mod component_listing;
 mod component_upload;
 mod dashboard;
 mod database;
@@ -77,6 +78,8 @@ mod client_url_tests;
 mod contract_tests;
 #[cfg(test)]
 mod projects_tests;
+#[cfg(test)]
+mod search_tests;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -560,6 +563,7 @@ fn compat_module(
         repositories: Arc::clone(&repos.repositories),
         blob_stores: Arc::clone(&repos.blob_stores),
         components: Arc::clone(&repos.components),
+        assets: Arc::clone(&repos.assets),
         rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
         clock: Arc::clone(&repos.clock),
         base_url,

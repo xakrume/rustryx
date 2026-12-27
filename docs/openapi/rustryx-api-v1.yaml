@@ -3532,9 +3532,10 @@ paths:
       operationId: searchComponents
       tags: [Search]
       summary: Search components
-      description: PostgreSQL full text and trigram search, ranked by relevance when `q` is given. Results are limited to
-        repositories the caller may browse. Only the first 1000 hits per query are reachable (`truncated`). A query without
-        any criterion is 400 `invalid_query`.
+      description: |-
+        PostgreSQL full text and trigram search, ranked by relevance when `q` is given. Results are limited to repositories the caller may browse. Only the first 1000 hits per query are reachable (`truncated`). A query without any criterion is 400 `invalid_query`.
+
+        Where the caller holds less than a whole repository (a content selector, a project role), every file of it is checked by its path. A component is found only when the caller may browse at least one of its files, and `asset_count` and `size_bytes` cover those files alone. The format coordinate is not known here, so a selector that asks for one does not match. A page may then hold fewer items than `limit`. `next` is the position of the last component of the page. It is null when the request found that no further component the caller may browse follows. One request reads a limited number of components and of their files (10000 files), so a page can end early with `next` set. When too many components outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the search.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R) per item
       parameters:

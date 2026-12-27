@@ -1,4 +1,5 @@
-//! Who may see a repository and its files: one rule for the browse routes and the asset routes.
+//! Who may see a repository and its files: one rule for the browse routes, the asset
+//! routes and the component searches.
 
 use rustryx_api::ApiError;
 use rustryx_core::identity::{Action, Principal};
@@ -55,11 +56,39 @@ pub(super) async fn sight(
     principal: &Principal,
     repository: &Repository,
 ) -> Result<Option<Sight>, ApiError> {
+    let admin = rbac.is_admin(principal).await?;
+    sight_of(rbac, principal, repository, admin).await
+}
+
+/// The repositories of which something can be shown to the caller, each with its [`sight`].
+/// Whether the caller is an administrator is asked once, not for every repository.
+pub(super) async fn sights(
+    rbac: &dyn RbacChecker,
+    principal: &Principal,
+    repositories: Vec<Repository>,
+) -> Result<Vec<(Repository, Sight)>, ApiError> {
+    let admin = rbac.is_admin(principal).await?;
+    let mut seen = Vec::new();
+    for repository in repositories {
+        if let Some(sight) = sight_of(rbac, principal, &repository, admin).await? {
+            seen.push((repository, sight));
+        }
+    }
+    Ok(seen)
+}
+
+/// [`sight`] for a caller of whom it is known whether it is an administrator.
+async fn sight_of(
+    rbac: &dyn RbacChecker,
+    principal: &Principal,
+    repository: &Repository,
+    admin: bool,
+) -> Result<Option<Sight>, ApiError> {
     // `can_see_repository` below gets a name and a format, so it cannot apply this flag.
     if principal.is_anonymous() && !repository.allow_anonymous {
         return Ok(None);
     }
-    if rbac.is_admin(principal).await?
+    if admin
         || rbac
             .holds_whole_repository(principal, repository, Action::Browse)
             .await?
