@@ -196,7 +196,9 @@ the request (`wiring/artifacts/npm_login.rs`), with the rules of `POST /api/v1/a
   `201`, a wrong one is the `401` above. Such a request without a password in its body is `401`
   as well, in every repository, also where anonymous callers may read. Everything else about the
   header is as on any request: a wrong `Basic` password is `401`, and a token that could not be
-  checked (`503`) is not treated as a dead one;
+  checked (`503`) is not treated as a dead one. The client asks `POST /-/v1/login` first and
+  sends the dead token there too; that request is `401` like any other with a dead token, the
+  client goes on to the password, and the address has spent one failed credential check;
 * a client address has ten failed credential checks, and one comes back every six seconds
   (`limits.rate_limit.enabled`). Wrong passwords in the body are counted together with wrong
   credentials in the `Authorization` header of any request. An address that has none left gets

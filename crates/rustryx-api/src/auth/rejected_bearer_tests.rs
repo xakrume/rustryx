@@ -217,8 +217,10 @@ async fn must_not_ignore_a_bearer_the_registry_hook_refuses() {
 
 /// The route of the predicate, as a route that found no password in the body would see the
 /// request: who is calling, and whether a bearer was refused. `?refuse` makes it answer 401,
-/// which is what such a route owes a marked request. `?missing` is the 404 of a repository that
-/// does not exist and `?outage` the 503 of a chain that could not check the password.
+/// which is what such a route owes a marked request. The other queries are answers a login can
+/// end in: `?missing` the 404 of a repository that does not exist, `?forbidden` the 403 of a
+/// password over plain HTTP or of a user without access, `?locked` the 429 of a locked account
+/// and `?outage` the 503 of a chain that could not check the password.
 struct SignInRoute;
 
 impl RouteModule for SignInRoute {
@@ -237,6 +239,11 @@ async fn seen_by_the_route(parts: Parts) -> Result<String, ApiError> {
         Some("missing") => {
             let status = StatusCode::NOT_FOUND;
             return Err(ApiError::new(status, "not_found", "Not found"));
+        }
+        Some("forbidden") => return Err(ApiError::https_required()),
+        Some("locked") => {
+            let status = StatusCode::TOO_MANY_REQUESTS;
+            return Err(ApiError::new(status, "locked_out", "Locked out"));
         }
         Some("outage") => return Err(ApiError::unavailable("identity_provider_unavailable")),
         _ => {}
@@ -358,20 +365,31 @@ async fn a_refused_bearer_whose_request_ends_in_401_is_charged_to_the_address() 
 }
 
 /// The answer is not 401, and the bearer was a failed credential check all the same. A login
-/// path of a repository that does not exist must not be a free way to present tokens.
+/// path of a repository that does not exist must not be a free way to present tokens. The rule
+/// is about the bearer, so it also holds where the password of the body is not charged: over
+/// plain HTTP and for a locked account.
 #[tokio::test(start_paused = true)]
 async fn a_refused_bearer_whose_request_ends_in_another_client_error_is_charged_too() {
-    let router = limited_router();
-    let missing = format!("{SIGN_IN}?missing");
-    for attempt in 0..10 {
-        let reply = call(&router, from_peer(Method::PUT, &missing, Some(DEAD))).await;
-        assert_eq!(reply.status, StatusCode::NOT_FOUND, "attempt {attempt}");
+    let answers = [
+        ("missing", StatusCode::NOT_FOUND, "not_found"),
+        ("forbidden", StatusCode::FORBIDDEN, "https_required"),
+        ("locked", StatusCode::TOO_MANY_REQUESTS, "locked_out"),
+    ];
+    for (query, status, code) in answers {
+        let router = limited_router();
+        let uri = format!("{SIGN_IN}?{query}");
+        for attempt in 0..10 {
+            let reply = call(&router, from_peer(Method::PUT, &uri, Some(DEAD))).await;
+            assert_eq!(reply.status, status, "{query}, attempt {attempt}");
+            assert_eq!(reply.error_code(), code, "{query}, attempt {attempt}");
+        }
+        let reply = call(&router, from_peer(Method::PUT, &uri, Some(DEAD))).await;
+        assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS, "{query}");
+        assert_eq!(reply.error_code(), "rate_limited", "{query}");
     }
-    let reply = call(&router, from_peer(Method::PUT, &missing, Some(DEAD))).await;
-    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(reply.error_code(), "rate_limited");
 
     // A bearer that verified is not charged for the same answer: the 404 is about the route.
+    let missing = format!("{SIGN_IN}?missing");
     let router = limited_router();
     for attempt in 0..15 {
         let reply = call(&router, from_peer(Method::PUT, &missing, Some(GOOD))).await;

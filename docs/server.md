@@ -185,8 +185,10 @@ with a guesser keeps working. A password in a body is never remembered: once oth
 have spent the budget of an address, a correct password from it waits for the refill too, with
 or without a valid token in the header. Open sessions and requests that carry only a remembered
 header credential are not affected. A `Bearer` token that was ignored on a login (above) is not
-remembered either, and it takes a failed check from the address for every 4xx answer of that
-request, not for 401 alone: only a login that then succeeds, or one that meets a 5xx, is free.
+remembered either. The refused token is a failed check of its own: it takes one from the address
+for every 4xx answer of that request, not for 401 alone, and that includes the answers for which
+the password is not charged (a lockout, the HTTPS refusal) and a 403 for a user without access.
+Only a login that then succeeds, or one that meets a 5xx, is free.
 
 **Cookie session.** The web UI holds `__Host-rustryx_session` (the internal JWT,
 `HttpOnly`, `Secure`, `SameSite=Lax`) and `__Host-rustryx_csrf` (readable by script,

@@ -56,7 +56,9 @@ pub enum BodyPasswordRefusal {
 ///
 /// A refused credential is charged to the client address, once: here when the request has no
 /// `Authorization` header, by the guard around the middleware when it has one. An outage, an
-/// overload and a lockout are not charged.
+/// overload and a lockout are not charged. That is the rule of the password. A bearer that the
+/// middleware refused and ignored on this request is a failed check of its own, and the guard
+/// charges it for every 4xx answer, a lockout and the HTTPS refusal included (`rate_limit.rs`).
 ///
 /// Cancel safe. A caller that goes away between the refusal and its charge is not charged, and
 /// has not learned the answer either.

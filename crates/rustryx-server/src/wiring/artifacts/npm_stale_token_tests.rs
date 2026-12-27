@@ -428,6 +428,8 @@ async fn must_not_ignore_a_dead_token_on_any_other_request() {
         ("DELETE", logout.as_str(), Vec::new()),
         ("GET", "packages/left-pad", Vec::new()),
         ("GET", "packages/-/whoami", Vec::new()),
+        // What the client asks first on a login. The answer makes it go on to the password.
+        ("POST", "packages/-/v1/login", Vec::new()),
         ("GET", login.as_str(), Vec::new()),
         ("POST", login.as_str(), document()),
         ("DELETE", login.as_str(), document()),
