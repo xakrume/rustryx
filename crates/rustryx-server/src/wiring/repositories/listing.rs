@@ -10,7 +10,7 @@ use rustryx_core::ids::BlobStoreId;
 use rustryx_core::model::Repository;
 
 use super::{ListQuery, RepoApi, first_page, invalid_page_token};
-use crate::wiring::visibility::require_admin;
+use crate::wiring::visibility::{Sight, require_admin, sights};
 
 /// The `blob_store` parameter, resolved.
 enum StoreFilter {
@@ -42,7 +42,8 @@ impl StoreFilter {
     }
 }
 
-/// The page of the list `query` asks for, out of the repositories the principal may browse.
+/// The page of the list `query` asks for, out of the repositories of which the principal may
+/// browse something, each with how much that is.
 ///
 /// # Errors
 /// 401 or 403 for a `blob_store` filter of a caller who is no administrator, 400 for an unknown
@@ -51,18 +52,13 @@ pub(super) async fn visible(
     api: &RepoApi,
     principal: &Principal,
     query: &ListQuery,
-) -> Result<(Vec<Repository>, Option<String>), ApiError> {
+) -> Result<(Vec<(Repository, Sight)>, Option<String>), ApiError> {
     let store = StoreFilter::of(api, principal, query.blob_store.as_deref()).await?;
     let mut rows = api.repositories.list().await?;
     rows.retain(|repository| store.keeps(repository) && matches_query(repository, query));
-    let mut kept = Vec::new();
-    for repository in rows {
-        if api.views.may_browse(principal, &repository).await? {
-            kept.push(repository);
-        }
-    }
-    sort_rows(&mut kept, query.sort.as_deref())?;
-    page(kept, query)
+    sort_rows(&mut rows, query.sort.as_deref())?;
+    let seen = sights(api.views.rbac.as_ref(), principal, rows).await?;
+    page(seen, query)
 }
 
 fn matches_query(repository: &Repository, query: &ListQuery) -> bool {
@@ -104,14 +100,14 @@ fn sort_rows(rows: &mut [Repository], sort: Option<&str>) -> Result<(), ApiError
 }
 
 fn page(
-    mut rows: Vec<Repository>,
+    mut rows: Vec<(Repository, Sight)>,
     query: &ListQuery,
-) -> Result<(Vec<Repository>, Option<String>), ApiError> {
+) -> Result<(Vec<(Repository, Sight)>, Option<String>), ApiError> {
     let limit = usize::try_from(query.limit.unwrap_or(50).clamp(1, 1000)).unwrap_or(usize::MAX);
     if let Some(after) = query.after.as_deref() {
         let Some(position) = rows
             .iter()
-            .position(|repository| repository.name.as_str() == after)
+            .position(|(repository, _)| repository.name.as_str() == after)
         else {
             return Err(invalid_page_token());
         };

@@ -312,11 +312,13 @@ async fn must_not_tell_through_the_page_token_how_many_hidden_components_match()
 /// every caller may browse.
 async fn router_with_a_proxy_and_a_group() -> axum::Router {
     let store = MemStore::with_builtin_roles().with_default_blob_store();
-    let proxy = repository("raw-proxy", RepoFormat::Raw, RepoType::Proxy);
+    let mut proxy = repository("raw-proxy", RepoFormat::Raw, RepoType::Proxy);
     let mut group = repository("raw-group", RepoFormat::Raw, RepoType::Group);
     group.group.as_mut().expect("group settings").members =
         vec![RepoName::parse("raw-inner").expect("name")];
-    for repo in [&proxy, &group] {
+    for repo in [&mut proxy, &mut group] {
+        // The caller who is no administrator is an anonymous one here.
+        repo.allow_anonymous = true;
         RepositoryRepo::create(&store, repo).await.expect("repo");
     }
     router_deciding(store, Arc::new(Browsers))

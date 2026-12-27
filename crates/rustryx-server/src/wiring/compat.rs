@@ -17,15 +17,15 @@ use rustryx_api::{
     RouteModule, RouteSet,
 };
 use rustryx_core::error::StoreError;
-use rustryx_core::identity::{Action, Principal};
+use rustryx_core::identity::Principal;
 use rustryx_core::ids::RepositoryId;
 use rustryx_core::model::{
     Component, GroupConfig, ProxyConfig, RepoFormat, RepoType, Repository, WritePolicy,
 };
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AssetRepo, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, Decision, PageRequest,
-    RbacChecker, RepositoryRepo, ResourceRef,
+    AssetRepo, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, PageRequest, RbacChecker,
+    RepositoryRepo,
 };
 use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
 use serde::Deserialize;
@@ -238,12 +238,12 @@ async fn list_repositories(
 ) -> Result<Json<Vec<Value>>, ApiError> {
     let origin = origin_of(&api, &headers)?;
     let admin = is_admin(&api, &principal).await?;
-    let mut items = Vec::new();
-    for repository in api.repositories.list().await? {
-        if may_browse(&api, &principal, &repository).await? {
-            items.push(summary(&repository, &origin, admin));
-        }
-    }
+    let repositories = api.repositories.list().await?;
+    let seen = sights(api.rbac.as_ref(), &principal, repositories).await?;
+    let mut items: Vec<Value> = seen
+        .iter()
+        .map(|(repository, _)| summary(repository, &origin, admin))
+        .collect();
     items.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
     Ok(Json(items))
 }
@@ -255,7 +255,7 @@ async fn get_repository(
     headers: HeaderMap,
 ) -> Result<Json<Value>, CompatFail> {
     let origin = origin_of(&api, &headers).map_err(|error| CompatFail::Stored(Box::new(error)))?;
-    let repository = visible(&api, &principal, &path.name).await?;
+    let (repository, _) = visible(&api, &principal, &path.name).await?;
     let admin = is_admin(&api, &principal)
         .await
         .map_err(|error| CompatFail::Stored(Box::new(error)))?;
@@ -378,22 +378,13 @@ async fn searched(
     principal: &Principal,
     named: Option<&str>,
 ) -> Result<Vec<(Repository, Sight)>, CompatFail> {
-    let rbac = api.rbac.as_ref();
-    let Some(raw) = named else {
-        let repositories = api.repositories.list().await.map_err(store)?;
-        return sights(rbac, principal, repositories)
-            .await
-            .map_err(|error| CompatFail::Stored(Box::new(error)));
-    };
-    let name = parse_name(raw)?;
-    let Some(repository) = api.repositories.get_by_name(&name).await.map_err(store)? else {
-        return Err(missing());
-    };
-    let sight = sight(rbac, principal, &repository)
+    if let Some(raw) = named {
+        return Ok(vec![visible(api, principal, raw).await?]);
+    }
+    let repositories = api.repositories.list().await.map_err(store)?;
+    sights(api.rbac.as_ref(), principal, repositories)
         .await
-        .map_err(|error| CompatFail::Stored(Box::new(error)))?
-        .ok_or_else(missing)?;
-    Ok(vec![(repository, sight)])
+        .map_err(|error| CompatFail::Stored(Box::new(error)))
 }
 
 async fn build(
@@ -595,43 +586,26 @@ fn parse_name(raw: &str) -> Result<RepoName, CompatFail> {
     RepoName::parse(raw).map_err(|_| fail(StatusCode::BAD_REQUEST, "Invalid repository name"))
 }
 
+/// The named repository and how much of it the caller may browse. One of which nothing can be
+/// shown answers like one that does not exist.
 async fn visible(
     api: &CompatApi,
     principal: &Principal,
     raw: &str,
-) -> Result<Repository, CompatFail> {
+) -> Result<(Repository, Sight), CompatFail> {
     let name = parse_name(raw)?;
     let Some(repository) = api.repositories.get_by_name(&name).await.map_err(store)? else {
         return Err(missing());
     };
-    if may_browse(api, principal, &repository)
+    let sight = sight(api.rbac.as_ref(), principal, &repository)
         .await
         .map_err(|error| CompatFail::Stored(Box::new(error)))?
-    {
-        Ok(repository)
-    } else {
-        Err(missing())
-    }
+        .ok_or_else(missing)?;
+    Ok((repository, sight))
 }
 
 async fn is_admin(api: &CompatApi, principal: &Principal) -> Result<bool, ApiError> {
     api.rbac.is_admin(principal).await.map_err(ApiError::from)
-}
-
-async fn may_browse(
-    api: &CompatApi,
-    principal: &Principal,
-    repository: &Repository,
-) -> Result<bool, ApiError> {
-    if is_admin(api, principal).await? {
-        return Ok(true);
-    }
-    let resource = ResourceRef::for_repository(repository, "");
-    match api.rbac.check(principal, Action::Browse, &resource).await {
-        Ok(Decision::Allow) => Ok(true),
-        Ok(Decision::Deny) => Ok(false),
-        Err(error) => Err(ApiError::from(error)),
-    }
 }
 
 fn origin_of(api: &CompatApi, headers: &HeaderMap) -> Result<String, ApiError> {

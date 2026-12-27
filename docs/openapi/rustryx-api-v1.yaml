@@ -2255,7 +2255,10 @@ paths:
       operationId: listRepositories
       tags: [Repositories]
       summary: List repositories
-      description: 'Repositories the caller may browse; the others are omitted (their existence is not revealed). Anonymous
+      description: 'Repositories in which the caller may browse at least something; the others are omitted (their existence
+        is not revealed). A content selector on one directory is enough, a grant only to read or only to write is not. A
+        caller who holds less than the whole repository (a content selector) does not
+        get the numbers of the whole repository: `stats` and `health` are null there, also with `include=stats`. Anonymous
         callers see public repositories when both anonymous switches are on. The bounded set is paged by name; a page may
         hold fewer items than `limit` after permission filtering, only `next: null` ends the list. The settings of a repository
         (upstream, members, storage, policies) are present only for an administrator, see `RepositoryView`. The `blob_store`
@@ -2415,9 +2418,11 @@ paths:
       operationId: getRepository
       tags: [Repositories]
       summary: Get a repository
-      description: 404 `repository_not_found` also for a repository the caller may not browse (hidden, not forbidden).
-        The settings of the repository (upstream, members, storage, policies) are present only for an administrator, see
-        `RepositoryView`.
+      description: 'A repository in which the caller may browse at least something. 404 `repository_not_found` also for
+        a repository in which the caller may browse nothing (hidden, not forbidden). `stats` and `health` are filled, with
+        or without `include`, for a caller who holds the whole repository; they are null for a caller who holds less (a
+        content selector). The settings of the repository (upstream, members, storage,
+        policies) are present only for an administrator, see `RepositoryView`.'
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R)
       parameters:
@@ -3153,7 +3158,7 @@ paths:
       description: |-
         Components of one repository; `repository` is required (400 `invalid_query`). A repository of which no grant covers anything is 404, like one that does not exist. Exact filters; use the search endpoints for text queries across repositories.
 
-        Where the caller holds less than the whole repository (a content selector, a project role), every file is checked by its path. A component is listed only when the caller may browse at least one of its files, and `asset_count` and `size_bytes` cover those files alone. The format coordinate is not known here, so a selector that asks for one does not match. A page may then hold fewer items than `limit`. `next` is the position of the last component of the page. It is null when the request found that no further component the caller may browse follows. One request reads a limited number of components and of their files (10000 files), so a page can end early with `next` set. When too many components outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the listing with a filter.
+        Where the caller holds less than the whole repository (a content selector), every file is checked by its path. A component is listed only when the caller may browse at least one of its files, and `asset_count` and `size_bytes` cover those files alone. The format coordinate is not known here, so a selector that asks for one does not match. A page may then hold fewer items than `limit`. `next` is the position of the last component of the page. It is null when the request found that no further component the caller may browse follows. One request reads a limited number of components and of their files (10000 files), so a page can end early with `next` set. When too many components outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the listing with a filter.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R) per item
       parameters:
@@ -3277,7 +3282,7 @@ paths:
       description: |-
         Get a component with its files. Needs `repo.browse(R)`. A component of a repository the caller may not browse is 404, like one that does not exist.
 
-        Where the caller holds less than the whole repository (a content selector, a project role), every file is checked by its path. `assets`, `asset_count`, `size_bytes` and `assets_truncated` cover only the files the caller may browse, and a component without such a file is 404 too. The format coordinate is not known here, so a selector that asks for one does not match.
+        Where the caller holds less than the whole repository (a content selector), every file is checked by its path. `assets`, `asset_count`, `size_bytes` and `assets_truncated` cover only the files the caller may browse, and a component without such a file is 404 too. The format coordinate is not known here, so a selector that asks for one does not match.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R)
       parameters:
@@ -3473,7 +3478,7 @@ paths:
       description: |-
         Lazy tree: one level per call. Proxy repositories show cached content only. OCI repositories have no path tree: 409 `unsupported_for_format`, use `GET /components`.
 
-        Where the caller holds less than the whole repository (a content selector, a project role), every file is checked by its path. A file the caller may not browse is left out, and a folder shows only when a file the caller may browse lies under it; a folder with none is an empty page, like one that does not exist. The format coordinate of a file is not known here, so a selector that asks for one does not match and the file stays hidden. A repository of which no grant covers anything is 404, like one that does not exist.
+        Where the caller holds less than the whole repository (a content selector), every file is checked by its path. A file the caller may not browse is left out, and a folder shows only when a file the caller may browse lies under it; a folder with none is an empty page, like one that does not exist. The format coordinate of a file is not known here, so a selector that asks for one does not match and the file stays hidden. A repository of which no grant covers anything is 404, like one that does not exist.
 
         Group repositories merge the members the caller may browse and name the serving member; any other member adds no file, no folder and no name. A file of a member shows when the caller may browse its path both in the member and in the group; on a path several members have, the first one whose file shows wins.
 
@@ -3535,7 +3540,7 @@ paths:
       description: |-
         PostgreSQL full text and trigram search, ranked by relevance when `q` is given. Results are limited to repositories the caller may browse. Only the first 1000 hits per query are reachable (`truncated`). A query without any criterion is 400 `invalid_query`.
 
-        Where the caller holds less than a whole repository (a content selector, a project role), every file of it is checked by its path. A component is found only when the caller may browse at least one of its files, and `asset_count` and `size_bytes` cover those files alone. The format coordinate is not known here, so a selector that asks for one does not match. A page may then hold fewer items than `limit`. `next` is the position of the last component of the page. It is null when the request found that no further component the caller may browse follows. One request reads a limited number of components and of their files (10000 files), so a page can end early with `next` set. When too many components outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the search.
+        Where the caller holds less than a whole repository (a content selector), every file of it is checked by its path. A component is found only when the caller may browse at least one of its files, and `asset_count` and `size_bytes` cover those files alone. The format coordinate is not known here, so a selector that asks for one does not match. A page may then hold fewer items than `limit`. `next` is the position of the last component of the page. It is null when the request found that no further component the caller may browse follows. One request reads a limited number of components and of their files (10000 files), so a page can end early with `next` set. When too many components outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the search.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R) per item
       parameters:
@@ -5402,7 +5407,7 @@ paths:
       description: |-
         Repositories of a project, by name. Needs `project.limited-guest(P) or anonymous`: whoever may read the project may list them. 404 `project_not_found` for a private project the caller has no role in, the same as for a project that does not exist.
 
-        Repositories the caller may not browse are omitted (a token restricted to some repositories sees only those); a page may hold fewer items than `limit`, only `next: null` ends the list. `stats` and `health` are null here. The settings of a repository (upstream, members, storage, policies) are present only for an administrator of the node, see `RepositoryView`; a role in the project does not show them.
+        Repositories in which the caller may browse nothing are omitted (a token restricted to some repositories sees only those); a page may hold fewer items than `limit`, only `next: null` ends the list. `stats` and `health` are null here. The settings of a repository (upstream, members, storage, policies) are present only for an administrator of the node, see `RepositoryView`; a role in the project does not show them.
       x-milestone: UI-M2
       x-required-privilege: project.limited-guest(P) or anonymous
       parameters:
@@ -13200,7 +13205,9 @@ components:
         admin: false
     RepositoryStats:
       type: object
-      description: Usage of a repository.
+      description: Usage of a repository, counted over every file in it. Not given to a caller who holds less than the
+        whole repository (a content selector), because it would tell of files that
+        are hidden from this caller.
       properties:
         component_count:
           type: integer
@@ -13297,8 +13304,8 @@ components:
             - type: 'null'
           health:
             type: [object, 'null']
-            description: Vulnerability and license totals counted from stored findings. Null unless the request asks
-              for `include=stats`.
+            description: Vulnerability and license totals counted from stored findings. Null together with `stats`, when
+              a list was not asked for `include=stats` or the caller holds less than the whole repository.
             properties:
               scanned:
                 type: boolean

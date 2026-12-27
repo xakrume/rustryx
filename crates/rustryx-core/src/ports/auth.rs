@@ -278,6 +278,23 @@ pub trait RbacChecker: Send + Sync {
         Ok(false)
     }
 
+    /// True when `action` is allowed on every path of the repository: `check` would allow it
+    /// whatever the path, because what allows it is not a content selector. That is an
+    /// administrator, a privilege on the repository as a whole, a role in the project of the
+    /// repository or a public project, within the token scopes and the anonymous rules. A
+    /// content selector never counts, however wide its expression. This is wider than
+    /// `holds_whole_repository`, which answers what may be handed to a robot and so leaves out
+    /// the project and the anonymous caller. Nothing of the repository is hidden from a caller
+    /// for whom this is true. Cancel safe. Default `Ok(false)`.
+    async fn holds_every_path_of_repository(
+        &self,
+        _principal: &Principal,
+        _repository: &Repository,
+        _action: Action,
+    ) -> Result<bool, AuthError> {
+        Ok(false)
+    }
+
     /// The highest role the principal holds in the project, directly or through an identity
     /// provider group, or `None`. An anonymous caller, a robot and a restricted token hold none;
     /// `nx-admin` holds what its memberships give (its administrator rights are not a role).
@@ -434,6 +451,12 @@ mod tests {
                 assert!(
                     !checker
                         .holds_some_of_repository(&principal, &repo, action)
+                        .await
+                        .expect("ok")
+                );
+                assert!(
+                    !checker
+                        .holds_every_path_of_repository(&principal, &repo, action)
                         .await
                         .expect("ok")
                 );

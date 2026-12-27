@@ -9,12 +9,13 @@ use rustryx_api::ApiError;
 use rustryx_core::error::AuthError;
 use rustryx_core::identity::{Action, Principal, ROLE_NX_ADMIN};
 use rustryx_core::model::{RepoFormat, RepoType};
-use rustryx_core::ports::{ContentStats, Decision, RbacChecker, ResourceRef, SystemClock};
+use rustryx_core::ports::{Decision, RbacChecker, ResourceRef, SystemClock};
 use rustryx_testkit::MemStore;
 use rustryx_testkit::fixtures::{principal_with_roles, repository};
 use serde_json::Value;
 
 use super::RepositoryViews;
+use crate::wiring::visibility::Sight;
 
 /// Everyone may browse, only `nx-admin` is an administrator.
 struct Browsers;
@@ -63,10 +64,9 @@ async fn view_without_a_store(principal: &Principal) -> Result<Value, ApiError> 
         .view(
             principal,
             &proxy,
+            Sight::Whole,
             "http://node.example.test",
-            false,
             None,
-            ContentStats::default(),
         )
         .await?;
     Ok(serde_json::to_value(view).expect("json"))

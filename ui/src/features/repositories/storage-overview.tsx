@@ -12,6 +12,8 @@ export interface StorageTotals {
   count: number
   /** Sum of the sizes the server reported. A repository without statistics adds nothing. */
   totalBytes: number
+  /** Repositories without statistics: a content selector hides a part from the caller. */
+  withoutSize: number
   /** Repositories that are switched offline: what the status filter of the list selects. */
   offline: number
 }
@@ -20,8 +22,29 @@ export function storageTotals(repositories: readonly RepositoryView[]): StorageT
   return {
     count: repositories.length,
     totalBytes: repositories.reduce((sum, repo) => sum + (repo.stats?.size_bytes ?? 0), 0),
+    withoutSize: repositories.filter((repo) => repo.stats === null).length,
     offline: repositories.filter((repo) => !repo.online).length,
   }
+}
+
+/**
+ * How much is stored in how many repositories. Repositories without a size are not in the sum,
+ * and the sentence says so; when none has a size there is no sum to give.
+ */
+function totalSentence(totals: StorageTotals, complete: boolean): string {
+  const { count, withoutSize } = totals
+  if (count > 0 && withoutSize === count) {
+    return complete
+      ? t('repos.summary.noSizes', { count })
+      : t('repos.summary.noSizesPartial', { count: count.toLocaleString() })
+  }
+  const size = formatBytes(totals.totalBytes)
+  const total = complete
+    ? t('repos.summary.total', { size, count })
+    : t('repos.summary.totalPartial', { size, count: count.toLocaleString() })
+  return withoutSize > 0
+    ? `${total} ${t('repos.summary.withoutSize', { count: withoutSize })}`
+    : total
 }
 
 export interface StorageSummaryProps {
@@ -39,12 +62,9 @@ export interface StorageSummaryProps {
  */
 export function StorageSummary({ storage, offlineOnly, onToggleOffline }: StorageSummaryProps) {
   const totals = useMemo(() => storageTotals(storage.items), [storage.items])
-  const size = formatBytes(totals.totalBytes)
   return (
     <>
-      {storage.complete
-        ? t('repos.summary.total', { size, count: totals.count })
-        : t('repos.summary.totalPartial', { size, count: totals.count.toLocaleString() })}
+      {totalSentence(totals, storage.complete)}
       {totals.offline > 0 ? (
         <>
           {' '}

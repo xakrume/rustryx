@@ -50,6 +50,14 @@ struct Target<'a> {
     project: Option<&'a ProjectRef>,
 }
 
+/// Whether a privilege with a content selector counts in a decision. Only such a privilege
+/// depends on the path, so a decision without them holds for every path of the repository.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selectors {
+    Count,
+    Skip,
+}
+
 impl<'a> From<&'a ResourceRef> for Target<'a> {
     fn from(resource: &'a ResourceRef) -> Self {
         Self {
@@ -289,7 +297,8 @@ impl<E: SelectorEngine> Rbac<E> {
             };
             let decision = metrics::decision(
                 DecisionKind::Content,
-                self.decide(&subject, action, target).await,
+                self.decide(&subject, action, target, Selectors::Count)
+                    .await,
             )?;
             if decision == Decision::Allow {
                 visible.push(member);
@@ -378,6 +387,7 @@ impl<E: SelectorEngine> Rbac<E> {
         subject: &Subject<'_>,
         action: Action,
         target: Target<'_>,
+        selectors: Selectors,
     ) -> Result<Decision, AuthError> {
         if self.statically_denied(subject.anonymous, &subject.scopes, action, &target) {
             return Ok(Decision::Deny);
@@ -401,13 +411,16 @@ impl<E: SelectorEngine> Rbac<E> {
                 PrivilegeGrant::RepositoryContentSelector {
                     repository,
                     selector_id,
-                } if repository_matches(repository, target.repository) => {
+                } if selectors == Selectors::Count
+                    && repository_matches(repository, target.repository) =>
+                {
                     let path = canonical_path
                         .get_or_insert_with(|| selector_path(target.path))
                         .as_deref();
                     self.selector_matches(*selector_id, target, path).await?
                 }
-                // A selector grant for another repository, `PrivilegeGrant::Application` (it
+                // A selector grant for another repository or one that is not counted,
+                // `PrivilegeGrant::Application` (it
                 // administers an area and never grants content, design 3.e rule 5) and a grant
                 // this build does not know cannot be evaluated: all allow nothing here. An
                 // unknown value is never an allow.
@@ -559,7 +572,10 @@ impl<E: SelectorEngine> RbacChecker for Rbac<E> {
             return metrics::decision(DecisionKind::Content, Ok(Decision::Deny));
         }
         let outcome = match self.subject(principal).await {
-            Ok(subject) => self.decide(&subject, action, target).await,
+            Ok(subject) => {
+                self.decide(&subject, action, target, Selectors::Count)
+                    .await
+            }
             Err(error) => Err(error),
         };
         metrics::decision(DecisionKind::Content, outcome)
@@ -641,6 +657,30 @@ impl<E: SelectorEngine> RbacChecker for Rbac<E> {
         action: Action,
     ) -> Result<bool, AuthError> {
         self.whole_repository(principal, repository, action).await
+    }
+
+    /// Cancel safe. The decision of `check` with the content selectors left out: what is left
+    /// does not look at the path, so the answer holds for every path. The gates of `check`
+    /// apply as they are: token scopes, both anonymous conditions, the project.
+    async fn holds_every_path_of_repository(
+        &self,
+        principal: &Principal,
+        repository: &Repository,
+        action: Action,
+    ) -> Result<bool, AuthError> {
+        let subject = self.subject(principal).await?;
+        let target = Target {
+            repository: repository.name.as_str(),
+            format: repository.format,
+            path: "",
+            coordinate: None,
+            allow_anonymous: repository.allow_anonymous,
+            project: repository.project.as_ref(),
+        };
+        let decision = self
+            .decide(&subject, action, target, Selectors::Skip)
+            .await?;
+        Ok(decision == Decision::Allow)
     }
 
     /// Cancel safe. `can_see_repository` narrowed to one action. The anonymous flag of the
