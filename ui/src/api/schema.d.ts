@@ -1858,7 +1858,7 @@ export interface paths {
         };
         /**
          * Home page summary
-         * @description One call for the home page. Each widget is filtered by privilege and a failing widget does not fail the call (it is null).
+         * @description One call for the home page. Each widget is filtered by privilege and a failing widget does not fail the call (it is null). The repository counts (`total`, `offline`, `by_format`, `by_type`) cover only the repositories in which the caller may browse at least something; the others are omitted (their existence is not revealed). A content selector on one directory is enough, a grant only to read or only to write is not. Storage, recent activity, failed tasks, the setup checklist and `degraded` are null for anyone but an administrator.
          */
         get: operations["getDashboardSummary"];
         put?: never;
