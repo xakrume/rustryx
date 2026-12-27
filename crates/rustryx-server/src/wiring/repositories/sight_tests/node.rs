@@ -43,7 +43,7 @@ const PUBLIC: &str = r#"path =~ "^/public/.*""#;
 /// Everything except what lies below `/secret/`: the root matches.
 const NOT_SECRET: &str = r#"!(path =~ "^/secret/.*")"#;
 
-/// Files of another format: `first` is raw, so no file of it matches.
+/// Files of another format: `first` is raw, so no file of it can match, whatever its path.
 const OTHER_FORMAT: &str = r#"format == "maven2""#;
 
 /// What an account holds of `first`.

@@ -86,6 +86,28 @@ async fn must_not_open_a_repository_to_a_caller_who_may_only_write_to_it() {
     }
 }
 
+/// `first` is raw, so no path of it can match.
+const OTHER_FORMAT: [Account; 1] = [(
+    "other-format",
+    &[Grant::Part("first", r#"format == "maven2""#)],
+)];
+
+/// The selector is false for the format of the repository alone, so the browse routes answer as
+/// for a repository that is not there, not with an empty tree.
+#[tokio::test]
+async fn must_not_open_a_repository_in_which_the_selector_can_match_no_file() {
+    let node = node(&OTHER_FORMAT).await;
+    publish(&node, "first", &FILES).await;
+    for uri in [
+        "/api/v1/repositories/first/tree?path=/",
+        "/api/v1/components?repository=first",
+        "/api/v1/client-setup?repository=first",
+    ] {
+        let (status, _) = node.get(uri, "other-format").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn must_not_open_the_tree_without_a_grant() {
     let node = plain().await;

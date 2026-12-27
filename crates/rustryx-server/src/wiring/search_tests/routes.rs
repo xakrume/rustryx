@@ -73,6 +73,20 @@ async fn a_repository_held_without_browse_takes_no_part_in_a_search() {
     must_be_missing(&node, "first", Some("reader")).await;
 }
 
+/// A selector for another format gives nothing of `first`. The repository takes no part, so its
+/// components use up no budget and naming it answers as for one that does not exist.
+#[tokio::test]
+async fn must_not_search_a_repository_in_which_the_selector_can_match_no_file() {
+    let node = node_with(&CALLERS, few_files()).await;
+    // More components of `first` than the budget lets one request judge by their files.
+    node.listed(5, |_| true).await;
+    for uri in [NATIVE, COMPAT_SEARCH] {
+        let page = node.read(uri, "other-format").await;
+        assert!(names(&page).is_empty(), "{uri}: {page}");
+    }
+    must_be_missing(&node, "first", Some("other-format")).await;
+}
+
 /// Naming the repository answers as for one that does not exist, in both compatible routes.
 async fn must_be_missing(node: &Node, repository: &str, who: Option<&str>) {
     for route in ["search", "components"] {

@@ -213,8 +213,10 @@ pub trait RbacChecker: Send + Sync {
         resource: &ResourceRef,
     ) -> Result<Decision, AuthError>;
 
-    /// Cancel safe. True when the principal may browse at least something in
-    /// the repository. Used to hide repositories (404 instead of 403).
+    /// Cancel safe. True when some privilege that applies to the repository allows any action
+    /// on at least something in it. A content selector counts unless it is false for the format
+    /// and the name of the repository whatever the path. Used to hide repositories (404 instead
+    /// of 403).
     async fn can_see_repository(
         &self,
         principal: &Principal,
@@ -264,11 +266,12 @@ pub trait RbacChecker: Send + Sync {
     }
 
     /// True when some privilege that applies to the repository allows `action` on at least
-    /// something in it, within the token scopes. A content selector counts whichever paths it
-    /// matches. `can_see_repository` asks this for any action at once; this question tells a
-    /// caller who may browse a part of the repository from one who may only read or write
-    /// there. A role in the project of the repository is not looked at: `check` decides it.
-    /// Cancel safe. Default `Ok(false)`.
+    /// something in it, within the token scopes. A content selector counts unless it is false for
+    /// the format and the name of the repository whatever the path; what depends on the path or
+    /// the coordinate counts as a match. `can_see_repository` asks this for any action at once;
+    /// this question tells a caller who may browse a part of the repository from one who may
+    /// only read or write there. A role in the project of the repository is not looked at:
+    /// `check` decides it. Cancel safe. Default `Ok(false)`.
     async fn holds_some_of_repository(
         &self,
         _principal: &Principal,

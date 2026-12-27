@@ -98,18 +98,13 @@ async fn must_not_show_a_repository_to_a_caller_who_may_browse_nothing_in_it() {
     }
 }
 
-/// A known limit, not a wish. Whether a selector gives something of a repository is asked
-/// without a path, so its expression is not evaluated: one that can match no file here still
-/// shows the repository, with no numbers and no file. Before the lists asked the rule of
-/// browse, the root was evaluated and such a repository stayed out of them.
+/// `first` is raw and the selector asks for another format, so no file of it can match. The
+/// repository is hidden, not shown empty.
 #[tokio::test]
-async fn a_selector_that_matches_no_file_of_the_repository_still_shows_it() {
+async fn must_not_show_a_repository_in_which_the_selector_can_match_no_file() {
     let node = node().await;
-    assert_listed(&node, Some("other-format"), &["first"]).await;
-    assert_cards(&node, Some("other-format"), "first", StatusCode::OK).await;
-    for view in views(&node, Some("other-format"), "first").await {
-        assert_without_numbers(&view, "other-format");
-    }
+    assert_listed(&node, Some("other-format"), &[]).await;
+    assert_cards(&node, Some("other-format"), "first", StatusCode::NOT_FOUND).await;
 }
 
 #[tokio::test]
