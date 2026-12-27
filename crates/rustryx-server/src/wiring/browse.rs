@@ -5,7 +5,7 @@
 //! the members the caller may browse. Docker and OCI have no path tree:
 //! `409 unsupported_for_format`.
 //!
-//! A caller who holds less than the whole repository (a content selector, a project role) is
+//! A caller who holds less than the whole repository (a content selector) is
 //! asked about for every file, with its own path: a file that is left out has no entry, no
 //! folder, no component and no part in a count.
 //!

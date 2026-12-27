@@ -151,6 +151,54 @@ describe('repository list', () => {
     expect(screen.getByText(/^Map of the first 3 repositories\./)).toBeInTheDocument()
   })
 
+  it('says that repositories without a size are left out of the sum', async () => {
+    const [first, second, third] = buildRepositories()
+    if (!first || !second || !third) throw new Error('the seed holds at least three repositories')
+    const stats = { component_count: 1, asset_count: 1, as_of: '2026-11-05T08:00:00Z' }
+    const items = [
+      { ...first, online: true, stats: { ...stats, size_bytes: 1024 } },
+      { ...second, online: true, stats: { ...stats, size_bytes: 1024 } },
+      { ...third, online: true, stats: null, health: null },
+    ]
+    renderApp('/repositories?q=maven-releases', {
+      user: 'alice',
+      overrides: [
+        http.get('/api/v1/repositories', ({ request }) => {
+          const url = new URL(request.url)
+          if (url.searchParams.get('limit') !== '1000') return undefined
+          return HttpResponse.json({ items, next: null })
+        }),
+      ],
+    })
+    await listLoaded()
+    const summary = await screen.findByText(/ in 3 repositories\./)
+    expect(summary).toHaveTextContent(
+      '2 KiB in 3 repositories. The size of 1 of them is not shown to you and is not counted.',
+    )
+  })
+
+  it('must_not_sum_up_sizes_for_a_caller_who_gets_none', async () => {
+    // A caller whose content selectors hide a part of every repository gets no numbers at all.
+    const items = buildRepositories()
+      .slice(0, 2)
+      .map((repo) => ({ ...repo, online: true, stats: null, health: null }))
+    renderApp('/repositories?q=maven-releases', {
+      user: 'alice',
+      overrides: [
+        http.get('/api/v1/repositories', ({ request }) => {
+          const url = new URL(request.url)
+          if (url.searchParams.get('limit') !== '1000') return undefined
+          return HttpResponse.json({ items, next: null })
+        }),
+      ],
+    })
+    await listLoaded()
+    expect(
+      await screen.findByText('2 repositories. Their sizes are not shown to you.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: /^Storage by format/ })).not.toBeInTheDocument()
+  })
+
   it('keeps the list working and offers a retry when the sizes cannot be loaded', async () => {
     const user = userEvent.setup()
     let failing = true

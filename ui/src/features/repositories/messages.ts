@@ -99,6 +99,15 @@ export const repositoriesMessages = {
         other: '{size} in {count} repositories.',
       },
       totalPartial: 'At least {size} in the first {count} repositories.',
+      withoutSize: {
+        one: 'The size of {count} of them is not shown to you and is not counted.',
+        other: 'The sizes of {count} of them are not shown to you and are not counted.',
+      },
+      noSizes: {
+        one: '{count} repository. Its size is not shown to you.',
+        other: '{count} repositories. Their sizes are not shown to you.',
+      },
+      noSizesPartial: 'More than {count} repositories. Their sizes are not shown to you.',
       offline: '{count} offline',
     },
     map: {

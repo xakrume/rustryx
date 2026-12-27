@@ -1,10 +1,9 @@
 //! `/api/v1/repositories` and `GET /api/v1/blob-stores`.
 //!
-//! The list omits a repository the caller may not browse. Creating one needs
+//! The list omits a repository of which the caller may browse nothing. Creating one needs
 //! `nx-admin`. A taken name is `409 already_exists`. An unknown blob store, a
 //! missing member or a member of another format is `400`, never `404`.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::Json;
@@ -25,20 +24,21 @@ use rustryx_core::model::{
 };
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AuditSink, BlobRepo, BlobStoreRepo, Clock, ComponentRepo, ContentStats, RbacChecker,
-    RepositoryRepo, ScanRepo,
+    AuditSink, BlobRepo, BlobStoreRepo, Clock, ComponentRepo, RbacChecker, RepositoryRepo, ScanRepo,
 };
-use rustryx_core::scan::RepositoryHealth;
 use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::mutation_audit::{AuditedCaller, Change};
+use super::visibility::{Sight, sight};
 
 mod listing;
+mod numbers;
 mod stores;
 mod view;
 
+use numbers::Counted;
 pub(super) use view::{RepositoryView, RepositoryViews};
 
 /// Public URL and upstream rules the repository routes need.
@@ -242,24 +242,19 @@ async fn list(
 ) -> Result<Json<Page<RepositoryView>>, ApiError> {
     let origin = api.views.public_origin(&headers)?;
     let (rows, next) = listing::visible(&api, &principal, &query).await?;
-    let with_stats = wants_stats(&query);
-    let health = if with_stats {
-        health_by_id(&api).await?
+    let counted = if wants_stats(&query) {
+        Some(Counted::of(&api, &rows).await?)
     } else {
-        HashMap::new()
-    };
-    let content = if with_stats {
-        content_by_id(&api, &rows).await?
-    } else {
-        HashMap::new()
+        None
     };
     let mut items = Vec::with_capacity(rows.len());
-    for repository in &rows {
-        let row = health.get(&repository.id);
-        let counted = content.get(&repository.id).copied().unwrap_or_default();
+    for (repository, sight) in &rows {
+        let numbers = counted
+            .as_ref()
+            .map(|counted| counted.numbers(repository.id));
         items.push(
             api.views
-                .view(&principal, repository, &origin, with_stats, row, counted)
+                .view(&principal, repository, *sight, &origin, numbers)
                 .await?,
         );
     }
@@ -278,19 +273,13 @@ async fn get_one(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let origin = api.views.public_origin(&headers)?;
-    let repository = load_visible(&api, &principal, &path.name).await?;
-    let health = health_by_id(&api).await?;
-    let content = content_by_id(&api, std::slice::from_ref(&repository)).await?;
+    let row = load_visible(&api, &principal, &path.name).await?;
+    let counted = Counted::of(&api, std::slice::from_ref(&row)).await?;
+    let (repository, sight) = row;
+    let numbers = Some(counted.numbers(repository.id));
     let body = api
         .views
-        .view(
-            &principal,
-            &repository,
-            &origin,
-            true,
-            health.get(&repository.id),
-            content.get(&repository.id).copied().unwrap_or_default(),
-        )
+        .view(&principal, &repository, sight, &origin, numbers)
         .await?;
     let mut response = Json(body).into_response();
     let etag = format!("\"{}\"", repository.updated_at.unix_timestamp());
@@ -325,16 +314,11 @@ async fn create(
     caller
         .record(api.audit.as_ref(), api.clock.now(), change)
         .await?;
+    // Only an administrator gets here.
+    let principal = caller.principal();
     let body = api
         .views
-        .view(
-            caller.principal(),
-            &repository,
-            &origin,
-            false,
-            None,
-            ContentStats::default(),
-        )
+        .view(principal, &repository, Sight::Whole, &origin, None)
         .await?;
     let mut response = (http::StatusCode::CREATED, Json(body)).into_response();
     let location = format!("/api/v1/repositories/{}", repository.name);
@@ -353,13 +337,13 @@ fn wants_stats(query: &ListQuery) -> bool {
 
 /// The first `limit` rows and the token of the page after them: the name of the last row.
 pub(super) fn first_page(
-    mut rows: Vec<Repository>,
+    mut rows: Vec<(Repository, Sight)>,
     limit: usize,
-) -> (Vec<Repository>, Option<String>) {
+) -> (Vec<(Repository, Sight)>, Option<String>) {
     let more = rows.len() > limit;
     rows.truncate(limit);
     let next = more
-        .then(|| rows.last().map(|repository| repository.name.to_string()))
+        .then(|| rows.last().map(|(last, _)| last.name.to_string()))
         .flatten();
     (rows, next)
 }
@@ -372,19 +356,20 @@ pub(super) fn invalid_page_token() -> ApiError {
     )
 }
 
+/// The repository and how much of it the caller may browse. One of which nothing can be shown
+/// answers 404, like one that does not exist.
 async fn load_visible(
     api: &RepoApi,
     principal: &Principal,
     name: &RepoName,
-) -> Result<Repository, ApiError> {
+) -> Result<(Repository, Sight), ApiError> {
     let Some(repository) = api.repositories.get_by_name(name).await? else {
         return Err(ApiError::route_not_found());
     };
-    if api.views.may_browse(principal, &repository).await? {
-        Ok(repository)
-    } else {
-        Err(ApiError::route_not_found())
-    }
+    let Some(sight) = sight(api.views.rbac.as_ref(), principal, &repository).await? else {
+        return Err(ApiError::route_not_found());
+    };
+    Ok((repository, sight))
 }
 
 async fn build(api: &RepoApi, body: CreateBody) -> Result<Repository, ApiError> {
@@ -517,70 +502,6 @@ async fn group_of(
     Ok(())
 }
 
-async fn health_by_id(api: &RepoApi) -> Result<HashMap<RepositoryId, RepositoryHealth>, ApiError> {
-    let Some(scans) = &api.scans else {
-        return Ok(HashMap::new());
-    };
-    let repos = api.repositories.list().await?;
-    let ids: Vec<RepositoryId> = repos.iter().map(|repository| repository.id).collect();
-    let direct = scans.repository_health(&ids).await?;
-    let by_id: HashMap<RepositoryId, RepositoryHealth> = direct
-        .into_iter()
-        .map(|health| (health.repository_id, health))
-        .collect();
-    let mut rolled = HashMap::with_capacity(repos.len());
-    for repository in &repos {
-        rolled.insert(
-            repository.id,
-            rollup(&repos, repository.id, &by_id, &mut HashSet::new()),
-        );
-    }
-    Ok(rolled)
-}
-
-fn rollup(
-    repos: &[Repository],
-    id: RepositoryId,
-    direct: &HashMap<RepositoryId, RepositoryHealth>,
-    seen: &mut HashSet<RepositoryId>,
-) -> RepositoryHealth {
-    if !seen.insert(id) {
-        return RepositoryHealth::unscanned(id);
-    }
-    let rolled = match repos.iter().find(|repository| repository.id == id) {
-        Some(repository) if repository.repo_type == RepoType::Group => {
-            let parts: Vec<RepositoryHealth> = repository
-                .group
-                .as_ref()
-                .map(|group| &group.members)
-                .into_iter()
-                .flatten()
-                .filter_map(|name| repos.iter().find(|member| &member.name == name))
-                .map(|member| rollup(repos, member.id, direct, seen))
-                .collect();
-            RepositoryHealth::sum(id, &parts)
-        }
-        _ => direct
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| RepositoryHealth::unscanned(id)),
-    };
-    seen.remove(&id);
-    rolled
-}
-
-/// Counters of the listed repositories, read in one pass.
-async fn content_by_id(
-    api: &RepoApi,
-    rows: &[Repository],
-) -> Result<HashMap<RepositoryId, ContentStats>, ApiError> {
-    let Some(components) = api.components.as_ref() else {
-        return Ok(HashMap::new());
-    };
-    let ids: Vec<RepositoryId> = rows.iter().map(|repository| repository.id).collect();
-    Ok(components.repository_stats(&ids).await?)
-}
-
 fn invalid(message: &str) -> ApiError {
     ApiError::bad_request("invalid_input", message)
 }
@@ -593,6 +514,8 @@ fn rejected() -> ApiError {
 mod audit_tests;
 #[cfg(test)]
 mod if_match_tests;
+#[cfg(test)]
+mod sight_tests;
 #[cfg(test)]
 mod store_filter_tests;
 #[cfg(test)]

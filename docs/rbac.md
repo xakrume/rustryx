@@ -295,6 +295,21 @@ repository has nothing to browse there, so the browse routes answer 404 and a se
 the repository out, while `can_see_repository` still calls it visible for the choice between
 404 and 403.
 
+### One action on every path of a repository
+
+`holds_every_path_of_repository(principal, repository, action)` is the decision of `check` with
+the content selectors left out. Only a selector privilege looks at the path, so what is left
+holds for every path: `nx-admin`, an `Admin` or `RepositoryView` privilege, a role in the
+project of the repository, a public project (for `browse` and `read`). The gates of `check`
+apply unchanged: token scopes and both anonymous conditions. A selector never counts, however
+wide its expression; next to another privilege it takes nothing away.
+
+This is not `holds_whole_repository`, which answers what may be handed to a robot and so
+refuses an anonymous caller and does not look at the project. The listings ask the question
+with `browse`: a caller for whom it is true has no file hidden, so no file is checked by its
+path and the numbers of the whole repository may be shown. A caller who holds only a selector
+is checked file by file and gets no such numbers.
+
 ### Delegation to robots
 
 `holds_whole_repository(principal, repository, action)` is the test for handing an action to a
@@ -468,8 +483,8 @@ let checker: Arc<dyn RbacChecker> = Arc::new(rbac.clone());
 | `anonymous_switch()` | the shared handle of the global anonymous switch |
 | `invalidate(&event)` | apply an event without the bus |
 
-`is_admin`, `check_app`, `check_project`, `holds_whole_repository`, `holds_some_of_repository`
-and `visible_projects` are methods of `RbacChecker` itself, so the api crate reaches them
+`is_admin`, `check_app`, `check_project`, `holds_whole_repository`, `holds_some_of_repository`,
+`holds_every_path_of_repository` and `visible_projects` are methods of `RbacChecker` itself, so the api crate reaches them
 through `Arc<dyn RbacChecker>`.
 
 What the caller still has to do, because rbac cannot know it:

@@ -83,6 +83,8 @@ async fn router() -> axum::Router {
     BlobStoreRepo::create(&store, &cold).await.expect("store");
     for name in ["cold-a", "cold-b", "cold-c", "warm-a"] {
         let mut hosted = repository(name, RepoFormat::Raw, RepoType::Hosted);
+        // The list shows an anonymous caller only what is open to one.
+        hosted.allow_anonymous = true;
         if name.starts_with("cold") {
             hosted.blob_store_id = cold.id;
         }

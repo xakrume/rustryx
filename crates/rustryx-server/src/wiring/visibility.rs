@@ -1,5 +1,5 @@
-//! Who may see a repository and its files: one rule for the browse routes, the asset
-//! routes and the component searches.
+//! Who may see a repository and its files: one rule for the repository lists and cards, the
+//! browse routes, the asset routes and the component searches.
 
 use rustryx_api::ApiError;
 use rustryx_core::identity::{Action, Principal};
@@ -39,10 +39,10 @@ pub(super) async fn require_admin(
 /// How much of a repository a caller may browse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sight {
-    /// Every file: an administrator, or a privilege on the repository as a whole.
+    /// Every file: an administrator, a privilege on the repository as a whole, a role in its
+    /// project, a public project.
     Whole,
-    /// What a narrower grant covers, such as a content selector or a project role: every file
-    /// is asked about with its own path.
+    /// What a content selector covers: every file is asked about with its own path.
     ByPath,
 }
 
@@ -88,9 +88,15 @@ async fn sight_of(
     if principal.is_anonymous() && !repository.allow_anonymous {
         return Ok(None);
     }
+    // The second question is the wider one: a role in the project, a public project and what
+    // an anonymous caller holds also open every path. The first stays for an authorizer that
+    // answers only it.
     if admin
         || rbac
             .holds_whole_repository(principal, repository, Action::Browse)
+            .await?
+        || rbac
+            .holds_every_path_of_repository(principal, repository, Action::Browse)
             .await?
     {
         return Ok(Some(Sight::Whole));

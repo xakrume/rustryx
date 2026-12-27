@@ -115,6 +115,17 @@ impl RbacChecker for Counting {
             .await
     }
 
+    async fn holds_every_path_of_repository(
+        &self,
+        principal: &Principal,
+        repository: &Repository,
+        action: Action,
+    ) -> Result<bool, AuthError> {
+        self.inner
+            .holds_every_path_of_repository(principal, repository, action)
+            .await
+    }
+
     async fn holds_whole_repository(
         &self,
         principal: &Principal,
