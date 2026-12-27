@@ -84,7 +84,7 @@ async fn sight_of(
     repository: &Repository,
     admin: bool,
 ) -> Result<Option<Sight>, ApiError> {
-    // `can_see_repository` below gets a name and a format, so it cannot apply this flag.
+    // Not left to the authorizer alone: a test double may answer without looking at the flag.
     if principal.is_anonymous() && !repository.allow_anonymous {
         return Ok(None);
     }
@@ -95,9 +95,11 @@ async fn sight_of(
     {
         return Ok(Some(Sight::Whole));
     }
+    // Not `can_see_repository`: that one is true for any action, and a caller who may only
+    // read or write here would have every component judged by its files to be shown none.
     let some = browses(rbac, principal, repository, "").await?
         || rbac
-            .can_see_repository(principal, repository.name.as_str(), repository.format)
+            .holds_some_of_repository(principal, repository, Action::Browse)
             .await?;
     Ok(some.then_some(Sight::ByPath))
 }

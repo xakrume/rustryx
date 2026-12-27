@@ -13,7 +13,7 @@ use super::assets::ScanBudget;
 use super::component_listing::ComponentBudget;
 
 /// One account for each kind of caller of `first`; `both` also holds the whole of `second`, and
-/// `reader` may read `first` and browse nothing of it.
+/// `reader` may read `first`, browse nothing of it, and holds the whole of `second`.
 const CALLERS: [Account; 6] = [
     ("not-secret", &[Grant::Part("first", NOT_SECRET)]),
     ("public-only", &[Grant::Part("first", PUBLIC)]),
@@ -22,7 +22,10 @@ const CALLERS: [Account; 6] = [
         "both",
         &[Grant::Part("first", NOT_SECRET), Grant::Whole("second")],
     ),
-    ("reader", &[Grant::ReadOnly("first")]),
+    (
+        "reader",
+        &[Grant::ReadOnly("first"), Grant::Whole("second")],
+    ),
     ("nobody", &[]),
 ];
 

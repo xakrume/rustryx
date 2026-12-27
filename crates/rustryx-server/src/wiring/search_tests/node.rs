@@ -94,6 +94,15 @@ impl RbacChecker for Everybody {
     ) -> Result<bool, AuthError> {
         Ok(true)
     }
+
+    async fn holds_some_of_repository(
+        &self,
+        _: &Principal,
+        _: &Repository,
+        _: Action,
+    ) -> Result<bool, AuthError> {
+        Ok(true)
+    }
 }
 
 pub(super) struct Node {

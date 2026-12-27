@@ -4,8 +4,8 @@
 use http::StatusCode;
 use serde_json::Value;
 
-use super::node::{Node, node, node_open_to_everybody};
-use super::{CALLERS, fill, names, texts};
+use super::node::{Node, node, node_open_to_everybody, node_with};
+use super::{CALLERS, few_files, fill, names, texts};
 
 const NATIVE: &str = "/api/v1/search/components";
 const COMPAT_SEARCH: &str = "/service/rest/v1/search";
@@ -55,6 +55,22 @@ async fn must_not_find_anything_for_a_caller_without_a_grant() {
         assert!(names(&page).is_empty(), "{uri}: {page}");
     }
     must_be_missing(&node, "first", Some("nobody")).await;
+}
+
+/// The authorizer calls a repository visible for any action held there. A search asks for
+/// browse: a repository the caller may only read takes no part, so it uses up no budget and
+/// the components of the others are found.
+#[tokio::test]
+async fn a_repository_held_without_browse_takes_no_part_in_a_search() {
+    let node = node_with(&CALLERS, few_files()).await;
+    // More components of `first` than the budget lets one request judge by their files.
+    node.listed(5, |_| true).await;
+    node.component("second", "later", &["lib/x.bin"]).await;
+    for uri in [NATIVE, COMPAT_SEARCH] {
+        let page = node.read(uri, "reader").await;
+        assert_eq!(names(&page), ["later"], "{uri}");
+    }
+    must_be_missing(&node, "first", Some("reader")).await;
 }
 
 /// Naming the repository answers as for one that does not exist, in both compatible routes.

@@ -156,27 +156,3 @@ async fn must_not_hand_out_a_position_when_too_many_hidden_hits_lie_ahead() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "invalid_query");
 }
-
-/// A known limit, not a wish. The authorizer says that a caller sees a repository when it holds
-/// any action there, so one who may read it and browse nothing of it still has every component
-/// judged by its files. Nothing is shown, and where the budget ends the answer is the refusal,
-/// while a caller without any grant gets an empty page.
-#[tokio::test]
-async fn a_repository_held_without_browse_uses_up_the_search_budget() {
-    let node = node_with(&CALLERS, few_files()).await;
-    node.listed(5, |_| true).await;
-    let page = node.read(SEARCH, "nobody").await;
-    assert!(names(&page).is_empty());
-    let (status, body) = node.get(SEARCH, Some("reader")).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"]["code"], "invalid_query");
-}
-
-#[tokio::test]
-async fn a_repository_held_without_browse_shows_nothing_within_the_budget() {
-    let node = node(&CALLERS).await;
-    fill(&node).await;
-    let page = node.read(SEARCH, "reader").await;
-    assert!(names(&page).is_empty(), "{page}");
-    assert_eq!(page["next"], Value::Null);
-}

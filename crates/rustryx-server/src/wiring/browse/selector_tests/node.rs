@@ -39,13 +39,15 @@ pub(super) const NOT_SECRET: &str = r#"!(path =~ "^/secret/.*")"#;
 /// Only what lies below `/public/`.
 pub(super) const PUBLIC: &str = r#"path =~ "^/public/.*""#;
 
-/// What an account may browse and read.
+/// What an account holds: to browse and read, unless the grant says otherwise.
 #[derive(Clone, Copy)]
 pub(super) enum Grant {
     /// The repository as a whole.
     Whole(&'static str),
     /// The files of the repository a selector matches.
     Part(&'static str, &'static str),
+    /// The repository as a whole, to write to and not to browse or read.
+    WriteOnly(&'static str),
 }
 
 /// An account and its grants.
@@ -100,6 +102,17 @@ impl RbacChecker for Counting {
 
     async fn is_admin(&self, principal: &Principal) -> Result<bool, AuthError> {
         self.inner.is_admin(principal).await
+    }
+
+    async fn holds_some_of_repository(
+        &self,
+        principal: &Principal,
+        repository: &Repository,
+        action: Action,
+    ) -> Result<bool, AuthError> {
+        self.inner
+            .holds_some_of_repository(principal, repository, action)
+            .await
     }
 
     async fn holds_whole_repository(
@@ -211,8 +224,12 @@ pub(super) fn texts(items: &Value, field: &str) -> Vec<String> {
 
 async fn grant(store: &MemStore, grant: Grant) -> PrivilegeId {
     let id = PrivilegeId::generate();
+    let actions = match grant {
+        Grant::WriteOnly(_) => vec![Action::Write],
+        Grant::Whole(_) | Grant::Part(..) => vec![Action::Browse, Action::Read],
+    };
     let grant = match grant {
-        Grant::Whole(repository) => PrivilegeGrant::RepositoryView {
+        Grant::Whole(repository) | Grant::WriteOnly(repository) => PrivilegeGrant::RepositoryView {
             format: None,
             repository: repository.to_owned(),
         },
@@ -239,7 +256,7 @@ async fn grant(store: &MemStore, grant: Grant) -> PrivilegeId {
         description: String::new(),
         builtin: false,
         grant,
-        actions: vec![Action::Browse, Action::Read],
+        actions,
     };
     PrivilegeRepo::create(store, &privilege)
         .await
