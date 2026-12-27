@@ -283,6 +283,18 @@ explicit area grant, so there is no second route to administrator rights), and a
 `App(..)` as `Admin` until the `ApplicationPrivileges` feature level is open (wave 2 design
 2.8); `check_app` is what it calls afterwards.
 
+### One action somewhere in a repository
+
+`holds_some_of_repository(principal, repository, action)` is `can_see_repository` narrowed to
+one action: true when some privilege that applies to the repository lists that action, within
+the token scopes. A selector privilege counts whichever paths it matches, as above. The
+repository is known here, so an anonymous caller holds nothing of one that is closed to
+anonymous callers. A role in the project of the repository is not looked at: `check` decides
+it. The listings ask this question with `browse`: a caller who may only read or write in a
+repository has nothing to browse there, so the browse routes answer 404 and a search leaves
+the repository out, while `can_see_repository` still calls it visible for the choice between
+404 and 403.
+
 ### Delegation to robots
 
 `holds_whole_repository(principal, repository, action)` is the test for handing an action to a
@@ -456,8 +468,9 @@ let checker: Arc<dyn RbacChecker> = Arc::new(rbac.clone());
 | `anonymous_switch()` | the shared handle of the global anonymous switch |
 | `invalidate(&event)` | apply an event without the bus |
 
-`is_admin`, `check_app`, `check_project`, `holds_whole_repository` and `visible_projects` are
-methods of `RbacChecker` itself, so the api crate reaches them through `Arc<dyn RbacChecker>`.
+`is_admin`, `check_app`, `check_project`, `holds_whole_repository`, `holds_some_of_repository`
+and `visible_projects` are methods of `RbacChecker` itself, so the api crate reaches them
+through `Arc<dyn RbacChecker>`.
 
 What the caller still has to do, because rbac cannot know it:
 

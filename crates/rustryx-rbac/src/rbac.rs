@@ -488,16 +488,19 @@ impl<E: SelectorEngine> Rbac<E> {
         }
     }
 
+    /// `only` narrows the question to one action; `None` asks for any.
     async fn is_visible(
         &self,
         subject: &Subject<'_>,
         repository: &str,
         format: RepoFormat,
+        only: Option<Action>,
     ) -> Result<bool, AuthError> {
         // An anonymous caller sees a repository only through what it may read. (The global
         // switch was checked by the caller before the subject was loaded.)
         let counts = |action: Action| {
-            (!subject.anonymous || matches!(action, Action::Browse | Action::Read))
+            only.is_none_or(|one| one == action)
+                && (!subject.anonymous || matches!(action, Action::Browse | Action::Read))
                 && subject.scopes.allows(action, repository)
         };
         if subject.admin {
@@ -580,7 +583,7 @@ impl<E: SelectorEngine> RbacChecker for Rbac<E> {
             return Ok(false);
         }
         let subject = self.subject(principal).await?;
-        self.is_visible(&subject, repository, format).await
+        self.is_visible(&subject, repository, format, None).await
     }
 
     /// Cancel safe. True when the principal is not anonymous, holds the role that the store
@@ -638,6 +641,24 @@ impl<E: SelectorEngine> RbacChecker for Rbac<E> {
         action: Action,
     ) -> Result<bool, AuthError> {
         self.whole_repository(principal, repository, action).await
+    }
+
+    /// Cancel safe. `can_see_repository` narrowed to one action. The anonymous flag of the
+    /// repository is applied here, because the repository is known.
+    async fn holds_some_of_repository(
+        &self,
+        principal: &Principal,
+        repository: &Repository,
+        action: Action,
+    ) -> Result<bool, AuthError> {
+        if principal.is_anonymous() && !(repository.allow_anonymous && self.state.anonymous.is_on())
+        {
+            return Ok(false);
+        }
+        let subject = self.subject(principal).await?;
+        let name = repository.name.as_str();
+        self.is_visible(&subject, name, repository.format, Some(action))
+            .await
     }
 
     /// Cancel safe. See `docs/rbac.md`, "Projects": the role shown to the caller comes from the

@@ -20,7 +20,7 @@
     background-color: var(--color-background);
     color: var(--color-foreground);
     font-size: 0.875rem;
-    line-height: 1.375rem;
+    line-height: 1.25rem;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -72,6 +72,22 @@
   pre {
     font-family: var(--font-mono);
     font-size: 0.8125rem;
+  }
+}
+
+/* A link is ink, like the text around it, so a hue never names it. At rest it is told by its
+   weight, and under the pointer or the keys by an underline as well. A link inside a sentence
+   is underlined at its call site at all times. The rule sits in the components layer, below the
+   utilities, so a call site can still choose its own weight or underline. */
+@layer components {
+  .text-link {
+    font-weight: 600;
+    text-underline-offset: 2px;
+  }
+
+  .text-link:hover,
+  .text-link:focus-visible {
+    text-decoration-line: underline;
   }
 }
 

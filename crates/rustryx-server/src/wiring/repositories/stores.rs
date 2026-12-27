@@ -16,7 +16,8 @@ use rustryx_core::model::{BlobStoreDef, BlobStoreKind, Repository};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use super::{ListQuery, Page, RedactedAuth, RepoApi};
+use super::view::RedactedAuth;
+use super::{ListQuery, Page, RepoApi};
 use crate::wiring::if_match;
 
 /// Adds the blob store routes to `routes`.

@@ -4329,6 +4329,7 @@ dependencies = [
  "rustryx-format-raw",
  "rustryx-observability",
  "rustryx-rbac",
+ "rustryx-tasks",
  "rustryx-testkit",
  "serde",
  "serde_json",
@@ -4350,7 +4351,11 @@ dependencies = [
 name = "rustryx-tasks"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "rustryx-core",
+ "serde_json",
+ "time",
+ "tokio-util",
 ]
 
 [[package]]

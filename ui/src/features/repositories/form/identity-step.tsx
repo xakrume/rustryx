@@ -46,7 +46,7 @@ export function RadioCards({
   const errorId = useId()
   return (
     <fieldset className="space-y-2" aria-describedby={error ? errorId : undefined}>
-      <legend className="mb-1.5 text-sm leading-none font-medium">
+      <legend className="mb-1.5 text-sm leading-none font-semibold">
         {legend}
         <span aria-hidden="true" className="ml-0.5 text-destructive-text">
           *

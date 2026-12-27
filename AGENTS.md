@@ -4,10 +4,11 @@ Rules for the coding agents that work on this repository. The rules on taking, t
 
 ## Who works here
 
-Two agents work here now: Claude and Grok. Both write to GitLab as `root`, so the first line of every issue comment and of every merge request description names the author:
+Agents write to GitLab as `root`, so the first line of every issue comment and of every merge request description names the author:
 
 - `Авторство: Claude (Claude Code).`
 - `Авторство: Grok (grok@x.ai).`
+- `Авторство: GPT-6.2 Sol (Grok Build).`
 
 A new agent adds its line to this list in its first merge request. Commits keep the author from git config. Do not change git config.
 
@@ -89,6 +90,7 @@ Zones of the agents are listed in issue #89. These files and directories are tou
 |---|---|
 | `crates/rustryx-server/src/wiring.rs` | A module lives in its own file under `wiring/`. In `wiring.rs` it takes three places: the `mod` line, the entry in `route_modules` or `management_modules`, and its name in the list of the test `assembly_needs_no_database_and_wires_the_whole_node`. Rebase on `origin/main` before the merge request. |
 | `docs/openapi/rustryx-api-v1.yaml`, `ui/src/api/schema.d.ts`, `ui/src/mocks/generated/` | The contract changes in the same merge request as the route. A route that starts serving an operation removes it from `docs/openapi/deferred-operations.yaml` in that merge request; the test in `crates/rustryx-server/src/wiring/contract_tests.rs` fails otherwise. The two derived paths are only regenerated with `npm run gen:api` in `ui/`, and the CI job `ui` fails when they are stale. A conflict in them is resolved by regenerating, never by hand. |
+| `docs/parity-compat.md` | A change that adds, completes or removes a capability updates its row (State and Evidence) in the same merge request. The state comes from the code: `works` needs a test or a served route that shows the claim, `partial` says what does not work, `missing` names the open issue. Run `sh docs/check-parity.sh` before the push; it is not a CI job yet. |
 | `ui/src/i18n/en.ts` | A feature keeps its strings in its own message file (as `admin-messages` does) and adds one spread line here. Add keys, do not reorder or rename the keys of another feature. |
 | `Cargo.lock` | One merge request with a new dependency at a time. |
 | `crates/rustryx-core/src/ports/`, `crates/rustryx-db/src/repos/`, `crates/rustryx-testkit/` | No zone. Whoever needs a port adds it, its database implementation and its test double in their own merge request. Do not change a port of the other agent without a comment in the issue of its owner. |

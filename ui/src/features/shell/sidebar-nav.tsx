@@ -35,11 +35,14 @@ function NavLink({
       activeOptions={{ exact: item.exact === true }}
       aria-label={collapsed ? label : undefined}
       onClick={onNavigate}
-      className="group relative flex min-h-(--control-h) items-center gap-2.5 rounded-md px-3 text-sm text-foreground transition-colors duration-150 hover:bg-foreground/[0.05] data-[status=active]:bg-secondary data-[status=active]:font-medium data-[status=active]:text-on-secondary dark:hover:bg-foreground/[0.08]"
+      // The current page is an inverted block: ink fill, page colored text, heavier weight, and
+      // aria-current for assistive technology, so it never rests on color alone. The fill is
+      // marked ! so that hovering the current item cannot swap it for the hover fill.
+      className="group relative flex min-h-(--control-h) items-center gap-2 rounded-sm px-2.5 text-sm text-foreground transition-colors duration-150 hover:bg-muted data-[status=active]:bg-primary! data-[status=active]:font-semibold data-[status=active]:text-on-primary!"
       activeProps={{ 'aria-current': 'page' }}
     >
       <Icon
-        className="size-4 shrink-0 text-muted-foreground group-data-[status=active]:text-accent dark:group-data-[status=active]:text-link"
+        className="size-4 shrink-0 text-muted-foreground group-data-[status=active]:text-on-primary!"
         aria-hidden="true"
       />
       {collapsed ? null : <span className="truncate">{label}</span>}
@@ -90,7 +93,7 @@ function Section({
               aria-expanded={open}
               aria-controls={listId}
               onClick={() => setOpen((v) => !v)}
-              className="flex min-h-8 w-full items-center justify-between rounded-md px-3 text-xs font-semibold tracking-[0.02em] text-muted-foreground hover:text-foreground"
+              className="flex min-h-8 w-full items-center justify-between rounded-sm px-2.5 text-xs font-semibold text-muted-foreground hover:bg-muted hover:text-foreground"
             >
               <span>{heading}</span>
               <ChevronDown
@@ -100,9 +103,7 @@ function Section({
             </button>
           </h2>
         ) : (
-          <h2 className="px-3 pb-1 text-xs font-semibold tracking-[0.02em] text-muted-foreground">
-            {heading}
-          </h2>
+          <h2 className="px-2.5 pb-1 text-xs font-semibold text-muted-foreground">{heading}</h2>
         )
       ) : null}
       {showItems ? (
@@ -157,7 +158,7 @@ export function SidebarNav({ collapsed = false, onNavigate, onToggleCollapsed }:
       <nav
         aria-label={t('a11y.mainNavigation')}
         onKeyDown={onKeyDown}
-        className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 py-4"
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2"
       >
         {sections.map(({ section, items }) => (
           <Section
@@ -170,10 +171,10 @@ export function SidebarNav({ collapsed = false, onNavigate, onToggleCollapsed }:
         ))}
       </nav>
       {onToggleCollapsed ? (
-        <div className="border-t border-border p-3">
+        <div className="border-t border-border px-3 py-2">
           <Button
             variant="ghost"
-            className="w-full justify-start rounded-md font-normal text-muted-foreground"
+            className="w-full justify-start rounded-sm! px-2.5! font-normal! text-muted-foreground!"
             size={collapsed ? 'icon' : 'default'}
             aria-label={collapsed ? t('nav.expand') : t('nav.collapse')}
             aria-expanded={!collapsed}

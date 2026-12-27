@@ -1,27 +1,12 @@
+import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Boxes, MoreHorizontal, Plus } from 'lucide-react'
+import { Boxes, Plus } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useInfinitePage } from '@/api/pagination'
-import { BytesText } from '@/components/bytes-text'
-import { CopyButton } from '@/components/copy-button'
-import {
-  DataTable,
-  FilterBar,
-  useTablePrefs,
-  type AnyColumnDef,
-  type FilterDef,
-} from '@/components/data-table'
+import { DataTable, FilterBar, useTablePrefs, type FilterDef } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { PageHeader } from '@/components/page-header'
-import { RelativeTime } from '@/components/relative-time'
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import {
   Sheet,
   SheetContent,
@@ -33,10 +18,11 @@ import { usePermissions } from '@/features/auth/use-permissions'
 import { ClientSetupPanel } from '@/features/client-setup/client-setup-panel'
 import { useUrlTableState } from '@/hooks/use-url-table-state'
 import { t } from '@/i18n'
-import { repositoryListConfig, type RepositoryView } from './api'
+import { repositoryListConfig, repositoryStorageQuery, type RepositoryView } from './api'
 import { DeleteRepositoryDialog } from './delete-repository-dialog'
-import { HealthCell } from './health-cell'
-import { FormatBadge, OnlineBadge, RepoTypeBadge, UpstreamBadge, formatLabel } from './repo-meta'
+import { formatLabel } from './repo-meta'
+import { buildColumns, largestSize } from './repository-columns'
+import { StorageHeadline, StorageMapPanel } from './storage-overview'
 
 const FILTER_IDS = ['q', 'format', 'repo_type', 'online'] as const
 const FORMATS = ['maven2', 'npm', 'pypi', 'docker', 'oci', 'helm', 'raw', 'pub'] as const
@@ -74,158 +60,21 @@ function buildFilters(): FilterDef[] {
   ]
 }
 
-interface RowActions {
-  onClientSetup: (name: string) => void
-  onDelete: (name: string) => void
-}
-
-function RowMenu({ repo, actions }: { repo: RepositoryView; actions: RowActions }) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={t('repos.list.actionsFor', { name: repo.name })}
-        >
-          <MoreHorizontal aria-hidden="true" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent>
-        <DropdownMenuItem asChild>
-          <Link to="/repositories/$name" params={{ name: repo.name }}>
-            {t('repos.list.open')}
-          </Link>
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => actions.onClientSetup(repo.name)}>
-          {t('repos.list.clientSetup')}
-        </DropdownMenuItem>
-        {repo.permissions.admin ? (
-          <>
-            <DropdownMenuItem asChild>
-              <Link to="/repositories/$name/settings" params={{ name: repo.name }}>
-                {t('common.edit')}
-              </Link>
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => actions.onDelete(repo.name)}>
-              <span className="text-destructive-text">{t('common.delete')}</span>
-            </DropdownMenuItem>
-          </>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-
-function buildColumns(actions: RowActions): AnyColumnDef<RepositoryView>[] {
-  return [
-    {
-      accessorKey: 'name',
-      header: t('repos.columns.name'),
-      meta: { label: t('repos.columns.name'), sortKey: 'name', hideable: false },
-      cell: ({ row }) => (
-        <Link
-          to="/repositories/$name"
-          params={{ name: row.original.name }}
-          title={row.original.name}
-          // On a phone the name gives way (truncates) to the status and the row menu.
-          className="inline-block max-w-[calc(100cqw-13rem)] truncate align-middle font-mono text-link underline-offset-2 hover:underline"
-        >
-          {row.original.name}
-        </Link>
-      ),
-    },
-    {
-      id: 'format',
-      header: t('repos.columns.format'),
-      meta: { label: t('repos.columns.format'), showFrom: 'lg' },
-      cell: ({ row }) => <FormatBadge format={row.original.format} />,
-    },
-    {
-      id: 'type',
-      header: t('repos.columns.type'),
-      meta: { label: t('repos.columns.type'), showFrom: 'xl' },
-      cell: ({ row }) => <RepoTypeBadge type={row.original.repo_type} />,
-    },
-    {
-      id: 'status',
-      header: t('repos.columns.status'),
-      meta: { label: t('repos.columns.status') },
-      cell: ({ row }) => (
-        <span className="flex items-center gap-1.5">
-          <OnlineBadge online={row.original.online} />
-          {row.original.upstream && row.original.upstream.state !== 'ok' ? (
-            <UpstreamBadge state={row.original.upstream.state} />
-          ) : null}
-        </span>
-      ),
-    },
-    {
-      id: 'blob_store',
-      header: t('repos.columns.blobStore'),
-      meta: { label: t('repos.columns.blobStore'), showFrom: '7xl' },
-      cell: ({ row }) => <span className="font-mono">{row.original.blob_store.name}</span>,
-    },
-    {
-      id: 'size',
-      header: t('repos.columns.size'),
-      meta: { label: t('repos.columns.size'), align: 'right', showFrom: '2xl' },
-      cell: ({ row }) => <BytesText bytes={row.original.stats?.size_bytes} />,
-    },
-    {
-      id: 'components',
-      header: t('repos.columns.components'),
-      meta: { label: t('repos.columns.components'), align: 'right', showFrom: '4xl' },
-      cell: ({ row }) =>
-        row.original.stats ? row.original.stats.component_count.toLocaleString() : '-',
-    },
-    {
-      id: 'health',
-      header: t('repos.columns.health'),
-      meta: { label: t('repos.columns.health'), showFrom: '6xl' },
-      cell: ({ row }) => <HealthCell health={row.original.health} />,
-    },
-    {
-      id: 'url',
-      header: t('repos.columns.url'),
-      meta: { label: t('repos.columns.url'), showFrom: '5xl', fluid: true },
-      cell: ({ row }) => (
-        <span className="flex min-w-0 items-center gap-1">
-          <span
-            className="min-w-0 truncate font-mono text-muted-foreground"
-            title={row.original.url}
-          >
-            {row.original.url}
-          </span>
-          <CopyButton
-            value={row.original.url}
-            what={t('repos.copyUrlOf', { name: row.original.name })}
-          />
-        </span>
-      ),
-    },
-    {
-      accessorKey: 'created_at',
-      header: t('repos.columns.created'),
-      meta: { label: t('repos.columns.created'), sortKey: 'created_at', showFrom: '3xl' },
-      cell: ({ row }) => <RelativeTime value={row.original.created_at} />,
-    },
-    {
-      id: 'actions',
-      header: () => <span className="sr-only">{t('repos.columns.actions')}</span>,
-      enableHiding: false,
-      meta: { hideable: false, className: 'w-10' },
-      cell: ({ row }) => <RowMenu repo={row.original} actions={actions} />,
-    },
-  ]
-}
+/** The value of the status filter that selects offline repositories. */
+const OFFLINE = 'false'
 
 /**
- * The repository list: name, format, type, status, blob store, usage (size and component count
- * from `include=stats`) and URL with a copy button. Filters, sort and the page size are in the
- * address bar and server side; paging is by keyset ("load more"). Row actions follow the
- * repository's own `permissions`, so editing and deleting are offered to administrators only.
+ * The repository page: a summary sentence, the storage map and the list.
+ *
+ * The summary and the map are counted from one unfiltered request for every repository with its
+ * statistics (`repositoryStorageQuery`), so they do not change with the filters of the list.
+ * The list shows name with address and state, format, type, usage (component count and size
+ * from `include=stats`) and more columns on a wide screen, the blob store among them for an
+ * administrator only. Its filters, sort and page size are
+ * in the address bar and server side; paging is by keyset ("load more"). The server sorts by
+ * name and creation time only, so the list is not ordered by size: the size bars compare the
+ * rows that are loaded. Row actions follow the repository's own `permissions`, so editing and
+ * deleting are offered to administrators only.
  */
 export function RepositoriesPage() {
   const url = useUrlTableState(FILTER_IDS)
@@ -238,11 +87,27 @@ export function RepositoriesPage() {
   const list = useInfinitePage<RepositoryView>(
     repositoryListConfig({ ...url.filters, sort }, pageSize),
   )
+  const storage = useQuery(repositoryStorageQuery)
+  const maxBytes = useMemo(() => largestSize(list.items), [list.items])
   const columns = useMemo(
-    () => buildColumns({ onClientSetup: setSetupFor, onDelete: setDeleting }),
-    [],
+    () =>
+      buildColumns(
+        { onClientSetup: setSetupFor, onDelete: setDeleting },
+        maxBytes,
+        permissions.isAdmin,
+      ),
+    [maxBytes, permissions.isAdmin],
   )
   const filters = useMemo(buildFilters, [])
+
+  const offlineOnly = url.filters.online === OFFLINE
+  const headline = (
+    <StorageHeadline
+      query={storage}
+      offlineOnly={offlineOnly}
+      onToggleOffline={() => url.setFilter('online', offlineOnly ? null : OFFLINE)}
+    />
+  )
 
   const create = (
     <Button asChild>
@@ -257,9 +122,10 @@ export function RepositoriesPage() {
     <>
       <PageHeader
         title={t('nav.items.repositories')}
-        description={t('repos.list.description')}
+        description={headline}
         actions={permissions.can.create_repository ? create : undefined}
       />
+      <StorageMapPanel query={storage} />
       <DataTable<RepositoryView>
         tableId="repositories"
         label={t('nav.items.repositories')}

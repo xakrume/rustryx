@@ -133,7 +133,7 @@ export function RepositoryLayout() {
       <PageHeader
         title={repo.name}
         description={
-          <span className="flex flex-wrap items-center gap-1.5">
+          <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <FormatBadge format={repo.format} />
             <RepoTypeBadge type={repo.repo_type} />
             <OnlineBadge online={repo.online} />

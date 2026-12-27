@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { clientSetupKeys } from '@/features/client-setup/api'
 import { ConflictDialog } from '@/components/conflict-dialog'
 import { ErrorPanel } from '@/components/error-panel'
+import { ForbiddenPanel } from '@/components/forbidden-panel'
 import { Form, useZodForm } from '@/components/form/form'
 import { UnsavedChangesGuard } from '@/components/form/unsaved-changes-guard'
 import { Alert } from '@/components/ui/alert'
@@ -13,17 +14,20 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { RelativeTime } from '@/components/relative-time'
+import { describeNeed } from '@/features/auth/permissions'
 import { useUpdateResource } from '@/hooks/use-update-resource'
 import { getCsrfToken } from '@/api/csrf'
 import { t } from '@/i18n'
 import { toast } from '@/lib/toast-store'
 import {
   fetchRepository,
+  hasSettings,
   patchRepository,
   repositoryKeys,
   repositoryQuery,
   useRepositoryAction,
   type RepositoryView,
+  type RepositoryWithSettings,
 } from './api'
 import { DeleteRepositoryDialog } from './delete-repository-dialog'
 import { RepositoryFields, useFormatInfo } from './form/fields'
@@ -356,6 +360,8 @@ export function RepositorySettingsPage() {
       </div>
     )
   }
+  // The server decides who gets the settings; without them there is nothing to edit.
+  if (!hasSettings(repo)) return <ForbiddenPanel privilege={describeNeed('admin')} />
   return <SettingsForm repo={repo} etag={query.data?.etag ?? null} fields={fields} />
 }
 
@@ -364,7 +370,7 @@ function SettingsForm({
   etag,
   fields,
 }: {
-  repo: RepositoryView
+  repo: RepositoryWithSettings
   etag: string | null
   fields: ReturnType<typeof useFormatInfo>['fields']
 }) {
@@ -394,7 +400,7 @@ function SettingsForm({
     invalidate: [repositoryKeys.all, clientSetupKeys.all],
     copyChanges: (values) => JSON.stringify(toPatch(values, initialRef.current, fields), null, 2),
     onSuccess: (saved) => {
-      reset(valuesFromRepository(saved, fields))
+      if (hasSettings(saved)) reset(valuesFromRepository(saved, fields))
       toast.success(t('repoForm.saved', { name: saved.name }))
     },
     onError: (error) => {

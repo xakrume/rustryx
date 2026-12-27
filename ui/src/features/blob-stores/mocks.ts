@@ -426,16 +426,18 @@ export const handlers: HttpHandler[] = [
     return json({ ok: true, latency_ms: health === 'degraded' ? 840 : 12, error_code: null })
   }),
 
-  // The shared repository list ignores `blob_store`; answer it for the stores of this feature
-  // and fall through (no response) for every other request so the real handler keeps its job.
+  // The `blob_store` filter is for an administrator only, whatever its value. The stores of this
+  // feature are answered here; the default store and a list without the filter fall through (no
+  // response) to the shared repository list.
   http.get(`${API}/repositories`, async ({ request }) => {
     const url = new URL(request.url)
     const store = url.searchParams.get('blob_store')
-    const record = store === null ? undefined : find(store)
-    if (record === undefined || record.view.name === 'default') return undefined
+    if (store === null) return undefined
     const refused = await gate(request)
     if (refused) return refused
-    const rows = repositories.filter((r) => record.repositories.includes(r.name))
+    if (store === 'default') return undefined
+    const names = find(store)?.repositories ?? []
+    const rows = repositories.filter((r) => names.includes(r.name))
     const page = pageOf(rows, url)
     return page instanceof Response ? page : json(page)
   }),

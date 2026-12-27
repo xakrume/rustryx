@@ -13,6 +13,9 @@ export interface TableProps extends ComponentProps<'table'> {
  * of widening the page, and tabIndex 0 lets keyboard users scroll it (WCAG 2.1.1). A max
  * height on the container (containerClassName) makes the sticky header work, because sticky
  * positions against the nearest scroll container.
+ *
+ * A table reads as a list: no outer frame and no filled header. Header cells are small muted
+ * words, rows are separated by a rule, and the row under the pointer takes the dock fill.
  */
 export function Table({ className, label, containerClassName, ...props }: TableProps) {
   return (
@@ -21,10 +24,7 @@ export function Table({ className, label, containerClassName, ...props }: TableP
       aria-label={label}
       // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users must be able to scroll the region
       tabIndex={0}
-      className={cn(
-        'relative w-full overflow-auto rounded-lg border border-border bg-card shadow-xs',
-        containerClassName,
-      )}
+      className={cn('relative w-full overflow-auto bg-card', containerClassName)}
     >
       <table
         className={cn(
@@ -38,7 +38,9 @@ export function Table({ className, label, containerClassName, ...props }: TableP
 }
 
 export function TableHeader({ className, ...props }: ComponentProps<'thead'>) {
-  return <thead className={cn('bg-muted [&_tr]:border-b', className)} {...props} />
+  // The rule under the header is drawn on the cells (see TableHead): a row border of a
+  // collapsed table does not stay with a sticky header.
+  return <thead className={cn('[&_tr]:border-b-0', className)} {...props} />
 }
 
 export function TableBody({ className, ...props }: ComponentProps<'tbody'>) {
@@ -61,8 +63,10 @@ export function TableHead({ className, ...props }: ComponentProps<'th'>) {
   return (
     <th
       className={cn(
-        // Sticky on the th, not the thead: that is the form every browser honours.
-        'sticky top-0 z-10 bg-muted px-(--cell-px) text-left align-middle text-xs font-semibold whitespace-nowrap text-muted-foreground',
+        // Sticky on the th, not the thead: that is the form every browser honours. The cell is
+        // opaque (the surface color) so rows scroll under it, and carries the header rule as
+        // an inset shadow, which moves with it.
+        'sticky top-0 z-10 bg-card px-(--cell-px) text-left align-middle text-xs font-normal whitespace-nowrap text-muted-foreground shadow-[inset_0_-1px_0_var(--color-border)]',
         className,
       )}
       {...props}

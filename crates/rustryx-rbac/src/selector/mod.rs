@@ -13,6 +13,7 @@ mod ast;
 mod engine;
 mod error;
 mod eval;
+mod language;
 mod lexer;
 mod parser;
 
@@ -21,6 +22,7 @@ use rustryx_core::ports::auth::Coordinate;
 
 pub use engine::{Program, RestrictedEngine};
 pub use error::{SelectorCompileError, SelectorEvalError};
+pub use language::{SELECTOR_OPERATORS, SELECTOR_VARIABLES, SelectorOperator, SelectorVariable};
 
 /// Safety limits of a selector engine. They apply to every expression
 /// regardless of who wrote it (SEC-18).

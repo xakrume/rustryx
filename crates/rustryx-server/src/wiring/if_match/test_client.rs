@@ -23,6 +23,7 @@ pub(in crate::wiring) struct Answer {
     pub(in crate::wiring) etag: Option<String>,
     /// `X-Request-Id` of the answer.
     pub(in crate::wiring) request_id: Option<String>,
+    pub(in crate::wiring) retry_after: Option<String>,
     pub(in crate::wiring) body: Value,
 }
 
@@ -63,6 +64,7 @@ pub(in crate::wiring) async fn send(
     };
     let etag = header("etag");
     let request_id = header(REQUEST_ID_HEADER.as_str());
+    let retry_after = header("retry-after");
     let bytes = to_bytes(response.into_body(), 64 * 1024)
         .await
         .expect("body");
@@ -70,6 +72,7 @@ pub(in crate::wiring) async fn send(
         status,
         etag,
         request_id,
+        retry_after,
         body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     }
 }

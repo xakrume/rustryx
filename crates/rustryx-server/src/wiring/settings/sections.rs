@@ -10,7 +10,8 @@
 
 use rustryx_config::AppConfig;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
+
+use crate::wiring::if_match;
 
 /// The JSON Schema type a form control is built from.
 #[derive(Debug, Clone, Copy)]
@@ -115,13 +116,7 @@ impl Section {
     /// change while the node runs, so this is stable for the life of the process.
     pub fn etag(&self) -> String {
         let bytes = serde_json::to_vec(&Value::Object(self.values())).unwrap_or_default();
-        let hex: String = Sha256::digest(bytes)
-            .iter()
-            .take(16)
-            .flat_map(|byte| [byte >> 4, byte & 0x0f])
-            .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
-            .collect();
-        format!("\"{hex}\"")
+        if_match::content_tag(&bytes)
     }
 }
 

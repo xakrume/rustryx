@@ -1,32 +1,45 @@
 //! `GET /api/v1/repositories/{name}/tree` and `GET /api/v1/components`.
 //!
 //! The tree is one folder level. A proxy shows cached assets only, so a proxy that
-//! has not been read yet is an empty folder, not a 404. Docker and OCI have no
-//! path tree: `409 unsupported_for_format`.
+//! has not been read yet is an empty folder, not a 404. A group shows the files of
+//! the members the caller may browse. Docker and OCI have no path tree:
+//! `409 unsupported_for_format`.
+//!
+//! A caller who holds less than the whole repository (a content selector, a project role) is
+//! asked about for every file, with its own path: a file that is left out has no entry, no
+//! folder, no component and no part in a count.
+//!
+//! `sources` finds the files of a folder, `component_routes` answers for components,
+//! `visible_components` finds the components and the files of one the caller may browse, and
+//! `limits` bounds what one request reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use http::{HeaderMap, StatusCode};
 use rustryx_api::{ApiError, ApiPath, ApiQuery, RequestPrincipal, Requires, RouteModule, RouteSet};
 use rustryx_core::error::StoreError;
-use rustryx_core::identity::{Action, Principal};
+use rustryx_core::identity::Principal;
 use rustryx_core::ids::ComponentId;
 use rustryx_core::model::{Asset, Component, RepoFormat, RepoType, Repository};
 use rustryx_core::names::RepoName;
-use rustryx_core::ports::{
-    AssetRepo, ComponentFilter, ComponentRepo, ContentStats, Decision, PageRequest, RbacChecker,
-    RepositoryRepo, ResourceRef,
-};
+use rustryx_core::ports::{AssetRepo, ComponentRepo, ContentStats, RbacChecker, RepositoryRepo};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-const ASSET_PAGE: u32 = 500;
-const ASSET_CAP: usize = 2_000;
+use super::visibility::{Sight, sight};
+
+mod component_routes;
+mod limits;
+mod sources;
+mod visible_components;
+
+use component_routes::{component, components};
+use limits::Limits;
+use sources::assets_under;
 
 /// Browse routes over the metadata store.
 pub struct BrowseModule {
@@ -50,6 +63,18 @@ impl BrowseModule {
                 components,
                 rbac,
                 http,
+                limits: Limits::default(),
+            },
+        }
+    }
+
+    /// The module with other limits, so a few files show what happens at their end.
+    #[cfg(test)]
+    fn with_limits(self, limits: Limits) -> Self {
+        Self {
+            state: BrowseApi {
+                limits,
+                ..self.state
             },
         }
     }
@@ -95,6 +120,7 @@ struct BrowseApi {
     components: Arc<dyn ComponentRepo>,
     rbac: Arc<dyn RbacChecker>,
     http: crate::wiring::client_setup::SetupHttp,
+    limits: Limits,
 }
 
 #[derive(Debug, Deserialize)]
@@ -112,24 +138,6 @@ struct TreeQuery {
     limit: Option<u32>,
     #[serde(default)]
     after: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ComponentQuery {
-    #[serde(default)]
-    repository: Option<String>,
-    #[serde(default)]
-    limit: Option<u32>,
-    #[serde(default)]
-    after: Option<String>,
-    #[serde(default)]
-    q: Option<String>,
-    #[serde(default)]
-    group: Option<String>,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    version: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -155,12 +163,6 @@ struct TreeNode {
 }
 
 #[derive(Serialize)]
-struct ComponentPage {
-    items: Vec<ComponentView>,
-    next: Option<String>,
-}
-
-#[derive(Serialize)]
 pub(super) struct ComponentView {
     id: rustryx_core::ids::ComponentId,
     repository_id: rustryx_core::ids::RepositoryId,
@@ -176,16 +178,6 @@ pub(super) struct ComponentView {
     asset_count: u64,
     size_bytes: u64,
     attributes_summary: serde_json::Value,
-}
-
-/// A component with its files, the answer of `GET /api/v1/components/{id}`.
-#[derive(Serialize)]
-struct ComponentDetail {
-    #[serde(flatten)]
-    component: ComponentView,
-    assets: Vec<AssetItem>,
-    assets_truncated: bool,
-    attributes: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -206,55 +198,6 @@ pub(super) struct AssetItem {
     updated_at: OffsetDateTime,
     repository: String,
     download_url: String,
-}
-
-/// The files `GET /api/v1/components/{id}` lists; the rest comes from `GET /assets`.
-const DETAIL_ASSET_CAP: usize = 200;
-
-async fn component(
-    State(api): State<BrowseApi>,
-    RequestPrincipal(principal): RequestPrincipal,
-    ApiPath(path): ApiPath<ComponentPath>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    let Some(found) = api.components.get(path.component_id).await? else {
-        return Err(ApiError::route_not_found());
-    };
-    let Some(repository) = api.repositories.get(found.repository_id).await? else {
-        return Err(ApiError::route_not_found());
-    };
-    // The same visibility rule as the list: a hidden repository answers 404, not 403.
-    let repository = visible(&api, &principal, &repository.name).await?;
-    let origin = super::public_url::origin(
-        api.http.base_url.as_ref(),
-        api.http.fallback_scheme,
-        &headers,
-    )?;
-    let assets = api.assets.list_by_component(found.id).await?;
-    let counted = api
-        .components
-        .component_stats(&[found.id])
-        .await?
-        .remove(&found.id)
-        .unwrap_or_default();
-    let etag = format!("\"{}\"", found.updated_at.unix_timestamp());
-    let assets_truncated = assets.len() > DETAIL_ASSET_CAP;
-    let items = assets
-        .into_iter()
-        .take(DETAIL_ASSET_CAP)
-        .map(|asset| asset_item(&repository, &origin, asset))
-        .collect();
-    let body = ComponentDetail {
-        component: component_view(&repository, found, counted),
-        assets: items,
-        assets_truncated,
-        attributes: serde_json::json!({}),
-    };
-    let mut response = Json(body).into_response();
-    if let Ok(value) = http::HeaderValue::from_str(&etag) {
-        response.headers_mut().insert(http::header::ETAG, value);
-    }
-    Ok(response)
 }
 
 pub(super) fn asset_item(repository: &Repository, origin: &str, asset: Asset) -> AssetItem {
@@ -281,7 +224,7 @@ async fn tree(
     ApiPath(path): ApiPath<NamePath>,
     ApiQuery(query): ApiQuery<TreeQuery>,
 ) -> Result<Json<TreePage>, ApiError> {
-    let repository = visible(&api, &principal, &path.name).await?;
+    let (repository, sight) = visible(&api, &principal, &path.name).await?;
     if matches!(repository.format, RepoFormat::Docker | RepoFormat::Oci) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -290,7 +233,7 @@ async fn tree(
         ));
     }
     let folder = folder_of(query.path.as_deref())?;
-    let assets = assets_under(&api, &repository, &folder).await?;
+    let assets = assets_under(&api, &principal, (&repository, sight), &folder).await?;
     let mut nodes = children(&folder, &assets, query.q.as_deref());
     let limit = usize::try_from(query.limit.unwrap_or(200).clamp(1, 500)).unwrap_or(200);
     if let Some(after) = query.after.as_deref() {
@@ -327,7 +270,8 @@ async fn client_setup(
 ) -> Result<Json<crate::wiring::client_setup::Setup>, ApiError> {
     let name = RepoName::parse(&query.repository)
         .map_err(|_| ApiError::bad_request("invalid_query", "Invalid repository name"))?;
-    let repository = visible(&api, &principal, &name).await?;
+    // The answer names no file, so any sight of the repository is enough.
+    let (repository, _) = visible(&api, &principal, &name).await?;
     let body = crate::wiring::client_setup::build(
         &api.repositories,
         &api.rbac,
@@ -346,24 +290,13 @@ struct ComponentPath {
 }
 
 /// The route is `Public` because `GET` is, so the check `Requires::Admin` used to make for
-/// `DELETE` lives here: an anonymous caller gets 401, any other non-admin 403.
+/// `DELETE` lives here.
 async fn delete_component(
     State(api): State<BrowseApi>,
     RequestPrincipal(principal): RequestPrincipal,
     ApiPath(path): ApiPath<ComponentPath>,
 ) -> Result<StatusCode, ApiError> {
-    if !api
-        .rbac
-        .is_admin(&principal)
-        .await
-        .map_err(ApiError::from)?
-    {
-        return Err(if principal.is_anonymous() {
-            ApiError::unauthenticated()
-        } else {
-            ApiError::forbidden()
-        });
-    }
+    super::visibility::require_admin(api.rbac.as_ref(), &principal).await?;
     let Some(component) = api.components.get(path.component_id).await? else {
         return Err(ApiError::route_not_found());
     };
@@ -399,52 +332,6 @@ async fn delete_component(
         )),
         Err(error) => Err(error.into()),
     }
-}
-
-async fn components(
-    State(api): State<BrowseApi>,
-    RequestPrincipal(principal): RequestPrincipal,
-    ApiQuery(query): ApiQuery<ComponentQuery>,
-) -> Result<Json<ComponentPage>, ApiError> {
-    let Some(name) = query.repository.as_deref() else {
-        return Err(ApiError::bad_request(
-            "invalid_query",
-            "repository is required",
-        ));
-    };
-    let name = RepoName::parse(name)
-        .map_err(|_| ApiError::bad_request("invalid_query", "Invalid repository name"))?;
-    let repository = visible(&api, &principal, &name).await?;
-    let page = api
-        .components
-        .list(
-            &ComponentFilter {
-                repository_id: Some(repository.id),
-                group_id: query.group,
-                name: query.name,
-                version: query.version,
-                query: query.q,
-            },
-            &PageRequest {
-                limit: query.limit.unwrap_or(50).clamp(1, 200),
-                after: query.after,
-            },
-        )
-        .await?;
-    let ids: Vec<ComponentId> = page.items.iter().map(|component| component.id).collect();
-    let stats = api.components.component_stats(&ids).await?;
-    let items = page
-        .items
-        .into_iter()
-        .map(|component| {
-            let counted = stats.get(&component.id).copied().unwrap_or_default();
-            component_view(&repository, component, counted)
-        })
-        .collect();
-    Ok(Json(ComponentPage {
-        items,
-        next: page.next,
-    }))
 }
 
 struct Folder {
@@ -483,66 +370,6 @@ fn folder_of(raw: Option<&str>) -> Result<Folder, ApiError> {
         prefix: format!("{body}/"),
         display: format!("/{body}/"),
     })
-}
-
-async fn assets_under(
-    api: &BrowseApi,
-    repository: &Repository,
-    folder: &Folder,
-) -> Result<Vec<(Asset, Option<String>)>, ApiError> {
-    let grouped = repository.repo_type == RepoType::Group;
-    let mut sources = Vec::new();
-    if grouped {
-        let members = repository
-            .group
-            .as_ref()
-            .map(|group| group.members.clone())
-            .unwrap_or_default();
-        for member in members {
-            if let Some(existing) = api.repositories.get_by_name(&member).await? {
-                sources.push(existing);
-            }
-        }
-    } else {
-        sources.push(repository.clone());
-    }
-    let mut seen = BTreeMap::new();
-    for source in sources {
-        let label = grouped.then(|| source.name.to_string());
-        for asset in collect(&api.assets, source.id, &folder.prefix).await? {
-            seen.entry(asset.path.clone())
-                .or_insert((asset, label.clone()));
-        }
-    }
-    Ok(seen.into_values().collect())
-}
-
-async fn collect(
-    assets: &Arc<dyn AssetRepo>,
-    repository: rustryx_core::ids::RepositoryId,
-    prefix: &str,
-) -> Result<Vec<Asset>, ApiError> {
-    let mut after = None;
-    let mut collected = Vec::new();
-    loop {
-        let page = assets
-            .list(
-                repository,
-                prefix,
-                &PageRequest {
-                    limit: ASSET_PAGE,
-                    after: after.clone(),
-                },
-            )
-            .await?;
-        let finished = page.next.is_none() || page.items.len() < ASSET_PAGE as usize;
-        collected.extend(page.items);
-        if finished || collected.len() >= ASSET_CAP {
-            collected.truncate(ASSET_CAP);
-            return Ok(collected);
-        }
-        after = page.next;
-    }
 }
 
 fn children(
@@ -652,31 +479,26 @@ pub(super) fn component_view(
     }
 }
 
+/// The repository and how much of it the caller may browse. One of which nothing can be shown
+/// answers 404, like one that does not exist.
 async fn visible(
     api: &BrowseApi,
     principal: &Principal,
     name: &RepoName,
-) -> Result<Repository, ApiError> {
+) -> Result<(Repository, Sight), ApiError> {
     let Some(repository) = api.repositories.get_by_name(name).await? else {
         return Err(ApiError::route_not_found());
     };
-    let allowed = if api.rbac.is_admin(principal).await.map_err(ApiError::from)? {
-        true
-    } else {
-        let resource = ResourceRef::for_repository(&repository, "");
-        match api.rbac.check(principal, Action::Browse, &resource).await {
-            Ok(Decision::Allow) => true,
-            Ok(Decision::Deny) => false,
-            Err(error) => return Err(ApiError::from(error)),
-        }
+    let Some(sight) = sight(api.rbac.as_ref(), principal, &repository).await? else {
+        return Err(ApiError::route_not_found());
     };
-    if allowed {
-        Ok(repository)
-    } else {
-        Err(ApiError::route_not_found())
-    }
+    Ok((repository, sight))
 }
 
+#[cfg(test)]
+mod member_tests;
+#[cfg(test)]
+mod selector_tests;
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

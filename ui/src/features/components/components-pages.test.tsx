@@ -15,7 +15,7 @@ configure({ asyncUtilTimeout: 10_000 })
 beforeEach(() => {
   resetRepositories()
   resetContent()
-  serveDeferred('getAsset', 'deleteAsset')
+  serveDeferred('deleteAsset')
 })
 
 const first = (repository: string) =>
@@ -197,6 +197,20 @@ describe('asset detail', () => {
       await screen.findByRole('heading', { level: 1, name: 'maven-releases' }),
     ).toBeInTheDocument()
     expect(component.assets.length).toBeGreaterThan(1)
+  })
+
+  it('names the blob store to an administrator', async () => {
+    const asset = first('maven-releases').assets[0]!
+    renderApp(`/assets/${asset.id}`, { user: 'admin' })
+    const label = await screen.findByText('Blob store', { selector: 'dt' })
+    expect(label.nextElementSibling).toHaveTextContent('default')
+  })
+
+  it('must_not_show_a_blob_store_line_to_a_reader', async () => {
+    const asset = first('maven-releases').assets[0]!
+    renderApp(`/assets/${asset.id}`, { user: 'alice' })
+    expect(await screen.findByText('Blob', { selector: 'dt' })).toBeInTheDocument()
+    expect(screen.queryByText('Blob store')).not.toBeInTheDocument()
   })
 
   it('must_not_offer_delete_or_the_blob_key_to_a_reader', async () => {

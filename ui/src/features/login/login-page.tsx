@@ -92,14 +92,14 @@ export function LoginPage({ search }: { search: LoginSearch }) {
       </div>
       <Card className="w-full max-w-sm">
         <CardHeader className="gap-1.5 px-6 pt-8 pb-4 md:px-8 md:pt-10">
-          <p className="mb-2 flex items-center gap-2 text-sm font-semibold text-foreground">
-            <BrandMark className="size-6" />
+          <p className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground">
+            <BrandMark className="size-3" />
             {t('common.appName')}
           </p>
           <h1
             data-page-title=""
             tabIndex={-1}
-            className="text-2xl leading-8 font-semibold tracking-[-0.015em] outline-none"
+            className="font-display text-[2.5rem] leading-[0.9] font-extrabold tracking-[0.005em] outline-none"
           >
             {t('auth.login.title')}
           </h1>

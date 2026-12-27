@@ -375,9 +375,9 @@ publishing node.
 
 `audit_events` is `PARTITION BY RANGE (event_time)` with UTC month boundaries and partitions
 named `audit_events_yYYYYmMM`. The first migration creates the current month and two ahead.
-A scheduler calls `run_audit_maintenance` (under a distributed lock, though the SQL functions
-also serialise themselves): lookahead first, then retention (default 90 days, whole months only).
-Retention drops partitions, it does not archive them; archive first if the policy requires it.
+`db_maintenance` creates partitions ahead. The `audit_rotation` task then drops partitions
+older than the retention (default 90 days, whole months only), without an archive, by the
+owner decision of 2026-12-24. A dry run of `audit_rotation` writes nothing.
 Only partitions with a generated name are candidates, so a partition attached by hand (a legal
 hold) is never dropped. If an event arrives for a month with no partition, the sink creates it
 and retries once rather than lose the event. Also available: `purge_login_attempts`.

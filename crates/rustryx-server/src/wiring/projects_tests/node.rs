@@ -128,7 +128,8 @@ pub(super) async fn grant(
 
 /// Raw repositories `open-raw`, `secret-raw`, `spare-raw` (hosted) and `mirror-raw` (proxy),
 /// no projects yet, and the principals `admin` (nx-admin) plus the plain accounts `guest`,
-/// `dev`, `maint`, `padmin`, `other` and `nobody`. [`setup`] makes the projects.
+/// `dev`, `maint`, `padmin`, `other` and `nobody`. `scoped` is the account `nobody` with a token
+/// that may only browse `open-raw`. [`setup`] makes the projects.
 pub(super) async fn node(anonymous: bool) -> Node {
     let store = MemStore::with_builtin_roles().with_default_blob_store();
     for (name, kind) in [
@@ -147,6 +148,9 @@ pub(super) async fn node(anonymous: bool) -> Node {
     for name in ["guest", "dev", "maint", "padmin", "other", "nobody"] {
         tokens.insert(name, account(&store, name).await);
     }
+    let mut scoped = tokens["nobody"].clone();
+    scoped.token_scopes = Some(vec!["repo:open-raw:browse".to_owned()]);
+    tokens.insert("scoped", scoped);
     let rbac = Arc::new(authorizer(
         AuthorizerStores {
             roles: Arc::new(store.clone()),
@@ -209,6 +213,14 @@ pub(super) async fn node(anonymous: bool) -> Node {
     let projects = projects::ProjectsModule::new(projects::ProjectsDeps {
         projects: Arc::new(store.clone()),
         repositories: Arc::new(store.clone()),
+        repository_views: repositories::RepositoryViews {
+            blob_stores: Arc::new(store.clone()),
+            rbac: Arc::clone(&checker),
+            clock: Arc::new(SystemClock),
+            base_url: None,
+            fallback_scheme: "http",
+            anonymous_enabled: anonymous,
+        },
         quotas: Arc::new(store.clone()),
         rbac: Arc::clone(&checker),
         audit: Arc::clone(&audit) as _,

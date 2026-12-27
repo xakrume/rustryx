@@ -157,9 +157,11 @@ export function AssetDetailsView({
           <Fact label={t('components.uploader')}>
             {asset.uploader ? asset.uploader.username : t('components.uploaderHidden')}
           </Fact>
-          <Fact label={t('components.blobStore')} mono>
-            {asset.blob.blob_store}
-          </Fact>
+          {asset.blob.blob_store !== undefined && (
+            <Fact label={t('components.blobStore')} mono>
+              {asset.blob.blob_store}
+            </Fact>
+          )}
           <Fact label={t('components.blob')} mono>
             {asset.blob.id}
           </Fact>

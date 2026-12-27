@@ -6,9 +6,9 @@
 //! - **Audit partitions are created ahead.** The audit table is partitioned by month, an insert
 //!   into a month without a partition fails, and an audit write that fails fails the action it
 //!   describes. Creating the next months is therefore not optional.
-//! - **Audit partitions are NOT dropped.** `drop_expired_audit_partitions` deletes data for good,
-//!   and the retention rule requires an archive first. That step belongs to whoever owns audit
-//!   retention; running the drop here would delete evidence on a timer.
+//! - **Audit partitions are NOT dropped here.** The `audit_rotation` task drops partitions older
+//!   than the retention, without an archive, by the owner decision of 2026-12-24. This hourly
+//!   pass only creates the next months, so audit writes stay possible if that task is late.
 //! - **Expired revocations and stale login counters are purged.** A revoked token id whose `exp`
 //!   passed can never be presented again, and a failure counter older than the longest lockout
 //!   (30 minutes) locks nobody out; both only take space.

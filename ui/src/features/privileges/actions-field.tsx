@@ -23,7 +23,7 @@ export function ActionsField({ value, onChange, error, disabled = false }: Actio
       aria-describedby={messageId}
       aria-invalid={error ? true : undefined}
     >
-      <legend className="text-sm font-medium">
+      <legend className="text-sm font-semibold">
         {t('privileges.editor.actions')}
         <span aria-hidden="true" className="ml-0.5 text-destructive-text">
           *

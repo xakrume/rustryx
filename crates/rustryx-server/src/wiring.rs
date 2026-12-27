@@ -13,11 +13,14 @@
 //! | `blobs` | the registry of open stores, its adapter for the format engine, the default store seed |
 //! | `formats` | the format engine and the SSRF policy of `upstream.*` |
 //! | `artifacts` | `/repository/{name}/...` and `/v2/...` |
+//! | `assets` | `GET /api/v1/assets`, `/api/v1/assets/{id}` and `/api/v1/search/assets` |
+//! | `visibility` | who may browse a repository, for the browse and the asset routes |
 //! | `repositories` | `/api/v1/repositories` and `GET /api/v1/blob-stores` |
 //! | `compat` | compat v1 compatibility under `/service/rest/v1` |
 //! | `bootstrap` | the bootstrap administrator and the default store, once the schema is servable |
 //! | `maintenance` | audit partitions, revoked token and login counter purges |
-//! | `scheduler` | due task definitions: one run, the next time, then a recorded result |
+//! | `scheduler` | due task definitions: one run, the next time, then the handler result |
+//! | `handlers` | built-in `blob_gc`, `cleanup` and `audit_rotation` handlers |
 //!
 //! Constraints from the requirements that hold for everything here: the node starts without
 //! PostgreSQL, Keycloak, LDAP or S3 being reachable (the pool connects lazily, discovery runs in
@@ -25,6 +28,7 @@
 //! separate command and the readiness probe says when the schema is there.
 
 mod artifacts;
+mod assets;
 mod audit_guard;
 mod audit_log;
 mod authorizer;
@@ -36,12 +40,14 @@ mod bus;
 mod catalog;
 mod client_setup;
 mod compat;
+mod component_listing;
 mod component_upload;
 mod dashboard;
 mod database;
 mod dedup;
 mod formats;
 mod gc;
+mod handlers;
 mod identity;
 mod if_match;
 pub mod maintenance;
@@ -53,12 +59,14 @@ mod projects;
 mod public_url;
 mod registry_login;
 mod repositories;
+mod robots;
 mod rpm_sync;
 mod scheduler;
 mod settings;
 mod sso;
 mod store;
 mod upload_schema;
+mod visibility;
 
 #[cfg(test)]
 mod catalog_search_tests;
@@ -70,6 +78,8 @@ mod client_url_tests;
 mod contract_tests;
 #[cfg(test)]
 mod projects_tests;
+#[cfg(test)]
+mod search_tests;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,7 +93,7 @@ use rustryx_api::{
 };
 use rustryx_config::{AppConfig, LockBackendKind, LogFormat, ObservabilityConfig, OtlpProtocol};
 use rustryx_core::ports::{Authenticator, InvalidationBus, LockBackend, RbacChecker};
-use rustryx_db::repos::{PgProjectAccessRepo, PgProjectRepo, PgQuotaRepo};
+use rustryx_db::repos::{PgDownloadStatsRepo, PgProjectAccessRepo, PgProjectRepo, PgQuotaRepo};
 use rustryx_db::{PgLockBackend, PgStore};
 use rustryx_observability::LogFormat as ObsLogFormat;
 use rustryx_observability::{
@@ -280,6 +290,24 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         .transpose()
         .context("server.base_url is not a valid URL")?;
 
+    let gc = gc::starter(
+        config,
+        &repos,
+        pool.clone(),
+        Arc::clone(&locks),
+        Arc::clone(&blob_registry),
+        metrics,
+    );
+    let task_handlers = handlers::registry(
+        Arc::clone(&gc),
+        pool.clone(),
+        Arc::clone(&repos.revoked_tokens),
+        Arc::clone(&repos.clock),
+    );
+    for kind in handlers::METRIC_KINDS {
+        let _ = metrics.job(kind);
+    }
+
     let mut background = vec![
         bus.pump_task(),
         rbac_listener(&rbac, &bus),
@@ -292,6 +320,9 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
             runs: Arc::clone(&repos.task_runs),
             clock: Arc::clone(&repos.clock),
             metrics: metrics.clone(),
+            handlers: task_handlers,
+            gc_interval_secs: config.gc.interval_secs,
+            node_id: format!("{}:{}", node_status::node_name(), std::process::id()),
         }
         .task(),
         runtime_sampler(metrics),
@@ -311,6 +342,8 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
             definitions: Arc::clone(&repos.blob_stores),
             registry: Arc::clone(&blob_registry),
             clock: Arc::clone(&repos.clock),
+            tasks: Arc::clone(&repos.task_definitions),
+            gc_interval_secs: config.gc.interval_secs,
         }
         .task(),
     ];
@@ -325,14 +358,6 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         tokens,
         catalog,
     );
-    let gc = gc::starter(
-        config,
-        &repos,
-        pool.clone(),
-        locks,
-        Arc::clone(&blob_registry),
-        metrics,
-    );
     modules.extend(management_modules(
         config,
         &repos,
@@ -341,6 +366,14 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         pool.clone(),
         gc,
     )?);
+    modules.push(assets_module(
+        config,
+        &repos,
+        &rbac,
+        base_url.clone(),
+        &pool,
+        &blob_registry,
+    ));
     modules.push(Arc::new(upload_schema::UploadSchemaModule::new(
         config.limits.max_blob_bytes,
         upload_schema::forms(formats.engine.registry()),
@@ -404,6 +437,29 @@ fn repository_module(
     ))
 }
 
+fn assets_module(
+    config: &AppConfig,
+    repos: &Repos,
+    rbac: &Arc<Rbac>,
+    base_url: Option<url::Url>,
+    pool: &sqlx::PgPool,
+    stores: &Arc<rustryx_blob::BlobStoreRegistry>,
+) -> Arc<dyn RouteModule> {
+    Arc::new(assets::AssetsModule::new(assets::AssetsDeps {
+        repositories: Arc::clone(&repos.repositories),
+        assets: Arc::clone(&repos.assets),
+        blobs: Arc::clone(&repos.blobs),
+        blob_stores: Arc::clone(&repos.blob_stores),
+        users: Arc::clone(&repos.users),
+        downloads: Arc::new(PgDownloadStatsRepo::new(pool.clone())),
+        rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
+        stores: Arc::new(blobs::FormatStores::new(Arc::clone(stores))),
+        base_url,
+        require_https: config.server.require_https,
+        budget: assets::ScanBudget::default(),
+    }))
+}
+
 fn management_modules(
     config: &AppConfig,
     repos: &Repos,
@@ -421,7 +477,7 @@ fn management_modules(
             Arc::clone(&repos.components),
             Arc::clone(rbac) as Arc<dyn RbacChecker>,
             client_setup::SetupHttp {
-                base_url,
+                base_url: base_url.clone(),
                 fallback_scheme: public_url::fallback_scheme(config.server.require_https),
                 anonymous_enabled: config.auth.anonymous_enabled,
             },
@@ -436,6 +492,8 @@ fn management_modules(
             repositories: Arc::clone(&repos.repositories),
             routing_rules: Arc::clone(&repos.routing_rules),
             components: Arc::clone(&repos.components),
+            assets: Arc::clone(&repos.assets),
+            formats: Arc::new(formats::registry()?),
             clock: Arc::clone(&repos.clock),
             audit: Arc::clone(&repos.audit),
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
@@ -460,17 +518,37 @@ fn management_modules(
         Arc::new(projects::ProjectsModule::new(projects::ProjectsDeps {
             projects: Arc::new(PgProjectRepo::new(pool.clone())),
             repositories: Arc::clone(&repos.repositories),
+            repository_views: repositories::RepositoryViews {
+                blob_stores: Arc::clone(&repos.blob_stores),
+                rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
+                clock: Arc::clone(&repos.clock),
+                base_url,
+                fallback_scheme: public_url::fallback_scheme(config.server.require_https),
+                anonymous_enabled: config.auth.anonymous_enabled,
+            },
             quotas: Arc::new(PgQuotaRepo::new(pool.clone())),
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
             audit: Arc::clone(&repos.audit),
             clock: Arc::clone(&repos.clock),
             anonymous_enabled: config.auth.anonymous_enabled,
         })),
+        Arc::new(robots::RobotsModule::new(robots::RobotsDeps {
+            projects: Arc::new(PgProjectRepo::new(pool.clone())),
+            robots: Arc::clone(&repos.robots),
+            repositories: Arc::clone(&repos.repositories),
+            users: Arc::clone(&repos.users),
+            rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
+            audit: Arc::clone(&repos.audit),
+            clock: Arc::clone(&repos.clock),
+        })),
         Arc::new(ops::OpsModule::new(ops::OpsDeps {
             pool,
             repositories: Arc::clone(&repos.repositories),
             clock: Arc::clone(&repos.clock),
             gc,
+            definitions: Arc::clone(&repos.task_definitions),
+            task_runs: Arc::clone(&repos.task_runs),
+            audit: Arc::clone(&repos.audit),
         })),
     ])
 }
@@ -485,6 +563,7 @@ fn compat_module(
         repositories: Arc::clone(&repos.repositories),
         blob_stores: Arc::clone(&repos.blob_stores),
         components: Arc::clone(&repos.components),
+        assets: Arc::clone(&repos.assets),
         rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
         clock: Arc::clone(&repos.clock),
         base_url,
@@ -827,7 +906,9 @@ mod tests {
                 "dashboard",
                 "settings",
                 "projects",
+                "robots",
                 "ops",
+                "assets",
                 "upload-schema",
                 "component-upload",
             ]
@@ -842,10 +923,18 @@ mod tests {
             "runtime_sampler",
             "db_maintenance",
             "bootstrap",
+            "task_scheduler",
         ] {
             assert!(
                 names.contains(&expected),
                 "missing task {expected}: {names:?}"
+            );
+        }
+        let rendered = metrics.render();
+        for kind in handlers::METRIC_KINDS {
+            assert!(
+                rendered.contains(&format!("task=\"{kind}\"")),
+                "missing job metric {kind}"
             );
         }
         assert!(

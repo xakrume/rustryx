@@ -5,7 +5,6 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { ownComponents, resetContent } from '@/features/components/mock-content'
 import { resetRepositories } from '@/features/repositories/mock-state'
 import { repositories } from '@/mocks/store'
-import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import { checksumParam, hasCriteria, isChecksum } from './api'
 
@@ -15,7 +14,6 @@ configure({ asyncUtilTimeout: 10_000 })
 beforeEach(() => {
   resetRepositories()
   resetContent()
-  serveDeferred('getAsset')
 })
 
 const results = () => screen.findByRole('region', { name: 'Component results' })

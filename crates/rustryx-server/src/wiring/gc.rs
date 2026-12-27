@@ -13,9 +13,8 @@
 //!    blob that gained a reference after the mark is kept. A failed object delete after the
 //!    row commit is an orphan object: counted as failed and as `blob_orphan_leak_total`.
 //!
-//! A stop request and the run lock are checked before every batch of both passes. The
-//! scheduled hourly run of the design is not wired yet; a run starts through
-//! `POST /api/v1/gc/runs` ([`start`]).
+//! A stop request and the run lock are checked before every batch of both passes. A run
+//! starts through `POST /api/v1/gc/runs` or through the `blob_gc` task handler.
 
 pub(super) mod start;
 
@@ -410,6 +409,7 @@ pub(super) fn starter(
         audit: Arc::clone(&repos.audit),
         clock: Arc::clone(&repos.clock),
         min_age_secs: config.gc.min_age_secs,
+        enabled: config.gc.enabled,
     })
 }
 

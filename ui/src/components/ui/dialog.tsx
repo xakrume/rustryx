@@ -247,7 +247,7 @@ export function DialogContent({
                 {dismissible && !hideCloseButton ? (
                   <DialogClose
                     aria-label={t('common.close')}
-                    className="absolute top-3 right-3 inline-flex size-(--control-h) items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                    className="absolute top-3 right-3 inline-flex size-(--control-h) items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground"
                   >
                     <X className="size-4" aria-hidden="true" />
                   </DialogClose>

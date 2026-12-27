@@ -70,6 +70,8 @@ pub struct GcStarter {
     pub clock: Arc<dyn Clock>,
     /// `gc.min_age_secs`.
     pub min_age_secs: u64,
+    /// `gc.enabled`. A scheduled run skips when this is false.
+    pub enabled: bool,
 }
 
 impl GcStarter {
@@ -105,6 +107,78 @@ impl GcStarter {
         self.record(principal, &run).await;
         self.spawn(run.clone(), lease);
         Ok(run)
+    }
+
+    /// A scheduled or task-driven run. Waits until the collector finishes so the task outcome
+    /// matches the garbage collection outcome. Skips the manual rate limit.
+    ///
+    /// # Errors
+    /// The lock backend, the run store, or the collector failed.
+    pub async fn run_scheduled(
+        &self,
+        dry_run: bool,
+    ) -> Result<rustryx_tasks::HandlerSuccess, anyhow::Error> {
+        if !self.enabled {
+            return Ok(rustryx_tasks::HandlerSuccess::skipped("gc disabled"));
+        }
+        let lease = match self.locks.try_acquire(LOCK_KEY, self.lock_ttl).await {
+            Ok(Some(lease)) => lease,
+            Ok(None) => {
+                return Ok(rustryx_tasks::HandlerSuccess::skipped("run in progress"));
+            }
+            Err(error) => {
+                return Err(anyhow::anyhow!("gc lock backend unavailable: {error}"));
+            }
+        };
+        let mut options = rustryx_core::lifecycle::GcOptions::new(self.min_age_secs);
+        options.dry_run = dry_run;
+        let mut run = GcRun::new(
+            rustryx_core::ids::GcRunId::generate(),
+            TaskTrigger::Schedule,
+            options,
+        );
+        run.status = TaskRunStatus::Running;
+        run.started_at = Some(self.clock.now());
+        run.per_store = serde_json::json!([]);
+        if let Err(error) = self.runs.create(&run).await {
+            if let Err(release) = lease.release().await {
+                tracing::warn!(error = %release, "releasing the gc lock failed; it expires on its own");
+            }
+            return Err(anyhow::anyhow!("create gc run: {error}"));
+        }
+        self.record_scheduled(&run).await;
+        self.runner.run(run.clone(), lease).await;
+        let finished = self
+            .runs
+            .get(run.id)
+            .await
+            .map_err(|error| anyhow::anyhow!("read gc run: {error}"))?
+            .ok_or_else(|| anyhow::anyhow!("gc run disappeared"))?;
+        match finished.status {
+            TaskRunStatus::Succeeded => {
+                Ok(rustryx_tasks::HandlerSuccess::done(serde_json::json!({
+                    "gc_run_id": finished.id.as_uuid(),
+                    "dry_run": dry_run,
+                })))
+            }
+            TaskRunStatus::Skipped => Ok(rustryx_tasks::HandlerSuccess::skipped("gc skipped")),
+            other => Err(anyhow::anyhow!("gc run ended as {other:?}")),
+        }
+    }
+
+    async fn record_scheduled(&self, run: &GcRun) {
+        let mut event = AuditEvent::new(AuditKind::ConfigChange, "system", "gc.start", "success");
+        event.actor_kind = rustryx_core::audit::ActorKind::System;
+        event.target = Some(run.id.as_uuid().to_string());
+        event.detail = serde_json::json!({
+            "dry_run": run.options.dry_run,
+            "workers": run.options.workers,
+            "min_age_secs": run.options.min_age_secs,
+            "trigger": "schedule",
+        });
+        if let Err(error) = self.audit.record(event).await {
+            tracing::error!(%error, "gc start audit record failed");
+        }
     }
 
     /// Runs in the background. A panic in the run would leave its row `running`; the watcher

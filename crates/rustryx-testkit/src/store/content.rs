@@ -10,10 +10,12 @@ use rustryx_core::model::{
     PublishOutcome, WriteOptions,
 };
 use rustryx_core::ports::{
-    AssetRepo, ComponentFilter, ComponentRepo, ContentStats, Page, PageRequest,
+    AssetFilter, AssetOrder, AssetRepo, ComponentFilter, ComponentRepo, ContentStats, Page,
+    PageRequest,
 };
 use time::OffsetDateTime;
 
+use super::asset_search;
 use super::outbox::validate_drafts;
 use super::paging::paginate;
 use super::publish::{Incoming, publish_locked, settle_after_delete};
@@ -340,6 +342,19 @@ impl AssetRepo for MemStore {
             .collect();
         assets.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(assets)
+    }
+
+    async fn search(
+        &self,
+        filter: &AssetFilter,
+        order: AssetOrder,
+        page: &PageRequest,
+    ) -> Result<Page<Asset>, StoreError> {
+        asset_search::search(&*self.tables()?, filter, order, page)
+    }
+
+    fn search_position(&self, _order: AssetOrder, asset: &Asset) -> Result<String, StoreError> {
+        Ok(asset_search::position_of(asset))
     }
 
     async fn delete_by_path(

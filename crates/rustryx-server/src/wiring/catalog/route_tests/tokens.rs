@@ -92,9 +92,9 @@ async fn a_new_token_is_answered_like_a_listed_one_plus_its_secret() {
     let day = Duration::DAY;
     for (days, lifetime) in [
         (Value::Null, day * 90),
-        (json!(0), day),
+        (json!(1), day),
         (json!(30), day * 30),
-        (json!(9999), day * 365),
+        (json!(365), day * 365),
     ] {
         let known: Vec<_> = stored(&node).await.into_iter().map(|t| t.id).collect();
         let body = json!({ "name": "ci", "scopes": ["*", "repo:a:read"], "expires_in_days": days });

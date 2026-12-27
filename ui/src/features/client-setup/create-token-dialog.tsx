@@ -119,7 +119,7 @@ function TokenForm({
         required
       />
       <fieldset className="space-y-2">
-        <legend className="mb-1 text-sm leading-none font-medium">
+        <legend className="mb-1 text-sm leading-none font-semibold">
           {t('clientSetup.tokenDialog.access')}
         </legend>
         {(['read', ...(canWrite ? ['write'] : [])] as TokenAccess[]).map((value) => (

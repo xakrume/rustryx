@@ -8,6 +8,7 @@ import { clientSetupKeys } from '@/features/client-setup/api'
 import { dashboardKeys } from '@/features/dashboard/api'
 
 export type RepositoryView = components['schemas']['RepositoryView']
+export { hasSettings, type RepositoryWithSettings } from '@/api/repository-settings'
 export type RepositoryCreate = components['schemas']['RepositoryCreate']
 export type RepositoryPatch = components['schemas']['RepositoryPatch']
 export type FormatInfo = components['schemas']['FormatInfo']
@@ -34,6 +35,7 @@ export const repositoryKeys = {
   detail: (name: string) => [...repositoryKeys.all, 'detail', name] as const,
   lookup: (q: string) => [...repositoryKeys.all, 'lookup', q] as const,
   names: () => [...repositoryKeys.all, 'names'] as const,
+  storage: () => [...repositoryKeys.all, 'storage'] as const,
   recent: (name: string) => [...repositoryKeys.all, 'recent', name] as const,
   activity: (name: string) => [...repositoryKeys.all, 'activity', name] as const,
 }
@@ -103,6 +105,36 @@ export const repositoryNamesQuery = queryOptions({
   queryKey: repositoryKeys.names(),
   queryFn: ({ signal }) =>
     unwrap(api.GET('/api/v1/repositories', { params: { query: { limit: 1000 } }, signal })),
+  staleTime: STALE_TIME.default,
+})
+
+/** The most repositories one request returns (docs/api-conventions.md, section 6). */
+export const STORAGE_MAP_LIMIT = 1000
+
+export interface RepositoryStorage {
+  /** Repositories the caller may see, with their statistics, in name order. */
+  items: readonly RepositoryView[]
+  /** False when the server has more than one page: `items` is then only the first of them. */
+  complete: boolean
+}
+
+/**
+ * Sizes for the storage map and the summary of the list page: the first page of the unfiltered
+ * list at the largest page size, with statistics. No endpoint returns totals, and the list does
+ * not sort by size, so this one request is the whole picture for up to a thousand repositories;
+ * beyond that `complete` is false and the page says so.
+ */
+export const repositoryStorageQuery = queryOptions({
+  queryKey: repositoryKeys.storage(),
+  queryFn: async ({ signal }): Promise<RepositoryStorage> => {
+    const page = await unwrap(
+      api.GET('/api/v1/repositories', {
+        params: { query: { limit: STORAGE_MAP_LIMIT, include: ['stats'] } },
+        signal,
+      }),
+    )
+    return { items: page.items, complete: page.next === null }
+  },
   staleTime: STALE_TIME.default,
 })
 

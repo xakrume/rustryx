@@ -1,5 +1,4 @@
 import { Link, useMatches } from '@tanstack/react-router'
-import { ChevronRight } from 'lucide-react'
 import { t } from '@/i18n'
 
 /**
@@ -28,13 +27,15 @@ export function Breadcrumbs() {
               className={`flex min-w-0 items-center gap-1 ${last ? '' : 'max-sm:hidden'}`}
             >
               {index > 0 ? (
-                <ChevronRight
-                  className="size-3.5 shrink-0 text-muted-foreground max-sm:hidden"
+                <span
                   aria-hidden="true"
-                />
+                  className="shrink-0 px-0.5 text-muted-foreground max-sm:hidden"
+                >
+                  /
+                </span>
               ) : null}
               {last ? (
-                <span aria-current="page" className="truncate font-medium text-foreground">
+                <span aria-current="page" className="truncate font-semibold text-foreground">
                   {crumb.label}
                 </span>
               ) : (

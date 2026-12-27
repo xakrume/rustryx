@@ -5,6 +5,7 @@
 //! the single PostgreSQL transaction it stands for. No method awaits while holding the
 //! lock: they are `async` only to satisfy the port signatures.
 
+mod asset_search;
 mod cascade;
 mod catalog;
 mod config;

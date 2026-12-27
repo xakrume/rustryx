@@ -1,6 +1,6 @@
+import type { RepositoryWithSettings } from '@/api/repository-settings'
 import type { components } from '@/api/schema'
 
-type RepositoryView = components['schemas']['RepositoryView']
 type RepoFormat = components['schemas']['RepoFormat']
 type RepoType = components['schemas']['RepoType']
 
@@ -120,7 +120,7 @@ function repository(
   format: RepoFormat,
   type: RepoType,
   next: () => number,
-): RepositoryView {
+): RepositoryWithSettings {
   const online = index % 17 !== 0
   const allowAnonymous = type !== 'hosted' || index % 5 === 0
   const created = new Date(Date.UTC(2026, 5, 1 + (index % 120), 7, 2, 11))
@@ -186,9 +186,9 @@ function repository(
 }
 
 /** 28 well known repositories plus 100 numbered team ones: enough for several keyset pages. */
-export function buildRepositories(): RepositoryView[] {
+export function buildRepositories(): RepositoryWithSettings[] {
   const next = sequence(42)
-  const out: RepositoryView[] = []
+  const out: RepositoryWithSettings[] = []
   let index = 0
   for (const { format, prefix } of FORMATS) {
     out.push(repository((index += 1), `${prefix}-releases`, format, 'hosted', next))

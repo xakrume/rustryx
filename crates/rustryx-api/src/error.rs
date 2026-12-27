@@ -37,7 +37,7 @@ use crate::request_id::current_request_id;
 mod conflict;
 mod details;
 
-pub use details::{Dependent, ErrorDetails, FieldError};
+pub use details::{CompileIssue, Dependent, ErrorDetails, FieldError};
 
 /// `Retry-After` sent with 503 responses that do not know better.
 pub const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(5);

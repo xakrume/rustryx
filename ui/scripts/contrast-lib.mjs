@@ -42,27 +42,33 @@ const text = (fg, bg, why) => ({ fg, bg, min: TEXT_MIN, kind: 'text', why })
 const ui = (fg, bg, why) => ({ fg, bg, min: UI_MIN, kind: 'ui', why })
 
 const SURFACES = ['background', 'card', 'muted']
+/** Where a bare mark can sit now that a badge has no fill of its own: every surface. */
+const MARK_SURFACES = ['background', 'card', 'muted', 'popover']
 const STATUS = ['success', 'warning', 'destructive', 'info']
+const FORMAT_COUNT = 8
 
 function buildPairs() {
   const pairs = [
     text('foreground', 'background', 'body text'),
     text('foreground', 'card', 'text on cards and panels'),
-    text('foreground', 'muted', 'text on muted surfaces (table header, hover rows)'),
+    text('foreground', 'muted', 'text on muted surfaces (hover rows, resting fills)'),
     text('card-foreground', 'card', 'card text'),
     text('popover-foreground', 'popover', 'menu and dialog text'),
     text('muted-foreground', 'background', 'secondary text on the page'),
     text('muted-foreground', 'card', 'secondary text on cards'),
     text('muted-foreground', 'muted', 'secondary text on muted surfaces'),
     text('muted-foreground', 'popover', 'secondary text in menus and dialogs'),
-    text('on-primary', 'primary', 'text on primary surfaces (active nav item)'),
+    text('muted-foreground', 'secondary', 'secondary text on the highlighted menu item'),
+    text('on-primary', 'primary', 'text on primary surfaces (active nav item, tooltip)'),
     text('on-secondary', 'secondary', 'text on secondary buttons'),
     text('on-accent', 'accent', 'text on primary action buttons'),
     text('on-destructive', 'destructive', 'text on destructive buttons'),
-    ...SURFACES.map((s) => text('link', s, `links on ${s}`)),
+    ...MARK_SURFACES.map((s) => text('link', s, `links on ${s}`)),
+    ...MARK_SURFACES.map((s) => text('signal-text', s, `attention text on ${s}`)),
     // Boundaries and indicators.
     ...['background', 'card', 'popover'].map((s) => ui('input', s, `control boundary on ${s}`)),
-    ...['background', 'card', 'popover', 'muted'].map((s) => ui('ring', s, `focus ring on ${s}`)),
+    ...[...MARK_SURFACES, 'secondary'].map((s) => ui('ring', s, `focus ring on ${s}`)),
+    ...MARK_SURFACES.map((s) => ui('signal', s, `brand and attention marks on ${s}`)),
     ui('accent', 'background', 'accent indicators on the page'),
     ui('accent', 'card', 'accent indicators on cards'),
   ]
@@ -70,17 +76,24 @@ function buildPairs() {
     const solid = s
     const subtle = `${s}-subtle`
     const label = `${s}-text`
-    for (const surface of ['background', 'card']) {
+    for (const surface of MARK_SURFACES) {
       pairs.push(text(label, surface, `${s} text on ${surface}`))
       pairs.push(ui(solid, surface, `${s} icon or dot on ${surface}`))
     }
-    pairs.push(text(label, subtle, `${s} badge text on its tint`))
+    pairs.push(text(label, subtle, `${s} alert text on its tint`))
     pairs.push(ui(solid, subtle, `${s} icon on its tint`))
   }
   for (let i = 1; i <= 6; i += 1) {
     // Text level (4.5): the series color also colors the direct label next to the line end.
     pairs.push(text(`chart-${i}`, 'card', `chart series ${i} line and label on cards`))
     pairs.push(text(`chart-${i}`, 'background', `chart series ${i} line and label on the page`))
+  }
+  for (let i = 1; i <= FORMAT_COUNT; i += 1) {
+    const format = `format-${i}`
+    pairs.push(text('on-format', format, `label drawn on a block of format color ${i}`))
+    for (const surface of SURFACES) {
+      pairs.push(ui(format, surface, `format color ${i} block or square on ${surface}`))
+    }
   }
   return pairs
 }

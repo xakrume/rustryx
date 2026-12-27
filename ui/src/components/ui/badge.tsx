@@ -3,19 +3,24 @@ import type { ComponentProps } from 'react'
 import { cn } from '@/lib/utils'
 
 /**
- * A squared chip: tint, text and a faint edge of the same hue. The *-text token is checked at
- * 4.5:1 on its *-subtle background; the edge is decoration.
+ * A small square of color and plain words: no edge, no fill, no pill. The square is drawn by
+ * the badge itself (a pseudo element, so it is never read out and every caller gets it); the
+ * words are ink, so they read on any surface. The square is a graphic: its token is checked
+ * at 3:1 on the page, a panel, the dock and a menu. The size and the weight are fixed here,
+ * because a badge may sit inside a heading; the face is the caller's (some pass the code face).
+ * A caller that passes its own icon gets no square: the icon takes the variant's color instead,
+ * so a badge never carries two marks.
  */
 export const badgeVariants = cva(
-  'inline-flex items-center gap-1 rounded-sm border px-2 py-0.5 text-xs font-medium whitespace-nowrap [&_svg]:size-3.5 [&_svg]:shrink-0',
+  'inline-flex items-center gap-1.5 text-[0.8125rem] leading-5 font-normal whitespace-nowrap text-foreground before:size-2 before:shrink-0 before:content-[""] has-[svg]:before:hidden [&_svg]:size-3.5 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
-        neutral: 'border-border bg-muted text-foreground',
-        success: 'border-success/25 bg-success-subtle text-success-text',
-        warning: 'border-warning/30 bg-warning-subtle text-warning-text',
-        destructive: 'border-destructive/25 bg-destructive-subtle text-destructive-text',
-        info: 'border-info/25 bg-info-subtle text-info-text',
+        neutral: 'before:bg-muted-foreground [&_svg]:text-muted-foreground',
+        success: 'before:bg-success [&_svg]:text-success',
+        warning: 'before:bg-warning [&_svg]:text-warning',
+        destructive: 'before:bg-destructive [&_svg]:text-destructive',
+        info: 'before:bg-info [&_svg]:text-info',
       },
     },
     defaultVariants: { variant: 'neutral' },

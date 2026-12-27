@@ -785,6 +785,7 @@ paths:
       summary: Create a robot or service token
       description: Returns the secret once. Registry login uses `robot+<project>+<name>` as user name and the token as password.
         Robot principals are refused on the session login route. Needs an interactive credential like `POST /me/tokens`.
+        409 `already_exists` when the robot name is taken.
       x-milestone: UI-M2
       x-required-privilege: project.project-admin(P) or nx-admin
       x-audit:
@@ -811,6 +812,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
@@ -1691,7 +1693,8 @@ paths:
       description: |-
         Create a content selector. Needs `nx-admin`. Audited as `content_selector.create` (`rbac_change`).
 
-        400 `invalid_selector` with `details.compile_errors` when the expression does not compile.
+        400 `invalid_selector` when the expression does not compile: `details.compile_errors` holds the byte offset, `details.fields` names `/expression`.
+        409 `already_exists` when the name is taken.
       x-milestone: UI-M1
       x-required-privilege: nx-admin
       x-future-privilege: app.selectors.write
@@ -1789,8 +1792,10 @@ paths:
       operationId: previewContentSelector
       tags: [Content selectors]
       summary: Preview a selector on a repository
-      description: Evaluates the expression against stored assets of one repository and returns at most 10 hits. The caller
-        must be allowed to browse the repository.
+      description: |-
+        Evaluates the expression against stored assets of one repository and returns at most 10 hits. The caller must be allowed to browse the repository.
+
+        An asset is judged as a download of it would be: the coordinate is the one the format derives from its path. Where the format derives none, a condition on the coordinate is unknown and does not match. Assets are read in path order up to a fixed budget (`truncated`). A group repository stores no assets, so its preview is empty.
       x-milestone: UI-M1
       x-required-privilege: nx-admin
       x-future-privilege: app.selectors.read
@@ -1878,7 +1883,10 @@ paths:
       operationId: updateContentSelector
       tags: [Content selectors]
       summary: Replace a content selector
-      description: Replace a content selector. Needs `nx-admin`. Audited as `content_selector.update` (`rbac_change`).
+      description: |-
+        Replace a content selector. Needs `nx-admin`. Audited as `content_selector.update` (`rbac_change`).
+
+        400 `invalid_selector` and 409 `already_exists` as on create. The change decides the next request.
       x-milestone: UI-M1
       x-required-privilege: nx-admin
       x-future-privilege: app.selectors.write
@@ -2249,7 +2257,10 @@ paths:
       summary: List repositories
       description: 'Repositories the caller may browse; the others are omitted (their existence is not revealed). Anonymous
         callers see public repositories when both anonymous switches are on. The bounded set is paged by name; a page may
-        hold fewer items than `limit` after permission filtering, only `next: null` ends the list.'
+        hold fewer items than `limit` after permission filtering, only `next: null` ends the list. The settings of a repository
+        (upstream, members, storage, policies) are present only for an administrator, see `RepositoryView`. The `blob_store`
+        filter is for an administrator only: with it an anonymous caller gets 401 `unauthenticated` and any other caller
+        403 `forbidden`, whatever its value.'
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R) per item
       parameters:
@@ -2281,7 +2292,8 @@ paths:
           type: boolean
       - name: blob_store
         in: query
-        description: Blob store name.
+        description: Blob store name. Only for an administrator, any other caller is refused (401 or 403) whether the store
+          exists or not. A name no store has gives an empty page.
         schema:
           type: string
       - name: allow_anonymous
@@ -2404,6 +2416,8 @@ paths:
       tags: [Repositories]
       summary: Get a repository
       description: 404 `repository_not_found` also for a repository the caller may not browse (hidden, not forbidden).
+        The settings of the repository (upstream, members, storage, policies) are present only for an administrator, see
+        `RepositoryView`.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R)
       parameters:
@@ -3136,8 +3150,10 @@ paths:
       operationId: listComponents
       tags: [Components]
       summary: List components
-      description: Components of repositories the caller may browse (content selectors are evaluated per item, so a page
-        may hold fewer items than `limit`). Exact filters; use the search endpoints for text queries across repositories.
+      description: |-
+        Components of one repository; `repository` is required (400 `invalid_query`). A repository of which no grant covers anything is 404, like one that does not exist. Exact filters; use the search endpoints for text queries across repositories.
+
+        Where the caller holds less than the whole repository (a content selector, a project role), every file is checked by its path. A component is listed only when the caller may browse at least one of its files, and `asset_count` and `size_bytes` cover those files alone. The format coordinate is not known here, so a selector that asks for one does not match. A page may then hold fewer items than `limit`. `next` is the position of the last component of the page. It is null when the request found that no further component the caller may browse follows. One request reads a limited number of components and of their files (10000 files), so a page can end early with `next` set. When too many components outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the listing with a filter.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R) per item
       parameters:
@@ -3187,6 +3203,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
@@ -3257,7 +3274,10 @@ paths:
       operationId: getComponent
       tags: [Components]
       summary: Get a component
-      description: Get a component. Needs `repo.browse(R)`.
+      description: |-
+        Get a component with its files. Needs `repo.browse(R)`. A component of a repository the caller may not browse is 404, like one that does not exist.
+
+        Where the caller holds less than the whole repository (a content selector, a project role), every file is checked by its path. `assets`, `asset_count`, `size_bytes` and `assets_truncated` cover only the files the caller may browse, and a component without such a file is 404 too. The format coordinate is not known here, so a selector that asks for one does not match.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R)
       parameters:
@@ -3318,7 +3338,13 @@ paths:
       tags: [Assets]
       summary: List assets
       description: Assets of one repository (or one component) ordered by path in byte order. Browse tree and checksum lookups
-        use this endpoint.
+        use this endpoint. At least one of `repository`, `component_id`, `sha256`, `sha1` and `md5` is required (400
+        `invalid_query`). A group repository lists the files of its members the caller may browse. A repository or component
+        that does not exist or is hidden from the caller gives an empty page. Where the caller holds less than the whole
+        repository (a content selector), every file is checked by its path; a page may then hold fewer items than `limit`.
+        `next` is the position of the last file of the page. It is absent when the request found that no further file the
+        caller may browse follows. When too many files outside the caller's access lie ahead the answer is 400
+        `invalid_query` and the caller narrows the listing with `prefix`.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R) per item
       parameters:
@@ -3377,7 +3403,8 @@ paths:
       operationId: getAsset
       tags: [Assets]
       summary: Get an asset
-      description: Get an asset. Needs `repo.browse(R)`.
+      description: Get an asset. Needs `repo.browse(R)`. An asset of a repository the caller may not browse is 404
+        `asset_not_found`, like one that does not exist. The name of the blob store is present only for an administrator.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R)
       parameters:
@@ -3443,11 +3470,14 @@ paths:
       operationId: getRepositoryTree
       tags: [Browse]
       summary: List one folder of a repository
-      description: 'Lazy tree: one level per call. Content selectors that are plain prefixes are applied by prefix containment
-        (a folder is visible when some permitted asset lies under it); other selectors are evaluated on the children of
-        the page. Group repositories merge the members (first wins on a path conflict) and name the serving member. Proxy
-        repositories show cached content only. OCI repositories have no path tree: 409 `unsupported_for_format`, use `GET
-        /components`.'
+      description: |-
+        Lazy tree: one level per call. Proxy repositories show cached content only. OCI repositories have no path tree: 409 `unsupported_for_format`, use `GET /components`.
+
+        Where the caller holds less than the whole repository (a content selector, a project role), every file is checked by its path. A file the caller may not browse is left out, and a folder shows only when a file the caller may browse lies under it; a folder with none is an empty page, like one that does not exist. The format coordinate of a file is not known here, so a selector that asks for one does not match and the file stays hidden. A repository of which no grant covers anything is 404, like one that does not exist.
+
+        Group repositories merge the members the caller may browse and name the serving member; any other member adds no file, no folder and no name. A file of a member shows when the caller may browse its path both in the member and in the group; on a path several members have, the first one whose file shows wins.
+
+        The tree is built from at most 2000 files under the folder per repository or group member. Files that are left out do not count, but one request passes over a limited number of them (10000 rows read per repository or group member), so files behind more hidden ones may be missing; open a deeper folder to reach them.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R)
       parameters:
@@ -3502,9 +3532,10 @@ paths:
       operationId: searchComponents
       tags: [Search]
       summary: Search components
-      description: PostgreSQL full text and trigram search, ranked by relevance when `q` is given. Results are limited to
-        repositories the caller may browse. Only the first 1000 hits per query are reachable (`truncated`). A query without
-        any criterion is 400 `invalid_query`.
+      description: |-
+        PostgreSQL full text and trigram search, ranked by relevance when `q` is given. Results are limited to repositories the caller may browse. Only the first 1000 hits per query are reachable (`truncated`). A query without any criterion is 400 `invalid_query`.
+
+        Where the caller holds less than a whole repository (a content selector, a project role), every file of it is checked by its path. A component is found only when the caller may browse at least one of its files, and `asset_count` and `size_bytes` cover those files alone. The format coordinate is not known here, so a selector that asks for one does not match. A page may then hold fewer items than `limit`. `next` is the position of the last component of the page. It is null when the request found that no further component the caller may browse follows. One request reads a limited number of components and of their files (10000 files), so a page can end early with `next` set. When too many components outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the search.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R) per item
       parameters:
@@ -3591,7 +3622,14 @@ paths:
       operationId: searchAssets
       tags: [Search]
       summary: Search assets
-      description: Like component search, plus a path filter. Checksum lookups (`sha256`, `sha1`, `md5`) are exact and fast.
+      description: Files of the repositories the caller may browse, by keyword, component, path or checksum. Only the first
+        1000 hits per query are reachable (`truncated` on the last page). A query without any criterion is 400 `invalid_query`.
+        A search without a hit is 200 with an empty page, also when the named repository does not exist or is hidden. A group
+        repository means its members. Where the caller holds less than the whole repository (a content selector), every file
+        is checked by its path; a page may then hold fewer items than `limit`. `next` is the position of the last file of
+        the page. It is absent when the request found that no further file the caller may browse follows. When too many
+        files outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the search
+        with `path`.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R) per item
       parameters:
@@ -3599,8 +3637,9 @@ paths:
       - {$ref: '#/components/parameters/After'}
       - name: q
         in: query
-        description: Keyword query over group, name and version. A trailing `*` is a prefix match and needs at least 3 characters
-          before it (400 `query_too_short`); a quoted phrase matches in order.
+        description: Keyword query over group, name, version and path, without regard to case. Every word must occur somewhere
+          in them. A trailing `*` matches the beginning of a word and needs at least 3 characters before it (400 `query_too_short`);
+          a quoted phrase matches in order.
         schema:
           type: string
           minLength: 1
@@ -3613,17 +3652,17 @@ paths:
       - {$ref: '#/components/parameters/RepositoryFilter'}
       - name: group
         in: query
-        description: Namespace (exact or trailing `*`).
+        description: Namespace (exact, or a prefix of at least 3 characters with a trailing `*`). Case sensitive.
         schema:
           type: string
       - name: name
         in: query
-        description: Name (exact or trailing `*`).
+        description: Name (exact, or a prefix of at least 3 characters with a trailing `*`). Case sensitive.
         schema:
           type: string
       - name: version
         in: query
-        description: Version (exact or trailing `*`).
+        description: Version (exact, or a prefix of at least 3 characters with a trailing `*`). Case sensitive.
         schema:
           type: string
       - name: sha256
@@ -3646,18 +3685,19 @@ paths:
           pattern: ^[0-9a-f]{32}$
       - name: label
         in: query
-        description: Label name (UI-M2).
+        description: Label name (UI-M2). Not supported yet, the answer is 400 `invalid_query`.
         schema:
           type: string
       - name: path
         in: query
-        description: Path (exact or trailing `*`).
+        description: Path (exact, or a prefix of at least 3 characters with a trailing `*`). Case sensitive.
         schema:
           type: string
           maxLength: 2048
       - name: sort
         in: query
-        description: Sort order. A leading `-` means descending. The page token is bound to the sort order.
+        description: Sort order. A leading `-` means descending. The page token is bound to the sort order. Hits are not ranked
+          yet, so `relevance` is the path order.
         schema:
           type: string
           enum: [relevance, path, -path]
@@ -3685,7 +3725,9 @@ paths:
       tags: [Client setup]
       summary: Client configuration snippets
       description: Structured snippets for the `client setup` panel. Resolve snippets need `repo.browse(R)`, publish snippets
-        only appear for callers with `repo.write(R)`. A format without a template gets the generic URL only.
+        only appear for callers with `repo.write(R)`. For a group, R of a publish snippet is the first hosted member the
+        caller may browse; without such a member there is no publish target and no publish snippet. A format without a
+        template gets the generic URL only.
       x-milestone: UI-M1
       x-required-privilege: repo.browse(R)
       parameters:
@@ -5357,14 +5399,18 @@ paths:
       operationId: listProjectRepositories
       tags: [Projects]
       summary: Repositories of a project
-      description: Repositories of a project. Needs `project.guest(P)`.
+      description: |-
+        Repositories of a project, by name. Needs `project.limited-guest(P) or anonymous`: whoever may read the project may list them. 404 `project_not_found` for a private project the caller has no role in, the same as for a project that does not exist.
+
+        Repositories the caller may not browse are omitted (a token restricted to some repositories sees only those); a page may hold fewer items than `limit`, only `next: null` ends the list. `stats` and `health` are null here. The settings of a repository (upstream, members, storage, policies) are present only for an administrator of the node, see `RepositoryView`; a role in the project does not show them.
       x-milestone: UI-M2
-      x-required-privilege: project.guest(P)
+      x-required-privilege: project.limited-guest(P) or anonymous
       parameters:
       - {$ref: '#/components/parameters/ProjectId'}
       - {$ref: '#/components/parameters/Limit'}
       - {$ref: '#/components/parameters/After'}
       security:
+      - {}
       - {sessionCookie: []}
       - {apiToken: []}
       - {keycloakToken: []}
@@ -5374,6 +5420,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/RepositoryViewPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -5742,6 +5789,7 @@ paths:
       tags: [Robot tokens]
       summary: Create a project robot token
       description: Alias of `POST /api-tokens` with `project_id` filled from the path.
+        409 `already_exists` when the robot name is taken.
       x-milestone: UI-M2
       x-required-privilege: project.project-admin(P) or nx-admin
       x-audit:
@@ -5767,6 +5815,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
@@ -10461,7 +10510,7 @@ components:
         fields:
           type: array
           items: {$ref: '#/components/schemas/FieldError'}
-          description: Present on `invalid_input`, `immutable_field`, `invalid_pattern`.
+          description: Present on `invalid_input`, `immutable_field`, `invalid_pattern`, `invalid_selector`.
         dependents:
           type: array
           items: {$ref: '#/components/schemas/Dependent'}
@@ -12425,6 +12474,10 @@ components:
               type: [string, 'null']
             version:
               type: [string, 'null']
+            extension:
+              type: [string, 'null']
+            classifier:
+              type: [string, 'null']
       required: [format, path]
       additionalProperties: false
       example:
@@ -12442,8 +12495,9 @@ components:
       properties:
         expression:
           type: string
-          minLength: 1
+          minLength: 0
           maxLength: 4096
+          description: An empty text is reported as an `empty` issue, not rejected.
         samples:
           type: array
           items: {$ref: '#/components/schemas/SelectorSample'}
@@ -12502,8 +12556,9 @@ components:
       properties:
         expression:
           type: string
-          minLength: 1
+          minLength: 0
           maxLength: 4096
+          description: An empty text is reported as an `empty` issue, not rejected.
         repository: {$ref: '#/components/schemas/RepoName'}
         limit:
           type: integer
@@ -13034,9 +13089,11 @@ components:
         metadata_max_age_secs: 600
     Repository:
       type: object
-      description: 'A repository (rustryx-core `Repository`): `proxy` is present exactly for proxy repositories, `group`
-        exactly for group repositories. Differences to the serde output of the core type: credentials are redacted and timestamps
-        are RFC 3339 strings.'
+      description: 'A repository (rustryx-core `Repository`): `proxy` is set exactly for proxy repositories, `group` exactly
+        for group repositories. Differences to the serde output of the core type: credentials are redacted, timestamps are
+        RFC 3339 strings, and the settings (`blob_store_id`, `quota_bytes`, `cleanup_policy_ids`, `routing_rule_id`, `proxy`,
+        `group`, `format_config`) are present only for an administrator. For any other caller they are absent, all together;
+        `null` in a setting means not set, never hidden.'
       properties:
         id:
           type: string
@@ -13047,6 +13104,7 @@ components:
         blob_store_id:
           type: string
           format: uuid
+          description: Present only for an administrator.
         write_policy: {$ref: '#/components/schemas/WritePolicy'}
         allow_anonymous:
           type: boolean
@@ -13057,28 +13115,32 @@ components:
         quota_bytes:
           type: [integer, 'null']
           minimum: 0
-          description: Size limit over distinct blobs.
+          description: Size limit over distinct blobs. Present only for an administrator.
           format: int64
         cleanup_policy_ids:
           type: array
+          description: Present only for an administrator.
           items:
             type: string
             format: uuid
         routing_rule_id:
           type: [string, 'null']
           format: uuid
+          description: Present only for an administrator.
         proxy:
+          description: Upstream of a proxy repository, null for the other types. Present only for an administrator.
           oneOf:
           - {$ref: '#/components/schemas/ProxyConfig'}
           - type: 'null'
         group:
+          description: Members of a group repository, null for the other types. Present only for an administrator.
           oneOf:
           - {$ref: '#/components/schemas/GroupConfig'}
           - type: 'null'
         format_config:
           type: object
           additionalProperties: true
-          description: Format specific settings; the schema is `config_schema` of `GET /api/v1/formats`.
+          description: Format specific settings; the schema is `config_schema` of `GET /api/v1/formats`. Present only for an administrator.
         created_at:
           type: string
           format: date-time
@@ -13090,16 +13152,9 @@ components:
       - name
       - format
       - repo_type
-      - blob_store_id
       - write_policy
       - allow_anonymous
       - online
-      - quota_bytes
-      - cleanup_policy_ids
-      - routing_rule_id
-      - proxy
-      - group
-      - format_config
       - created_at
       - updated_at
       example:
@@ -13198,18 +13253,25 @@ components:
         last_checked_at: '2026-10-24T09:15:30Z'
         circuit: closed
     RepositoryView:
-      description: A repository with the view fields the UI needs.
+      description: 'A repository with the view fields the UI needs. An administrator (`nx-admin` with an unrestricted credential)
+        gets all of it. For any other caller, signed in or anonymous, the settings are absent, all together: `blob_store_id`,
+        `quota_bytes`, `cleanup_policy_ids`, `routing_rule_id`, `proxy`, `group`, `format_config`, `blob_store`, `cleanup_policies`
+        and `routing_rule`. The example shows what an administrator gets, the example of `RepositoryViewPage` what any other
+        caller gets.'
       allOf:
       - {$ref: '#/components/schemas/Repository'}
       - type: object
         properties:
-          blob_store: {$ref: '#/components/schemas/BlobStoreRef'}
+          blob_store:
+            $ref: '#/components/schemas/BlobStoreRef'
+            description: Present only for an administrator.
           url:
             type: string
             format: uri
             description: Base URL clients use, `<base_url>/repository/<name>/`.
           cleanup_policies:
             type: array
+            description: Present only for an administrator.
             items:
               type: object
               properties:
@@ -13221,6 +13283,7 @@ components:
               required: [id, name]
           routing_rule:
             type: [object, 'null']
+            description: Present only for an administrator.
             properties:
               id:
                 type: string
@@ -13294,7 +13357,7 @@ components:
           anonymous_effective:
             type: boolean
             description: '`allow_anonymous` and the global switch are both on.'
-        required: [blob_store, url, cleanup_policies, routing_rule, stats, health, permissions, upstream, anonymous_effective]
+        required: [url, stats, health, permissions, upstream, anonymous_effective]
       example:
         id: 0192f6c4-5a1e-7000-8000-00000000001f
         name: maven-releases
@@ -13344,8 +13407,8 @@ components:
           browse: true
           read: true
           write: true
-          delete: false
-          admin: false
+          delete: true
+          admin: true
         upstream: null
         anonymous_effective: false
     RepositoryViewPage:
@@ -13365,29 +13428,12 @@ components:
           name: maven-releases
           format: maven2
           repo_type: hosted
-          blob_store_id: 0192f6c4-5a1e-7000-8000-000000000029
           write_policy: allow_once
           allow_anonymous: false
           online: true
-          quota_bytes: null
-          cleanup_policy_ids: [0192f6c4-5a1e-7000-8000-00000000006f]
-          routing_rule_id: null
-          proxy: null
-          group: null
-          format_config:
-            version_policy: release
-            layout_policy: strict
           created_at: '2026-10-20T07:02:11Z'
           updated_at: '2026-10-24T09:15:30Z'
-          blob_store:
-            id: 0192f6c4-5a1e-7000-8000-000000000029
-            name: default
-            kind: local
           url: https://repo.example.org/repository/maven-releases/
-          cleanup_policies:
-          - id: 0192f6c4-5a1e-7000-8000-00000000006f
-            name: maven-old-snapshots
-          routing_rule: null
           stats:
             component_count: 1240
             asset_count: 5310
@@ -14444,7 +14490,7 @@ components:
         attributes:
           packaging: jar
     AssetDetail:
-      description: An asset with detail data.
+      description: An asset with detail data. The example shows what a caller who is no administrator gets.
       allOf:
       - {$ref: '#/components/schemas/AssetView'}
       - type: object
@@ -14452,13 +14498,15 @@ components:
           attributes:
             type: object
             additionalProperties: true
-            description: Format attributes.
+            description: Format attributes. Always empty today, the store keeps no attributes of a file.
           download_count_30d:
             type: [integer, 'null']
             minimum: 0
-            description: Downloads in the last 30 days. Null until download counters exist (BLOB-20).
+            description: Downloads in the last 30 days (UTC, today included). Counted in batches, may lag by seconds.
             format: int64
           uploader:
+            description: The account that uploaded the file. Null for a file a proxy cached, an anonymous or deleted uploader,
+              and always null for an anonymous caller.
             oneOf:
             - {$ref: '#/components/schemas/UserRef'}
             - type: 'null'
@@ -14470,15 +14518,16 @@ components:
                 format: uuid
               blob_store:
                 type: string
+                description: Name of the blob store. Present only for an administrator.
               key:
                 type: [string, 'null']
-                description: Opaque store key, shown to administrators only.
-            required: [id, blob_store, key]
+                description: Opaque store key, shown to administrators only. Null for any other caller.
+            required: [id, key]
           blob_state:
             type: string
             enum: [ok, missing, unknown]
             description: '`missing` is an integrity warning (`verify-blobs` task). `unknown` unless `check_blob=true` was
-              requested.'
+              requested, and when the blob store did not answer the check.'
         required: [attributes, download_count_30d, uploader, blob, blob_state]
       example:
         id: 0192f6c4-5a1e-7000-8000-00000000005b
@@ -14502,7 +14551,6 @@ components:
         uploader: null
         blob:
           id: 0192f6c4-5a1e-7000-8000-00000000005c
-          blob_store: default
           key: null
         blob_state: unknown
     TreeNode:
@@ -14540,7 +14588,8 @@ components:
           format: int64
         source_repository:
           type: [string, 'null']
-          description: 'For group repositories: the member that serves the item.'
+          description: 'For group repositories: the member that serves the item, always one the caller may browse. Null for
+            a folder and for the other repository types.'
       required:
       - name
       - path
@@ -14632,6 +14681,7 @@ components:
           type: [string, 'null']
         truncated:
           type: boolean
+          description: True on the page that ends at the 1000th hit while more files match.
       required: [items, next, truncated]
       example:
         items:
@@ -14846,8 +14896,9 @@ components:
           description: '`anonymous` when both anonymous switches allow reads, so no credentials are needed to resolve.'
         publish_target:
           type: [object, 'null']
-          description: 'For group repositories: the hosted member to publish to (clients resolve through the group, publish
-            to the hosted repository).'
+          description: 'For group repositories: the first hosted member the caller may browse, to publish to (clients resolve
+            through the group, publish to the hosted repository). Null for the other types and when the group has no such
+            member.'
           properties:
             repository: {$ref: '#/components/schemas/RepoName'}
             reason:

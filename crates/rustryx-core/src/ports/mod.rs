@@ -15,6 +15,7 @@
 //!   (an in memory store implements many traits with the same method names, so a plain call
 //!   on it is ambiguous).
 
+pub mod asset_search;
 pub mod auth;
 pub mod blob;
 pub mod distribution;
@@ -27,6 +28,7 @@ pub mod storage;
 pub mod system;
 
 pub use crate::routing::RoutingRuleRepo;
+pub use asset_search::{AssetFilter, AssetOrder, Keyword, TextMatch};
 pub use auth::{
     Authenticator, Coordinate, Decision, ExternalGroups, GroupResolver, ProjectVisibilityFilter,
     RbacChecker, ResourceRef,

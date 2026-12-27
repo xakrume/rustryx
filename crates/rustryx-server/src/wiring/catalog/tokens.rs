@@ -1,12 +1,16 @@
 //! The caller's own API tokens: `GET` and `POST /api/v1/me/tokens`.
 
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
 use http::StatusCode;
-use rustryx_api::{ApiError, ApiJson, Authorized, InteractiveGrant, RequestPrincipal};
-use rustryx_auth::tokens::{self, TokenSpec};
+use rustryx_api::{
+    ApiError, ApiJson, Authorized, ErrorDetails, FieldError, InteractiveGrant, RequestPrincipal,
+};
+use rustryx_auth::tokens::{self, DEFAULT_TOKEN_TTL, TokenCreateError, TokenSpec};
+use rustryx_core::error::AuthError;
 use rustryx_core::identity::{ApiToken, User};
 use rustryx_core::names::RepoName;
 use rustryx_rbac::{Scope, parse_scope};
@@ -23,12 +27,15 @@ const MAX_TOKEN_SCOPES: usize = 64;
 
 /// `state` of a token that can be used.
 const ACTIVE: &str = "active";
+/// `minimum` and `maximum` of `expires_in_days` in `ApiTokenCreate`.
+const TOKEN_LIFETIME_DAYS: RangeInclusive<u32> = 1..=365;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct TokenBody {
     name: String,
+    /// Wider than the contract, so that a negative number is refused by name as well.
     #[serde(default)]
-    expires_in_days: Option<u32>,
+    expires_in_days: Option<i64>,
     #[serde(default)]
     scopes: Vec<String>,
 }
@@ -52,6 +59,9 @@ pub(super) async fn my_tokens(
     Ok(Json(json!({ "items": items, "next": null })))
 }
 
+/// Everything the answer needs is read before the token is stored: an error after that would leave
+/// a usable token whose secret nobody saw. The one step that can still fail then is the audit
+/// record, and [`withdraw`] covers it.
 pub(super) async fn create_token(
     _proof: Authorized<InteractiveGrant>,
     State(api): State<CatalogApi>,
@@ -59,10 +69,7 @@ pub(super) async fn create_token(
     ApiJson(body): ApiJson<TokenBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Some(user_id) = caller.principal().user_id else {
-        return Err(ApiError::bad_request(
-            "invalid_input",
-            "The session has no account",
-        ));
+        return Err(no_account());
     };
     if body.scopes.len() > MAX_TOKEN_SCOPES {
         return Err(ApiError::bad_request(
@@ -78,21 +85,64 @@ pub(super) async fn create_token(
             ));
         }
     }
-    let days = body.expires_in_days.unwrap_or(90).clamp(1, 365);
-    let mut spec = TokenSpec::new(body.name);
-    spec.scopes = body.scopes;
-    spec.ttl = Duration::from_secs(u64::from(days) * 24 * 60 * 60);
+    let spec = TokenSpec {
+        name: body.name,
+        scopes: body.scopes,
+        ttl: lifetime(body.expires_in_days)?,
+    };
+    // An account deleted under a live session has no row the token could belong to.
+    let user = api.users.get(user_id).await?.ok_or_else(no_account)?;
     let issued = tokens::create_token(api.tokens.as_ref(), api.clock.as_ref(), user_id, spec)
         .await
-        .map_err(|_| ApiError::bad_request("invalid_input", "The token could not be created"))?;
+        .map_err(not_created)?;
     let change = Change::token_created(&issued.record);
     if let Err(unrecorded) = caller.record(&*api.audit, api.clock.now(), change).await {
         return Err(withdraw(&api, &issued.record, unrecorded).await);
     }
-    let user = api.users.get(user_id).await?;
-    let mut view = token_view(&issued.record, user.as_ref());
+    let mut view = token_view(&issued.record, Some(&user));
     view["secret"] = json!(issued.secret.expose());
     Ok((StatusCode::CREATED, Json(view)))
+}
+
+fn no_account() -> ApiError {
+    ApiError::bad_request("invalid_input", "The session has no account")
+}
+
+/// The lifetime of a new token. Only a missing value gets the default.
+fn lifetime(days: Option<i64>) -> Result<Duration, ApiError> {
+    let Some(days) = days else {
+        return Ok(DEFAULT_TOKEN_TTL);
+    };
+    u32::try_from(days)
+        .ok()
+        .filter(|days| TOKEN_LIFETIME_DAYS.contains(days))
+        .map(|days| Duration::from_secs(u64::from(days) * 24 * 60 * 60))
+        .ok_or_else(|| {
+            let message = format!(
+                "The lifetime must be between {} and {} days",
+                TOKEN_LIFETIME_DAYS.start(),
+                TOKEN_LIFETIME_DAYS.end()
+            );
+            let field = FieldError::new("/expires_in_days", "out_of_range", message.as_str());
+            ApiError::bad_request("invalid_input", message)
+                .with_details(ErrorDetails::new().with_fields(vec![field]))
+        })
+}
+
+/// The answer to a create that stored no token. The causes go to the log only.
+fn not_created(error: TokenCreateError) -> ApiError {
+    match error {
+        TokenCreateError::InvalidSpec(_) => {
+            ApiError::bad_request("invalid_input", "The token could not be created")
+        }
+        // This is how `rustryx_auth` reports a store that is down. The general conversion would
+        // blame the identity provider.
+        TokenCreateError::Auth(error @ AuthError::ProviderUnavailable(_)) => {
+            ApiError::unavailable("store_unavailable").with_source(Box::new(error))
+        }
+        // Any other store error is a fault of the node: 500.
+        TokenCreateError::Auth(error) => error.into(),
+    }
 }
 
 /// Makes a token without an audit record unusable, and returns the answer to its request.

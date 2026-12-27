@@ -42,6 +42,7 @@ use crate::model::{
     PublishOutcome, Repository, WriteOptions,
 };
 use crate::names::RepoName;
+use crate::ports::asset_search::{AssetFilter, AssetOrder};
 
 /// Keyset pagination request. `after` is the opaque `next` of the previous page.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -371,6 +372,31 @@ pub trait AssetRepo: Send + Sync {
     ) -> Result<Page<Asset>, StoreError>;
     /// Lists assets of a component.
     async fn list_by_component(&self, id: ComponentId) -> Result<Vec<Asset>, StoreError>;
+    /// Assets of several repositories that match `filter`, with keyset pagination over
+    /// `(path, repository)` in the direction of `order`. The filter names the repositories, so
+    /// a row of any other repository is never read into a page. A token is valid for the same
+    /// `order` only. Cancel safe (one read). Provided: the default fails with
+    /// `StoreError::Invalid`, never with an empty page, because a caller would read it as
+    /// "nothing matches".
+    async fn search(
+        &self,
+        _filter: &AssetFilter,
+        _order: AssetOrder,
+        _page: &PageRequest,
+    ) -> Result<Page<Asset>, StoreError> {
+        Err(StoreError::Invalid(
+            "asset search is not supported by this store".to_owned(),
+        ))
+    }
+    /// The token [`Self::search`] takes as `after` to go on behind `asset` in `order`. It is
+    /// made of that asset alone, so whoever was shown the asset learns nothing from it, and no
+    /// second read can put another row in its place. Provided: the default fails with
+    /// `StoreError::Invalid`.
+    fn search_position(&self, _order: AssetOrder, _asset: &Asset) -> Result<String, StoreError> {
+        Err(StoreError::Invalid(
+            "asset search is not supported by this store".to_owned(),
+        ))
+    }
     /// Deletes by path and returns the blob that lost its reference. The SQL guards apply: a
     /// violation surfaces as `StoreError::Conflict`.
     async fn delete_by_path(
@@ -498,6 +524,29 @@ pub trait SelectorRepo: Send + Sync {
     async fn update(&self, selector: &ContentSelector) -> Result<(), StoreError>;
     /// Deletes. `Conflict` while a privilege references it.
     async fn delete(&self, id: ContentSelectorId) -> Result<(), StoreError>;
+    /// Replaces as [`Self::update`], only while the stored change time is `seen`. `false`, and
+    /// nothing written, when the selector changed since. The comparison is part of the write:
+    /// of two callers that read the same state one gets `false`.
+    async fn update_seen(
+        &self,
+        _selector: &ContentSelector,
+        _seen: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        Err(StoreError::Invalid(
+            "update_seen is not supported by this store".to_owned(),
+        ))
+    }
+    /// Deletes as [`Self::delete`], only while the stored change time is `seen`. `false`, and
+    /// nothing deleted, when the selector changed since.
+    async fn delete_seen(
+        &self,
+        _id: ContentSelectorId,
+        _seen: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        Err(StoreError::Invalid(
+            "delete_seen is not supported by this store".to_owned(),
+        ))
+    }
 }
 
 /// API tokens.

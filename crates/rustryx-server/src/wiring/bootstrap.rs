@@ -18,7 +18,7 @@ use rustryx_auth::passwords::Passwords;
 use rustryx_blob::BlobStoreRegistry;
 use rustryx_config::BlobConfig;
 use rustryx_core::Secret;
-use rustryx_core::ports::{BlobStoreRepo, Clock};
+use rustryx_core::ports::{BlobStoreRepo, Clock, TaskDefinitionRepo};
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
@@ -53,6 +53,10 @@ pub struct Bootstrap {
     pub registry: Arc<BlobStoreRegistry>,
     /// Time source.
     pub clock: Arc<dyn Clock>,
+    /// System task definitions seeded on first start.
+    pub tasks: Arc<dyn TaskDefinitionRepo>,
+    /// `gc.interval_secs` for the `blob_gc` schedule.
+    pub gc_interval_secs: u64,
 }
 
 impl Bootstrap {
@@ -101,6 +105,13 @@ impl Bootstrap {
         .await?;
         if created {
             tracing::info!(store = %self.blob.store_name, "default blob store created");
+        }
+        let inserted =
+            super::handlers::seed(self.tasks.as_ref(), self.clock.now(), self.gc_interval_secs)
+                .await
+                .context("seed built-in tasks")?;
+        if inserted > 0 {
+            tracing::info!(inserted, "built-in tasks seeded");
         }
         Ok(())
     }

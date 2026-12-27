@@ -1337,36 +1337,12 @@
       "name": "maven-releases",
       "format": "maven2",
       "repo_type": "hosted",
-      "blob_store_id": "0192f6c4-5a1e-7000-8000-000000000029",
       "write_policy": "allow_once",
       "allow_anonymous": false,
       "online": true,
-      "quota_bytes": null,
-      "cleanup_policy_ids": [
-       "0192f6c4-5a1e-7000-8000-00000000006f"
-      ],
-      "routing_rule_id": null,
-      "proxy": null,
-      "group": null,
-      "format_config": {
-       "version_policy": "release",
-       "layout_policy": "strict"
-      },
       "created_at": "2026-10-20T07:02:11Z",
       "updated_at": "2026-10-24T09:15:30Z",
-      "blob_store": {
-       "id": "0192f6c4-5a1e-7000-8000-000000000029",
-       "name": "default",
-       "kind": "local"
-      },
       "url": "https://repo.example.org/repository/maven-releases/",
-      "cleanup_policies": [
-       {
-        "id": "0192f6c4-5a1e-7000-8000-00000000006f",
-        "name": "maven-old-snapshots"
-       }
-      ],
-      "routing_rule": null,
       "stats": {
        "component_count": 1240,
        "asset_count": 5310,
@@ -1466,8 +1442,8 @@
      "browse": true,
      "read": true,
      "write": true,
-     "delete": false,
-     "admin": false
+     "delete": true,
+     "admin": true
     },
     "upstream": null,
     "anonymous_effective": false
@@ -1538,8 +1514,8 @@
      "browse": true,
      "read": true,
      "write": true,
-     "delete": false,
-     "admin": false
+     "delete": true,
+     "admin": true
     },
     "upstream": null,
     "anonymous_effective": false
@@ -1611,8 +1587,8 @@
      "browse": true,
      "read": true,
      "write": true,
-     "delete": false,
-     "admin": false
+     "delete": true,
+     "admin": true
     },
     "upstream": null,
     "anonymous_effective": false
@@ -1701,8 +1677,8 @@
      "browse": true,
      "read": true,
      "write": true,
-     "delete": false,
-     "admin": false
+     "delete": true,
+     "admin": true
     },
     "upstream": null,
     "anonymous_effective": false
@@ -2267,7 +2243,6 @@
     "uploader": null,
     "blob": {
      "id": "0192f6c4-5a1e-7000-8000-00000000005c",
-     "blob_store": "default",
      "key": null
     },
     "blob_state": "unknown"
@@ -3596,7 +3571,7 @@
    "method": "get",
    "path": "/api/v1/projects/{project_id}/repositories",
    "status": 200,
-   "anonymous": false,
+   "anonymous": true,
    "example": {
     "items": [
      {
@@ -3604,36 +3579,12 @@
       "name": "maven-releases",
       "format": "maven2",
       "repo_type": "hosted",
-      "blob_store_id": "0192f6c4-5a1e-7000-8000-000000000029",
       "write_policy": "allow_once",
       "allow_anonymous": false,
       "online": true,
-      "quota_bytes": null,
-      "cleanup_policy_ids": [
-       "0192f6c4-5a1e-7000-8000-00000000006f"
-      ],
-      "routing_rule_id": null,
-      "proxy": null,
-      "group": null,
-      "format_config": {
-       "version_policy": "release",
-       "layout_policy": "strict"
-      },
       "created_at": "2026-10-20T07:02:11Z",
       "updated_at": "2026-10-24T09:15:30Z",
-      "blob_store": {
-       "id": "0192f6c4-5a1e-7000-8000-000000000029",
-       "name": "default",
-       "kind": "local"
-      },
       "url": "https://repo.example.org/repository/maven-releases/",
-      "cleanup_policies": [
-       {
-        "id": "0192f6c4-5a1e-7000-8000-00000000006f",
-        "name": "maven-old-snapshots"
-       }
-      ],
-      "routing_rule": null,
       "stats": {
        "component_count": 1240,
        "asset_count": 5310,
@@ -6646,6 +6597,11 @@
    "path": "/api/v1/me/tokens"
   },
   {
+   "operationId": "createRobotToken",
+   "method": "post",
+   "path": "/api/v1/api-tokens"
+  },
+  {
    "operationId": "listUsers",
    "method": "get",
    "path": "/api/v1/users"
@@ -6664,6 +6620,46 @@
    "operationId": "listContentSelectors",
    "method": "get",
    "path": "/api/v1/content-selectors"
+  },
+  {
+   "operationId": "createContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors"
+  },
+  {
+   "operationId": "validateContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors/validate"
+  },
+  {
+   "operationId": "testContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors/test"
+  },
+  {
+   "operationId": "previewContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors/preview"
+  },
+  {
+   "operationId": "getSelectorLanguage",
+   "method": "get",
+   "path": "/api/v1/content-selectors/language"
+  },
+  {
+   "operationId": "getContentSelector",
+   "method": "get",
+   "path": "/api/v1/content-selectors/{selector_id}"
+  },
+  {
+   "operationId": "updateContentSelector",
+   "method": "put",
+   "path": "/api/v1/content-selectors/{selector_id}"
+  },
+  {
+   "operationId": "deleteContentSelector",
+   "method": "delete",
+   "path": "/api/v1/content-selectors/{selector_id}"
   },
   {
    "operationId": "listIdpGroupMappings",
@@ -6789,6 +6785,16 @@
    "operationId": "deleteComponent",
    "method": "delete",
    "path": "/api/v1/components/{component_id}"
+  },
+  {
+   "operationId": "listAssets",
+   "method": "get",
+   "path": "/api/v1/assets"
+  },
+  {
+   "operationId": "getAsset",
+   "method": "get",
+   "path": "/api/v1/assets/{asset_id}"
   },
   {
    "operationId": "getRepositoryTree",
@@ -6941,6 +6947,11 @@
    "path": "/api/v1/projects/{project_id}"
   },
   {
+   "operationId": "listProjectRepositories",
+   "method": "get",
+   "path": "/api/v1/projects/{project_id}/repositories"
+  },
+  {
    "operationId": "attachProjectRepository",
    "method": "post",
    "path": "/api/v1/projects/{project_id}/repositories"
@@ -6949,6 +6960,21 @@
    "operationId": "detachProjectRepository",
    "method": "delete",
    "path": "/api/v1/projects/{project_id}/repositories/{name}"
+  },
+  {
+   "operationId": "setApiTokenEnabled",
+   "method": "post",
+   "path": "/api/v1/api-tokens/{token_id}/actions/set-enabled"
+  },
+  {
+   "operationId": "listProjectRobots",
+   "method": "get",
+   "path": "/api/v1/projects/{project_id}/robots"
+  },
+  {
+   "operationId": "createProjectRobot",
+   "method": "post",
+   "path": "/api/v1/projects/{project_id}/robots"
   },
   {
    "operationId": "listGcRuns",
@@ -6974,6 +7000,11 @@
    "operationId": "listGcCandidates",
    "method": "get",
    "path": "/api/v1/gc/runs/{run_id}/candidates"
+  },
+  {
+   "operationId": "runTask",
+   "method": "post",
+   "path": "/api/v1/tasks/{task_id}/actions/run"
   }
  ],
  "deferred": [
@@ -7000,12 +7031,6 @@
    "method": "get",
    "path": "/api/v1/api-tokens",
    "issue": 61
-  },
-  {
-   "operationId": "createRobotToken",
-   "method": "post",
-   "path": "/api/v1/api-tokens",
-   "issue": 14
   },
   {
    "operationId": "getApiToken",
@@ -7116,54 +7141,6 @@
    "issue": 60
   },
   {
-   "operationId": "createContentSelector",
-   "method": "post",
-   "path": "/api/v1/content-selectors",
-   "issue": 63
-  },
-  {
-   "operationId": "validateContentSelector",
-   "method": "post",
-   "path": "/api/v1/content-selectors/validate",
-   "issue": 63
-  },
-  {
-   "operationId": "testContentSelector",
-   "method": "post",
-   "path": "/api/v1/content-selectors/test",
-   "issue": 63
-  },
-  {
-   "operationId": "previewContentSelector",
-   "method": "post",
-   "path": "/api/v1/content-selectors/preview",
-   "issue": 63
-  },
-  {
-   "operationId": "getSelectorLanguage",
-   "method": "get",
-   "path": "/api/v1/content-selectors/language",
-   "issue": 63
-  },
-  {
-   "operationId": "getContentSelector",
-   "method": "get",
-   "path": "/api/v1/content-selectors/{selector_id}",
-   "issue": 63
-  },
-  {
-   "operationId": "updateContentSelector",
-   "method": "put",
-   "path": "/api/v1/content-selectors/{selector_id}",
-   "issue": 63
-  },
-  {
-   "operationId": "deleteContentSelector",
-   "method": "delete",
-   "path": "/api/v1/content-selectors/{selector_id}",
-   "issue": 63
-  },
-  {
    "operationId": "createIdpGroupMapping",
    "method": "post",
    "path": "/api/v1/idp-group-mappings",
@@ -7222,18 +7199,6 @@
    "method": "post",
    "path": "/api/v1/repositories/{name}/actions/set-blocked",
    "issue": 59
-  },
-  {
-   "operationId": "listAssets",
-   "method": "get",
-   "path": "/api/v1/assets",
-   "issue": 62
-  },
-  {
-   "operationId": "getAsset",
-   "method": "get",
-   "path": "/api/v1/assets/{asset_id}",
-   "issue": 62
   },
   {
    "operationId": "deleteAsset",
@@ -7335,19 +7300,13 @@
    "operationId": "deleteProject",
    "method": "delete",
    "path": "/api/v1/projects/{project_id}",
-   "issue": 94
-  },
-  {
-   "operationId": "listProjectRepositories",
-   "method": "get",
-   "path": "/api/v1/projects/{project_id}/repositories",
-   "issue": 94
+   "issue": 107
   },
   {
    "operationId": "getProjectSummary",
    "method": "get",
    "path": "/api/v1/projects/{project_id}/summary",
-   "issue": 94
+   "issue": 107
   },
   {
    "operationId": "listProjectMembers",
@@ -7380,28 +7339,10 @@
    "issue": 97
   },
   {
-   "operationId": "setApiTokenEnabled",
-   "method": "post",
-   "path": "/api/v1/api-tokens/{token_id}/actions/set-enabled",
-   "issue": 14
-  },
-  {
    "operationId": "purgeExpiredApiTokens",
    "method": "post",
    "path": "/api/v1/api-tokens/actions/purge-expired",
    "issue": 97
-  },
-  {
-   "operationId": "listProjectRobots",
-   "method": "get",
-   "path": "/api/v1/projects/{project_id}/robots",
-   "issue": 14
-  },
-  {
-   "operationId": "createProjectRobot",
-   "method": "post",
-   "path": "/api/v1/projects/{project_id}/robots",
-   "issue": 14
   },
   {
    "operationId": "listLabels",
@@ -8044,12 +7985,6 @@
    "method": "post",
    "path": "/api/v1/auth/providers/ldap/verify",
    "issue": 52
-  },
-  {
-   "operationId": "runTask",
-   "method": "post",
-   "path": "/api/v1/tasks/{task_id}/actions/run",
-   "issue": 64
   },
   {
    "operationId": "stopTaskRun",
