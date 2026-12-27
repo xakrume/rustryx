@@ -336,6 +336,8 @@ cargo-deny:
 
 secret-detection:
   extends: .code-security
+  # Run early so a failure in unrelated tests cannot skip this report.
+  needs: []
   variables:
     GIT_DEPTH: "0"
   script:
@@ -386,6 +388,8 @@ secret-report:
 
 dependency-scan:
   extends: .code-security
+  # Run early so a failure in unrelated tests cannot skip this report.
+  needs: []
   script:
     - ci/install-tool.sh trivy
     - |
