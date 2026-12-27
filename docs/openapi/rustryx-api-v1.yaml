@@ -5025,7 +5025,7 @@ paths:
       tags: [Dashboard]
       summary: Home page summary
       description: One call for the home page. Each widget is filtered by privilege and a failing widget does not fail the
-        call (it is null). The repository counts (`total`, `offline`, `by_format`, `by_type`) cover only the repositories
+        call (it is null and `degraded` is true). The repository counts (`total`, `offline`, `by_format`, `by_type`) cover only the repositories
         in which the caller may browse at least something; the others are omitted (their existence is not revealed). A
         content selector on one directory is enough, a grant only to read or only to write is not. Storage, recent
         activity, failed tasks, the setup checklist and `degraded` are null for anyone but an administrator.
@@ -16291,7 +16291,7 @@ components:
     DashboardSummary:
       type: object
       description: Everything the home page shows, filtered by privilege. A widget the caller may not see is null, not an
-        error.
+        error. So is a widget that failed; `degraded` tells the two apart.
       properties:
         public_only:
           type: boolean
@@ -16340,12 +16340,12 @@ components:
                 type: string
                 enum: [ok, degraded, unreachable, unknown]
             required: [blob_store, used_bytes, quota_bytes, health]
-          description: Administrators only; null otherwise.
+          description: Administrators only; null otherwise and when a blob store could not be read.
         recent_activity:
           type: [array, 'null']
           items: {$ref: '#/components/schemas/AuditEvent'}
           maxItems: 10
-          description: Administrators only; the 10 newest events.
+          description: Administrators only; the 10 newest events. Null otherwise and when the audit log could not be read.
         failed_tasks:
           type: [array, 'null']
           items: {$ref: '#/components/schemas/TaskRun'}
@@ -16364,10 +16364,11 @@ components:
               link:
                 type: string
             required: [id, done, link]
-          description: Administrators only; shown while something is open.
+          description: Administrators only; shown while something is open. Null otherwise and when it could not be read.
         degraded:
           type: [boolean, 'null']
-          description: 'Administrators only: any status check is not ok.'
+          description: 'Administrators only: true when a widget of this summary failed, false when none did. Null for
+            everyone else, so a null widget next to a boolean is one that failed.'
       required: [public_only, repositories, storage, recent_activity, failed_tasks, setup_checklist, degraded]
       example:
         public_only: false
@@ -16405,7 +16406,7 @@ components:
         - id: create_token
           done: false
           link: /me/tokens
-        degraded: true
+        degraded: false
     SettingsSection:
       type: object
       description: One settings section.

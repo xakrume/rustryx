@@ -6,6 +6,12 @@
 //! (`nx-admin`), checked against the role, not against "is signed in": the audit log must not
 //! reach an ordinary account.
 //!
+//! A widget of an administrator whose store does not answer is null, the failure goes to the
+//! log and `degraded` is true; the rest of the page is still served, because the page matters
+//! most when something is broken. `degraded` is null for everyone else, which is how a client
+//! tells a widget that failed from one the caller may not see. The repository list and the
+//! checks of the caller's rights are not widgets: without them the call fails.
+//!
 //! In the checklist, `set_base_url` is done when `server.base_url` is configured, and
 //! `create_token` when the calling administrator owns an active API token.
 
@@ -15,6 +21,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::routing::get;
 use rustryx_api::{ApiError, RequestPrincipal, Requires, RouteModule, RouteSet};
+use rustryx_core::error::StoreError;
 use rustryx_core::identity::Principal;
 use rustryx_core::model::Repository;
 use rustryx_core::ports::{
@@ -113,24 +120,62 @@ async fn summary(
         .is_admin(&principal)
         .await
         .map_err(ApiError::from)?;
-    let (storage, recent_activity, setup_checklist) = if admin {
-        (
-            Some(storage(&api).await?),
-            Some(recent_activity(&api).await?),
-            Some(setup_checklist(&api, &principal, has_repository).await?),
-        )
+    let widgets = if admin {
+        Some(AdminWidgets::read(&api, &principal, has_repository).await)
     } else {
-        (None, None, None)
+        None
     };
+    let degraded = widgets.as_ref().map(AdminWidgets::any_failed);
+    let widgets = widgets.unwrap_or_default();
     Ok(Json(json!({
         "public_only": principal.is_anonymous(),
         "repositories": repository_counts(&seen),
-        "storage": storage,
-        "recent_activity": recent_activity,
+        "storage": widgets.storage,
+        "recent_activity": widgets.recent_activity,
         "failed_tasks": if admin { json!([]) } else { Value::Null },
-        "setup_checklist": setup_checklist,
-        "degraded": if admin { json!(false) } else { Value::Null }
+        "setup_checklist": widgets.setup_checklist,
+        "degraded": degraded
     })))
+}
+
+/// What only an administrator sees. `None` is a widget that failed.
+#[derive(Default)]
+struct AdminWidgets {
+    storage: Option<Value>,
+    recent_activity: Option<Value>,
+    setup_checklist: Option<Value>,
+}
+
+impl AdminWidgets {
+    async fn read(api: &DashboardApi, principal: &Principal, has_repository: bool) -> Self {
+        Self {
+            storage: or_log("storage", storage(api).await),
+            recent_activity: or_log("recent_activity", recent_activity(api).await),
+            setup_checklist: or_log(
+                "setup_checklist",
+                setup_checklist(api, principal, has_repository).await,
+            ),
+        }
+    }
+
+    fn any_failed(&self) -> bool {
+        [&self.storage, &self.recent_activity, &self.setup_checklist]
+            .into_iter()
+            .any(Option::is_none)
+    }
+}
+
+/// The widget, or `None` with the cause in the log: the answer does not carry it.
+fn or_log(widget: &'static str, read: Result<Value, StoreError>) -> Option<Value> {
+    read.inspect_err(|error| {
+        let cause: &(dyn std::error::Error + 'static) = error;
+        tracing::error!(
+            widget,
+            error = cause,
+            "a home page widget could not be read"
+        );
+    })
+    .ok()
 }
 
 /// The counts of the repositories the caller sees. One seen in part counts like any other: the
@@ -155,8 +200,9 @@ fn repository_counts(seen: &[(Repository, Sight)]) -> Value {
 }
 
 /// One row per blob store with the space its blob rows hold, the same number
-/// `GET /api/v1/blob-stores` reports.
-async fn storage(api: &DashboardApi) -> Result<Value, ApiError> {
+/// `GET /api/v1/blob-stores` reports. One store that cannot be read fails the widget: a list
+/// without it would look complete.
+async fn storage(api: &DashboardApi) -> Result<Value, StoreError> {
     let mut rows = Vec::new();
     for store in api.blob_stores.list().await? {
         let used_bytes = api.blobs.used_bytes_by_store(store.id).await?;
@@ -170,7 +216,7 @@ async fn storage(api: &DashboardApi) -> Result<Value, ApiError> {
     Ok(Value::Array(rows))
 }
 
-async fn recent_activity(api: &DashboardApi) -> Result<Value, ApiError> {
+async fn recent_activity(api: &DashboardApi) -> Result<Value, StoreError> {
     let page = api
         .audit
         .query(
@@ -191,7 +237,7 @@ async fn setup_checklist(
     api: &DashboardApi,
     principal: &Principal,
     has_repository: bool,
-) -> Result<Value, ApiError> {
+) -> Result<Value, StoreError> {
     let has_token = has_active_token(api, principal).await?;
     // The settings page shows the base URL and says where it is set.
     Ok(json!([
@@ -203,7 +249,7 @@ async fn setup_checklist(
 }
 
 /// Whether the caller owns an API token that works now. A caller without an account has none.
-async fn has_active_token(api: &DashboardApi, principal: &Principal) -> Result<bool, ApiError> {
+async fn has_active_token(api: &DashboardApi, principal: &Principal) -> Result<bool, StoreError> {
     let Some(user_id) = principal.user_id else {
         return Ok(false);
     };
@@ -217,6 +263,8 @@ fn bump(map: &mut Map<String, Value>, key: &str) {
     map.insert(key.to_owned(), json!(count));
 }
 
+#[cfg(test)]
+mod failure_tests;
 #[cfg(test)]
 mod sight_tests;
 #[cfg(test)]

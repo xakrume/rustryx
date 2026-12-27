@@ -16,16 +16,20 @@ import {
   RepositoriesCard,
   SetupCard,
   StorageCard,
+  UnavailableCard,
 } from './dashboard-cards'
 
 function Summary({ summary }: { summary: DashboardSummary }) {
   const permissions = usePermissions()
   const open = summary.setup_checklist?.filter((step) => !step.done) ?? []
+  // A null card means "not for you" as well as "could not be read"; `degraded` is true only in
+  // the second case.
+  const degraded = summary.degraded === true
   return (
     <div className="space-y-4">
-      {summary.degraded === true ? (
+      {degraded ? (
         <Alert variant="warning">
-          {t('shell.banners.degraded')}{' '}
+          {t('home.widgetsFailed')}{' '}
           <Link to="/admin/system/status" className="font-medium underline underline-offset-2">
             {t('shell.banners.degradedLink')}
           </Link>
@@ -33,15 +37,26 @@ function Summary({ summary }: { summary: DashboardSummary }) {
       ) : null}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         <RepositoriesCard summary={summary.repositories} />
-        {summary.storage ? <StorageCard stores={summary.storage} /> : null}
+        {summary.storage ? (
+          <StorageCard stores={summary.storage} />
+        ) : degraded ? (
+          <UnavailableCard title={t('dashboard.storage')} />
+        ) : null}
         {open.length > 0 && summary.setup_checklist ? (
           <SetupCard steps={summary.setup_checklist} />
+        ) : degraded && summary.setup_checklist === null ? (
+          <UnavailableCard title={t('dashboard.setup')} />
         ) : null}
         {summary.failed_tasks && summary.failed_tasks.length > 0 ? (
           <FailedTasksCard runs={summary.failed_tasks} />
         ) : null}
         {summary.recent_activity ? (
           <ActivityCard events={summary.recent_activity} showAll={permissions.can.view_audit} />
+        ) : degraded ? (
+          <UnavailableCard
+            title={t('dashboard.recentActivity')}
+            className="md:col-span-2 xl:col-span-3"
+          />
         ) : null}
       </div>
     </div>
