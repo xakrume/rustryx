@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use rustryx_testserver::{TempProject, run_program};
+use rustryx_testserver::{TempProject, run_program, run_program_with_stdin};
 
 const LONG: Duration = Duration::from_secs(20);
 
@@ -65,6 +65,41 @@ async fn a_client_that_reads_stdin_does_not_hang() {
     let output = sh("cat; echo done", &[]).await;
     assert_eq!(output.stdout, "done\n");
     assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn feeds_the_bytes_the_caller_wrote_to_stdin() {
+    let project = TempProject::new();
+    let output = run_program_with_stdin(
+        "sh",
+        &["-c", "cat; echo done"],
+        &[],
+        project.path(),
+        LONG,
+        b"alice\nsecret\n",
+    )
+    .await;
+    assert!(output.success(), "{}", output.combined());
+    assert_eq!(output.stdout, "alice\nsecret\ndone\n");
+    assert!(!output.command.contains("secret"));
+}
+
+#[tokio::test]
+async fn must_not_put_stdin_on_the_command_line() {
+    let project = TempProject::new();
+    let output = run_program_with_stdin(
+        "sh",
+        &["-c", "cat >/dev/null"],
+        &[],
+        project.path(),
+        LONG,
+        b"password-must-not-appear",
+    )
+    .await;
+    assert!(output.success(), "{}", output.combined());
+    assert!(!output.command.contains("password-must-not-appear"));
+    assert!(!output.stdout.contains("password-must-not-appear"));
+    assert!(!output.stderr.contains("password-must-not-appear"));
 }
 
 #[tokio::test]

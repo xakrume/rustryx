@@ -47,6 +47,7 @@ pub use rustryx_format_core::testing::{FakeUpstream, Reply, synthetic_range, syn
 pub use rustryx_testkit::fixtures;
 pub use synthetic::SyntheticBlobStore;
 pub use tools::{
-    Output, Tool, it_enabled, require, run, run_program, run_with_timeout, skip_reason,
+    Output, Tool, it_enabled, require, run, run_program, run_program_with_stdin, run_with_stdin,
+    run_with_timeout, skip_reason,
 };
 pub use upstream::{RecordedCall, UpstreamStub};

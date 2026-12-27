@@ -15,10 +15,12 @@
 //! }
 //! ```
 //!
-//! The runner never inherits stdin (a prompt must fail, not hang), captures stdout and stderr,
-//! kills the client on a timeout (`RUSTRYX_IT_TIMEOUT_SECS`, default 300) and keeps the
-//! user's own credentials out of reach: `docker`, `helm` and the Dart container run with
-//! configuration directories inside the working directory unless the caller sets them.
+//! The runner never inherits stdin (a prompt must fail, not hang). A caller that must answer
+//! a prompt, such as `npm login`, passes the bytes with [`run_with_stdin`] or
+//! [`run_program_with_stdin`]; every other run still gets `/dev/null`. The runner captures
+//! stdout and stderr, kills the client on a timeout (`RUSTRYX_IT_TIMEOUT_SECS`, default 300)
+//! and keeps the user's own credentials out of reach: `docker`, `helm` and the Dart container
+//! run with configuration directories inside the working directory unless the caller sets them.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -27,6 +29,7 @@ use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use tokio::io::AsyncWriteExt;
 use tokio::sync::OnceCell;
 
 use crate::venv;
@@ -308,7 +311,7 @@ pub(crate) fn scrub(text: &str) -> String {
 }
 
 /// A process to run. Internal: tests use [`run`] and [`run_program`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct Command {
     program: OsString,
     args: Vec<String>,
@@ -316,6 +319,8 @@ pub(crate) struct Command {
     workdir: Option<PathBuf>,
     timeout: Duration,
     container: Option<String>,
+    /// Bytes written to the client. `None` is `/dev/null`. Never part of [`Command::display`].
+    stdin: Option<Vec<u8>>,
 }
 
 impl Command {
@@ -327,6 +332,7 @@ impl Command {
             workdir: None,
             timeout: default_timeout(),
             container: None,
+            stdin: None,
         }
     }
 
@@ -363,6 +369,12 @@ impl Command {
         self
     }
 
+    /// Feeds `bytes` to the client and then closes its stdin. The bytes are not logged.
+    pub(crate) fn stdin(mut self, bytes: impl Into<Vec<u8>>) -> Self {
+        self.stdin = Some(bytes.into());
+        self
+    }
+
     /// Names a container to remove if the run times out (killing the `docker run` client does
     /// not stop the container).
     pub(crate) fn container(mut self, name: String) -> Self {
@@ -376,6 +388,20 @@ impl Command {
             let _ = write!(text, " {arg}");
         }
         scrub(&text)
+    }
+}
+
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Command")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("env", &self.env)
+            .field("workdir", &self.workdir)
+            .field("timeout", &self.timeout)
+            .field("container", &self.container)
+            .field("stdin", &self.stdin.as_ref().map(|_| "[stdin]"))
+            .finish()
     }
 }
 
@@ -411,7 +437,11 @@ async fn execute(command: Command) -> Output {
     let mut process = tokio::process::Command::new(&command.program);
     process
         .args(&command.args)
-        .stdin(Stdio::null())
+        .stdin(if command.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         // The future is dropped on a timeout; this kills the client with it.
@@ -422,11 +452,28 @@ async fn execute(command: Command) -> Output {
     for (key, value) in &command.env {
         process.env(key, value);
     }
-    let child = match process.spawn() {
+    let mut child = match process.spawn() {
         Ok(child) => child,
         Err(error) => return Output::failed(shown, format!("cannot start the command: {error}")),
     };
-    match tokio::time::timeout(command.timeout, child.wait_with_output()).await {
+    let stdin = command.stdin;
+    let mut stdin_pipe = child.stdin.take();
+    let feed = async {
+        if let Some(bytes) = stdin
+            && let Some(mut pipe) = stdin_pipe.take()
+        {
+            // A client that exits before reading is not a harness failure. Dropping the pipe
+            // closes stdin so a client that reads until EOF can finish.
+            let _ = pipe.write_all(&bytes).await;
+        }
+    };
+    let wait = child.wait_with_output();
+    match tokio::time::timeout(command.timeout, async {
+        let ((), waited) = tokio::join!(feed, wait);
+        waited
+    })
+    .await
+    {
         Ok(Ok(output)) => Output {
             command: shown,
             code: output.status.code(),
@@ -454,12 +501,39 @@ pub async fn run_program(
     workdir: &Path,
     timeout: Duration,
 ) -> Output {
+    run_program_with_optional_stdin(program, args, env, workdir, timeout, None).await
+}
+
+/// [`run_program`] with `stdin` written to the process. The bytes are not part of the
+/// captured command line.
+pub async fn run_program_with_stdin(
+    program: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+    workdir: &Path,
+    timeout: Duration,
+    stdin: &[u8],
+) -> Output {
+    run_program_with_optional_stdin(program, args, env, workdir, timeout, Some(stdin)).await
+}
+
+async fn run_program_with_optional_stdin(
+    program: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+    workdir: &Path,
+    timeout: Duration,
+    stdin: Option<&[u8]>,
+) -> Output {
     let mut command = Command::new(program)
         .args(args)
         .workdir(workdir)
         .timeout(timeout);
     for (key, value) in env {
         command = command.env(key, value);
+    }
+    if let Some(stdin) = stdin {
+        command = command.stdin(stdin);
     }
     run_command(command).await
 }
@@ -496,8 +570,37 @@ pub async fn run_with_timeout(
     workdir: &Path,
     timeout: Duration,
 ) -> Output {
+    run_tool(tool, args, env, workdir, timeout, None).await
+}
+
+/// [`run`] with `stdin` written to the client. Use it when the client reads answers from
+/// stdin, as `npm login` does without a terminal. The bytes are not logged.
+pub async fn run_with_stdin(
+    tool: Tool,
+    args: &[&str],
+    env: &[(&str, &str)],
+    workdir: &Path,
+    stdin: &[u8],
+) -> Output {
+    run_tool(tool, args, env, workdir, default_timeout(), Some(stdin)).await
+}
+
+async fn run_tool(
+    tool: Tool,
+    args: &[&str],
+    env: &[(&str, &str)],
+    workdir: &Path,
+    timeout: Duration,
+    stdin: Option<&[u8]>,
+) -> Output {
     match prepare(tool, args, env, workdir).await {
-        Ok(command) => run_command(command.timeout(timeout)).await,
+        Ok(mut command) => {
+            command = command.timeout(timeout);
+            if let Some(stdin) = stdin {
+                command = command.stdin(stdin);
+            }
+            run_command(command).await
+        }
         Err(message) => Output::failed(tool.name().to_owned(), message),
     }
 }
