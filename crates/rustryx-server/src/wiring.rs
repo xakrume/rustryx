@@ -685,7 +685,10 @@ pub fn app_state(
 ) -> AppState {
     let mut state = AppState::new(components.readiness.clone())
         .with_settings(api_settings(config))
-        .with_lifecycle(lifecycle);
+        .with_lifecycle(lifecycle)
+        // Which request signs in with a password in its body is the knowledge of the artifact
+        // routes. Without this hook a token that is no longer valid blocks `npm login`.
+        .with_body_sign_in(artifacts::body_sign_in());
     if config.observability.metrics_enabled {
         state = state.with_metrics(metrics);
     }

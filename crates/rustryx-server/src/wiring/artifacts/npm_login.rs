@@ -1,20 +1,26 @@
 //! The password of `npm login`, verified before the engine sees the request.
 //!
 //! The client sends `PUT /repository/<name>/-/user/org.couchdb.user:<user>` with the password in
-//! the JSON body and no `Authorization` header. The engine authorizes a request before any handler
-//! runs, so without this step such a request is an anonymous one and a closed repository answers
-//! 401. The step acts on that one request of an npm repository. Every other request passes with its
-//! body unread.
+//! the JSON body and, on a first login, no `Authorization` header. The engine authorizes a request
+//! before any handler runs, so without this step such a request is an anonymous one and a closed
+//! repository answers 401. The step acts on that one request of an npm repository. Every other
+//! request passes with its body unread.
 //!
 //! The password in the body wins over the `Authorization` header: a client that still has an old
 //! token sends it along, and a valid token must not turn a wrong password into a new token.
+//!
+//! An old token that is no longer valid must not keep its user from signing in again either. The
+//! middleware lets such a bearer pass on this one request, as an anonymous caller with a mark
+//! (`rustryx_api::RejectedBearer`), and the password decides. [`left_without_a_caller`] is the
+//! other half of that rule: a marked request whose password did not verify is answered 401 by
+//! `serve_repository`, whatever the repository would have let an anonymous caller do.
 
 use axum::body::{Body, Bytes};
 use axum::response::{IntoResponse, Response};
 use http::request::Parts;
 use rustryx_api::{
-    ApiError, AppState, BodyPasswordRefusal, ClientIp, DEFAULT_RETRY_AFTER, RequestId,
-    current_request_id, verify_body_password,
+    ApiError, AppState, BodyPasswordRefusal, ClientIp, DEFAULT_RETRY_AFTER, RejectedBearer,
+    RequestId, current_request_id, verify_body_password,
 };
 use rustryx_core::Secret;
 use rustryx_core::audit::{AuditEvent, AuditKind};
@@ -66,20 +72,46 @@ pub(super) async fn sign_in(
     Err(Box::new(answer(state, repository, refusal)))
 }
 
+/// Whether the request came with a bearer the middleware refused and ignored, and nothing took
+/// its place: `caller`, the principal `sign_in` returned, was not verified by a password.
+///
+/// `sign_in` hands the caller of the middleware on for a repository of another format, for a
+/// body without a password and for a body that is not JSON. For a marked request that caller is
+/// the anonymous one, and it must not be served.
+pub(super) fn left_without_a_caller(parts: &Parts, caller: &Principal) -> bool {
+    parts.extensions.get::<RejectedBearer>().is_some() && !with_password(caller)
+}
+
+/// The 401 of the repository's format, with its challenge: what a request without a credential
+/// gets there.
+pub(super) fn unauthenticated(state: &ArtifactState, repository: &Repository) -> Response {
+    tracing::info!("refused bearer and no verified password: the request is not served");
+    answer(
+        state,
+        repository,
+        Refusal::Format(FormatError::Unauthenticated),
+    )
+}
+
 /// Why the login ends here.
 enum Refusal {
-    /// The answer of the HTTP layer: not HTTPS, or nothing can verify a password.
+    /// The answer of the HTTP layer: not HTTPS, the client address has spent its failed
+    /// credential checks, or nothing can verify a password.
     Http(ApiError),
     /// An error the format renders, so that the client reads the shape it knows.
     Format(FormatError),
 }
 
-fn signed_in_as(principal: &Principal, user: &str) -> bool {
-    let with_password = matches!(
+/// Whether the principal was authenticated with a password.
+fn with_password(principal: &Principal) -> bool {
+    matches!(
         principal.auth_method,
         AuthMethod::BasicLocal | AuthMethod::BasicLdap
-    );
-    with_password && principal.username == user
+    )
+}
+
+fn signed_in_as(principal: &Principal, user: &str) -> bool {
+    with_password(principal) && principal.username == user
 }
 
 /// The password of the document, if it has one, and the document itself, unchanged.

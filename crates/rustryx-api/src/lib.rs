@@ -11,7 +11,8 @@
 //! - an authenticated (or anonymous) [`Principal`](rustryx_core::identity::Principal)
 //!   in the request extensions, or a 401/503 before the handler runs;
 //! - limits (body size, idle time, response time, concurrency, request rate per
-//!   client) with 413, 408, 504, 503 and 429 plus `Retry-After` as the answers;
+//!   client, failed credential checks per client address) with 413, 408, 504, 503 and 429
+//!   plus `Retry-After` as the answers;
 //! - security headers, panic recovery (the node survives a panicking handler) and
 //!   metrics labelled by route template.
 //!
@@ -63,7 +64,8 @@ pub(crate) use test_support::resource as resource_for_tests;
 mod test_support;
 
 pub use auth::{
-    AuthenticatedPrincipal, RequestClientIp, RequestPrincipal, credentials_from_headers,
+    AuthenticatedPrincipal, RejectedBearer, RequestClientIp, RequestPrincipal,
+    credentials_from_headers,
 };
 pub use authz::{
     AdminGrant, AppGrant, AuthenticatedGrant, Authorized, InteractiveGrant, ProjectGrant,
@@ -95,7 +97,7 @@ pub use session::{
     SESSION_COOKIE, SSO_COOKIE, SessionManager, SessionSettings,
 };
 pub use state::{
-    ApiSettings, AppState, ChallengeSelector, Lifecycle, MetricsAccess, RateLimitSettings,
-    RegistryBearerTokens,
+    ApiSettings, AppState, BodySignIn, ChallengeSelector, Lifecycle, MetricsAccess,
+    RateLimitSettings, RegistryBearerTokens,
 };
 pub use ui::WebUi;

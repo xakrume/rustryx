@@ -7,8 +7,8 @@
 //! optional and the router fails closed without them (credentials presented
 //! without an authenticator are a 503, never "anonymous").
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -22,6 +22,7 @@ use rustryx_observability::MetricsHandle;
 
 use crate::error::Challenge;
 use crate::https::OriginPolicy;
+use crate::rate_limit::{AUTH_FAILURE_BURST, AUTH_FAILURE_PER_MINUTE, RateLimiter};
 use crate::readiness::{NotWiredProbe, ReadinessCache, ReadinessProbe};
 use crate::session::SessionManager;
 
@@ -46,6 +47,17 @@ pub trait RegistryBearerTokens: Send + Sync {
     /// The token is not acceptable, or the account behind it cannot be read.
     async fn accept(&self, token: &str) -> Result<Principal, AuthError>;
 }
+
+/// Says whether a request signs in with a password in its body.
+///
+/// Some package clients send the password of a login in the body and send along, in the
+/// `Authorization` header, whatever token they still hold. A token that is no longer valid would
+/// end such a request with 401 in the middleware, and its user could never sign in again. For the
+/// requests this predicate names the middleware ignores a bearer the chain refuses (see the rules
+/// in `auth.rs`). Which requests those are depends on the routes of the package formats, which
+/// this crate does not know, so the composition root installs the predicate. It sees the request
+/// head only and must be cheap: it runs inside the authentication middleware.
+pub type BodySignIn = Arc<dyn Fn(&Parts) -> bool + Send + Sync>;
 
 /// Who may read `/metrics`.
 #[derive(Clone)]
@@ -196,6 +208,13 @@ pub struct AppState {
     origins: Arc<OriginPolicy>,
     /// Registry bearers on `/v2`. Absent means an unrecognised bearer stays a 401.
     registry_bearer: Option<Arc<dyn RegistryBearerTokens>>,
+    /// Names the requests that sign in with a password in their body. Absent means none does.
+    body_sign_in: Option<BodySignIn>,
+    /// The failed credential checks of every client address (see `rate_limit.rs`). The cell is
+    /// made once and shared by every clone and by every state derived from this one, whatever
+    /// the order of the `with_*` calls: the guard around the middleware and the handlers that
+    /// verify a password from a body must count in the same buckets.
+    auth_failures: Arc<OnceLock<Arc<RateLimiter>>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -234,6 +253,8 @@ impl AppState {
             challenge: Arc::new(|_| Challenge::default()),
             sessions: None,
             registry_bearer: None,
+            body_sign_in: None,
+            auth_failures: Arc::new(OnceLock::new()),
         }
     }
 
@@ -308,6 +329,14 @@ impl AppState {
         self
     }
 
+    /// Installs the predicate that names the requests which sign in with a password in their
+    /// body. Without one no request does, and a refused bearer is a 401 everywhere.
+    #[must_use]
+    pub fn with_body_sign_in(mut self, predicate: BodySignIn) -> Self {
+        self.body_sign_in = Some(predicate);
+        self
+    }
+
     /// The authenticator chain, if wired.
     #[must_use]
     pub fn authenticator(&self) -> Option<&Arc<dyn Authenticator>> {
@@ -363,6 +392,27 @@ impl AppState {
     pub(crate) fn challenge_for(&self, parts: &Parts) -> Challenge {
         (self.challenge)(parts)
     }
+
+    /// Whether the request signs in with a password in its body ([`BodySignIn`]).
+    pub(crate) fn signs_in_with_body(&self, parts: &Parts) -> bool {
+        self.body_sign_in
+            .as_ref()
+            .is_some_and(|signs_in| signs_in(parts))
+    }
+
+    /// The limiter of failed credential checks per client address, `None` while the rate limit
+    /// is off (the two share one switch). There is one per node: the router hands this very
+    /// limiter to the guard around the middleware.
+    pub(crate) fn auth_failure_limiter(&self) -> Option<&Arc<RateLimiter>> {
+        self.settings.rate_limit.map(|_| {
+            self.auth_failures.get_or_init(|| {
+                Arc::new(RateLimiter::per_minute(
+                    AUTH_FAILURE_PER_MINUTE,
+                    AUTH_FAILURE_BURST,
+                ))
+            })
+        })
+    }
 }
 
 #[cfg(test)]
@@ -396,6 +446,60 @@ mod tests {
         let state = AppState::unwired();
         let text = format!("{state:?}");
         assert!(text.contains("AppState"));
+    }
+
+    fn limited() -> ApiSettings {
+        ApiSettings {
+            rate_limit: Some(RateLimitSettings {
+                requests_per_second: 1,
+                burst: 1,
+            }),
+            ..ApiSettings::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn there_is_no_failure_limiter_while_the_rate_limit_is_off() {
+        assert!(AppState::unwired().auth_failure_limiter().is_none());
+        let on = AppState::unwired().with_settings(limited());
+        assert!(on.auth_failure_limiter().is_some());
+        let off_again = on.with_settings(ApiSettings::default());
+        assert!(off_again.auth_failure_limiter().is_none());
+    }
+
+    #[tokio::test]
+    async fn must_not_give_the_router_and_a_handler_two_failure_limiters() {
+        // A module keeps a clone of the state and the composition root goes on calling `with_*`
+        // on its own copy. Whatever the order, both must count in the same buckets.
+        let root = AppState::unwired();
+        let early_clone = root.clone().with_settings(limited());
+        let later = root
+            .with_settings(limited())
+            .with_lifecycle(Lifecycle::new())
+            .with_settings(limited());
+        let first = later.auth_failure_limiter().expect("limiter");
+        let again = later.clone();
+        let second = again.auth_failure_limiter().expect("limiter");
+        let third = early_clone.auth_failure_limiter().expect("limiter");
+        assert!(Arc::ptr_eq(first, second));
+        assert!(Arc::ptr_eq(first, third));
+        let other_node = AppState::unwired().with_settings(limited());
+        let foreign = other_node.auth_failure_limiter().expect("limiter");
+        assert!(!Arc::ptr_eq(first, foreign), "one limiter per node");
+    }
+
+    #[test]
+    fn no_request_signs_in_with_its_body_until_a_predicate_says_so() {
+        let (parts, ()) = http::Request::builder()
+            .method("PUT")
+            .uri("/sign-in")
+            .body(())
+            .expect("request")
+            .into_parts();
+        assert!(!AppState::unwired().signs_in_with_body(&parts));
+        let state = AppState::unwired()
+            .with_body_sign_in(Arc::new(|parts: &Parts| parts.uri.path() == "/sign-in"));
+        assert!(state.signs_in_with_body(&parts));
     }
 
     #[test]

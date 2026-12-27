@@ -1,5 +1,6 @@
 //! Router-level tests, grouped by concern.
 
+mod body_password;
 mod errors;
 mod headers;
 mod limits;

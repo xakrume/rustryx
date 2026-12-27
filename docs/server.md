@@ -102,7 +102,7 @@ Mounted by `NativeAuthModule` (`crates/rustryx-api/src/native/`), contract in
 | Route | Requires | Notes |
 |---|---|---|
 | `GET /api/v1/auth/providers` | public | Which sign-in methods are on. |
-| `POST /api/v1/auth/login` | public | Username and password, local or LDAP. Starts a cookie session. Subject to the HTTPS rule of Basic (below): 403 `https_required` before the Origin check and before the chain is called. Its CSRF defence is the `Origin` check (the origin of `server.base_url` or of `server.cors_allowed_origins`; the `Host` when no base URL is set). A password starting with `ryx_` is refused: a token must not open a UI session. |
+| `POST /api/v1/auth/login` | public | Username and password, local or LDAP. Starts a cookie session. Subject to the HTTPS rule of Basic (below): 403 `https_required` before the Origin check and before the chain is called. Its CSRF defence is the `Origin` check (the origin of `server.base_url` or of `server.cors_allowed_origins`; the `Host` when no base URL is set). A password starting with `ryx_` is refused: a token must not open a UI session. Failed logins count against the failure limit of the client address (below): 429 `rate_limited` before the chain is called. |
 | `GET /api/v1/auth/oidc/login`, `GET /api/v1/auth/oidc/callback` | public | Authorization code with PKCE. `return_to` is a plain absolute path, checked again on the way back. A failed callback redirects a browser to `/login?error=<code>` and answers anyone else with the envelope. |
 | `POST /api/v1/auth/logout` | public | Idempotent. Revokes the token id, drops the user's cached principals on every node and clears the cookies. |
 | `GET /api/v1/auth/session` | public | State of the session; `authenticated: false` for an anonymous caller. |
@@ -127,6 +127,7 @@ Layers, outermost first.
 | api | `Cache-Control: no-store` | Unless the handler chose its own caching. |
 | api, artifacts | authentication | See below. |
 | api, artifacts | rate limit | Token bucket per user, or per client address when anonymous (`limits.rate_limit`, default 50 rps burst 100). 429 `rate_limited` with `Retry-After`. Disable with `limits.rate_limit.enabled: false`. |
+| api, artifacts | failure limit | Failed credential checks per client address: 10, one back every 6 seconds. On only while the rate limit is on. See "Failed credentials" below. |
 
 Not found and wrong-method answers are envelopes too (`route_not_found`,
 `method_not_allowed` with `Allow`).
@@ -142,6 +143,14 @@ else: a token in the query string is ignored), runs the authenticator chain from
   password, duplicated header, token outside the RFC 6750 alphabet): 401, never
   anonymous.
 - No authenticator wired but credentials presented: 503, never accepted.
+- One exception to "never anonymous": a `Bearer` token that the chain refuses as a credential
+  (invalid, expired, revoked, or of a disabled account) is ignored on a request that signs in
+  with a password in its body. The composition root says which requests those are
+  (`AppState::with_body_sign_in`); the node names the login of an npm client,
+  `PUT /repository/<name>/-/user/org.couchdb.user:<user>`, and nothing else. The request goes
+  on as anonymous with a mark (`RejectedBearer`), and its route answers 401 unless the password
+  in the body verifies. A wrong `Basic` header, a header that does not parse, a lockout and a
+  chain that could not decide (503) are answered as on any other request.
 - `AuthError` mapping: invalid credentials, disabled account, bad token: 401 with a
   `WWW-Authenticate` challenge (a disabled account answers exactly like a wrong
   password); lockout 429; provider unavailable, overload, login store down: 503 with
@@ -161,6 +170,25 @@ body of `npm login` from any other
 request are refused with 403 `https_required`, before the chain sees them. Bearer tokens, the session cookie (which is `Secure`) and `/metrics`
 are not subject to the guard. A development node on plain HTTP sets
 `RUSTRYX_SERVER_REQUIRE_HTTPS=false`.
+
+**Failed credentials.** While the rate limit is on, a client address has 10 failed credential
+checks and gets one back every 6 seconds. A request whose `Authorization` header ends in 401
+takes one. So does a password in a request body that is refused (`POST /api/v1/auth/login`,
+`npm login`): wrong password, unknown user, disabled account, a token in place of the password.
+An outage (503), a lockout (429 `locked_out`) and the HTTPS and Origin refusals take none. An
+address with none left gets 429 `rate_limited` with `Retry-After` before the chain is called
+(`http_shed_total{reason="auth_failure_limit"}`).
+
+A header credential that verified from an address is remembered while it is in use (ten minutes
+after its last request) and is not held up by that limit, so a build that shares its address
+with a guesser keeps working. A password in a body is never remembered: once other failures
+have spent the budget of an address, a correct password from it waits for the refill too, with
+or without a valid token in the header. Open sessions and requests that carry only a remembered
+header credential are not affected. A `Bearer` token that was ignored on a login (above) is not
+remembered either. The refused token is a failed check of its own: it takes one from the address
+for every 4xx answer of that request, not for 401 alone, and that includes the answers for which
+the password is not charged (a lockout, the HTTPS refusal) and a 403 for a user without access.
+Only a login that then succeeds, or one that meets a 5xx, is free.
 
 **Cookie session.** The web UI holds `__Host-rustryx_session` (the internal JWT,
 `HttpOnly`, `Secure`, `SameSite=Lax`) and `__Host-rustryx_csrf` (readable by script,

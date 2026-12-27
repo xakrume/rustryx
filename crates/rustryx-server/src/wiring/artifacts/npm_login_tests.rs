@@ -46,7 +46,7 @@ pub(super) const ALICE_PASSWORD: &str = "alice-long-password-1";
 pub(super) const BOB_PASSWORD: &str = "bob-long-password-22";
 /// `alice` with [`ALICE_PASSWORD`].
 pub(super) const ALICE_BASIC: &str = "Basic YWxpY2U6YWxpY2UtbG9uZy1wYXNzd29yZC0x";
-const WRONG_PASSWORD: &str = "not-the-password-123";
+pub(super) const WRONG_PASSWORD: &str = "not-the-password-123";
 /// Failures after which the login guard locks an account.
 const GUARD_THRESHOLD: usize = 5;
 
@@ -146,6 +146,26 @@ async fn node_with(settings: ApiSettings) -> Node {
 }
 
 async fn node_from(settings: ApiSettings, engine_of: EngineOf) -> Node {
+    node_of(by_settings(settings), engine_of, false).await
+}
+
+/// How the state of the HTTP layer of a test node is made, from the chain and the authorizer.
+pub(super) type StateOf = Box<dyn FnOnce(Arc<dyn Authenticator>, Arc<dyn RbacChecker>) -> AppState>;
+
+/// The state of most tests: assembled by hand, with the hook of the artifact routes a node has.
+fn by_settings(settings: ApiSettings) -> StateOf {
+    Box::new(move |chain, rbac| {
+        AppState::unwired()
+            .with_settings(settings)
+            .with_authenticator(chain)
+            .with_rbac(rbac)
+            .with_body_sign_in(super::body_sign_in())
+    })
+}
+
+/// A node over the state `state_of` makes. `anonymous` is the global anonymous switch of the
+/// authorizer; no repository of the node allows anonymous access by itself.
+pub(super) async fn node_of(state_of: StateOf, engine_of: EngineOf, anonymous: bool) -> Node {
     let store = MemStore::with_builtin_roles().with_default_blob_store();
     for (name, format, repo_type) in [
         ("packages", RepoFormat::Npm, RepoType::Hosted),
@@ -170,7 +190,7 @@ async fn node_from(settings: ApiSettings, engine_of: EngineOf) -> Node {
         chain: Arc::clone(&identity.service) as Arc<dyn Authenticator>,
         calls: AtomicUsize::new(0),
     });
-    let (engine, router) = artifacts(&store, &repos, &chain, settings, engine_of);
+    let (engine, router) = artifacts(&store, &repos, &chain, state_of, engine_of, anonymous);
     Node {
         router,
         engine,
@@ -207,11 +227,11 @@ async fn account(
 }
 
 /// How the engine of a test node is made.
-type EngineOf = fn(&MemStore, &Repos, Arc<dyn RbacChecker>) -> FormatEngine;
+pub(super) type EngineOf = fn(&MemStore, &Repos, Arc<dyn RbacChecker>) -> FormatEngine;
 
 /// The engine of most tests: the handlers and the token issuer of a node, with a blob store in
 /// memory so that a package can be published.
-fn by_hand(store: &MemStore, repos: &Repos, rbac: Arc<dyn RbacChecker>) -> FormatEngine {
+pub(super) fn by_hand(store: &MemStore, repos: &Repos, rbac: Arc<dyn RbacChecker>) -> FormatEngine {
     let ports = Ports::from_store(
         Arc::new(store.clone()),
         rbac,
@@ -245,8 +265,9 @@ fn artifacts(
     store: &MemStore,
     repos: &Repos,
     chain: &Arc<Counting>,
-    settings: ApiSettings,
+    state_of: StateOf,
     engine_of: EngineOf,
+    anonymous: bool,
 ) -> (FormatEngine, axum::Router) {
     let rbac = Arc::new(authorizer(
         AuthorizerStores {
@@ -254,7 +275,7 @@ fn artifacts(
             selectors: Arc::new(store.clone()),
             projects: Arc::new(store.clone()),
         },
-        false,
+        anonymous,
     ));
     let checker = Arc::clone(&rbac) as Arc<dyn RbacChecker>;
     let engine = engine_of(store, repos, Arc::clone(&checker));
@@ -280,10 +301,7 @@ fn artifacts(
         catalog,
         None,
     );
-    let state = AppState::unwired()
-        .with_settings(settings)
-        .with_authenticator(Arc::clone(chain) as Arc<dyn Authenticator>)
-        .with_rbac(checker);
+    let state = state_of(Arc::clone(chain) as Arc<dyn Authenticator>, checker);
     let router = RouterBuilder::new(state).module(Arc::new(module)).build();
     (engine, router)
 }
@@ -338,7 +356,12 @@ impl Node {
         self.request(method, path, &headers, body).await
     }
 
-    async fn login(&self, name: &str, password: &str, authorization: Option<&str>) -> Reply {
+    pub(super) async fn login(
+        &self,
+        name: &str,
+        password: &str,
+        authorization: Option<&str>,
+    ) -> Reply {
         let body = login_document(name, password);
         self.send("PUT", &login_path(name), authorization, body)
             .await
@@ -373,7 +396,7 @@ impl Node {
         self.audit.stored.events()
     }
 
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.chain.calls.load(Ordering::SeqCst)
     }
 
@@ -389,12 +412,12 @@ impl Node {
     }
 }
 
-fn login_path(name: &str) -> String {
+pub(super) fn login_path(name: &str) -> String {
     format!("packages/-/user/org.couchdb.user:{name}")
 }
 
 /// The document as the client writes it.
-fn login_document(name: &str, password: &str) -> Vec<u8> {
+pub(super) fn login_document(name: &str, password: &str) -> Vec<u8> {
     json!({
         "_id": format!("org.couchdb.user:{name}"),
         "name": name,
