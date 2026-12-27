@@ -263,6 +263,21 @@ pub trait RbacChecker: Send + Sync {
         Ok(false)
     }
 
+    /// True when some privilege that applies to the repository allows `action` on at least
+    /// something in it, within the token scopes. A content selector counts whichever paths it
+    /// matches. `can_see_repository` asks this for any action at once; this question tells a
+    /// caller who may browse a part of the repository from one who may only read or write
+    /// there. A role in the project of the repository is not looked at: `check` decides it.
+    /// Cancel safe. Default `Ok(false)`.
+    async fn holds_some_of_repository(
+        &self,
+        _principal: &Principal,
+        _repository: &Repository,
+        _action: Action,
+    ) -> Result<bool, AuthError> {
+        Ok(false)
+    }
+
     /// The highest role the principal holds in the project, directly or through an identity
     /// provider group, or `None`. An anonymous caller, a robot and a restricted token hold none;
     /// `nx-admin` holds what its memberships give (its administrator rights are not a role).
@@ -413,6 +428,12 @@ mod tests {
                 assert!(
                     !checker
                         .holds_whole_repository(&principal, &repo, action)
+                        .await
+                        .expect("ok")
+                );
+                assert!(
+                    !checker
+                        .holds_some_of_repository(&principal, &repo, action)
                         .await
                         .expect("ok")
                 );

@@ -67,6 +67,25 @@ async fn a_selector_for_one_folder_opens_the_client_setup() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+const DROP_BOX: [Account; 1] = [("drop-box", &[Grant::WriteOnly("first")])];
+
+/// The authorizer calls the repository visible to this caller, for the answer of an upload.
+/// There is nothing to browse, so the browse routes answer as for a repository that is not
+/// there, not with an empty page.
+#[tokio::test]
+async fn must_not_open_a_repository_to_a_caller_who_may_only_write_to_it() {
+    let node = node(&DROP_BOX).await;
+    publish(&node, "first", &FILES).await;
+    for uri in [
+        "/api/v1/repositories/first/tree?path=/",
+        "/api/v1/components?repository=first",
+        "/api/v1/client-setup?repository=first",
+    ] {
+        let (status, _) = node.get(uri, "drop-box").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn must_not_open_the_tree_without_a_grant() {
     let node = plain().await;
