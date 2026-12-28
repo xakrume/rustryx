@@ -182,6 +182,11 @@ async fn a_switched_off_store_fails_the_first_group_of_ports() {
             .users()
             .set_password_hash_if(UserId::generate(), "a", "b")
     );
+    unavailable!(
+        store
+            .users()
+            .change_password_if(UserId::generate(), "a", "b", at)
+    );
     unavailable!(store.tokens().list_expiring(Duration::from_secs(1), at, 1));
     unavailable!(
         store

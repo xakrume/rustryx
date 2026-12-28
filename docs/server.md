@@ -108,6 +108,8 @@ Mounted by `NativeAuthModule` (`crates/rustryx-api/src/native/`), contract in
 | `GET /api/v1/auth/session` | public | State of the session; `authenticated: false` for an anonymous caller. |
 | `POST /api/v1/auth/session/refresh`, `GET /api/v1/auth/csrf` | interactive | Reissue and CSRF token. An API token is refused here. |
 | `GET /api/v1/me` | public | The caller: roles, groups, permission summary, token policy. An anonymous caller gets what `nx-anonymous` may see. |
+| `PUT /api/v1/me/password` | interactive | Local accounts only, 409 `external_identity` otherwise. A wrong current password counts like a failed login, for the account and for the client address. Ends every other session and answers with new cookies. API tokens stay. |
+| `POST /api/v1/me/actions/sign-out-everywhere` | interactive | Ends every session of the account, this one included, and clears the cookies. API tokens stay. |
 
 ## What every route gets
 
@@ -214,6 +216,15 @@ window is the grace at most). `SessionManager::drain` cancels the sleeps, so at 
 revocations run immediately, and waits for them within a deadline; the server calls it first in the final
 steps, before the database pool closes. A crash loses the revocations that were waiting: those tokens then
 live to their own end, as they did before the grace existed.
+
+**An ended session is not renewed.** A reissue signs the new token first and then asks the store
+(`SessionIssuer::is_live`), not the principal cache, whether the old token is still good. A password change,
+a sign out or a logout that came while the request was running (the refresh of an SSO session is a network
+call) drops the new token: `POST /auth/session/refresh` answers as for an ended session, and a transparent
+reissue sets no cookie. When the store cannot be read, the first answers 503 and the second leaves the old
+cookie as it is. `POST /auth/login` asks the same with the time before the password was checked: sessions
+that were ended during the login refuse it with 401 `invalid_credentials`, and a store that cannot be read is
+503. The window that remains is in [auth-core.md](auth-core.md), section "Internal JWT".
 
 A mutating request (`POST`, `PUT`, `PATCH`, `DELETE`) authenticated by the cookie must
 carry the CSRF token in `X-CSRF-Token` (equal to the CSRF cookie and the token of this
@@ -393,9 +404,9 @@ a key the schema lacks adds it to `rustryx-config` first (schema, key table,
   affected. The seam is ready: `SsoSessionRefresher` in `rustryx-api`, the sealed carrier
   cookie, the `SessionManager` parameter.
 - The principal cache of the chain skips the revocation check for up to five minutes. Every
-  path that revokes something must therefore also invalidate the user on the bus; the
-  session logout does (`JwtSessionIssuer`), and so must token revocation and password
-  change when their endpoints are written.
+  path that ends a session must therefore also invalidate the user on this node and on the
+  bus. The session logout (`JwtSessionIssuer`), the password change and the sign out from
+  every session (`StoredAccounts`) do. API tokens are not in that cache.
 - The concurrency limit (`limits.max_in_flight_requests`) covers a request until its
   response head is produced. A long download body is then bounded only by
   `limits.max_connections` and the body idle timeout; a separate cap on concurrent

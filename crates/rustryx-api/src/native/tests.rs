@@ -23,7 +23,12 @@ async fn the_module_declares_every_route_with_the_requirement_of_the_contract() 
     ] {
         assert_eq!(declared(path), [Requires::Public], "{path}");
     }
-    for path in ["/api/v1/auth/session/refresh", "/api/v1/auth/csrf"] {
+    for path in [
+        "/api/v1/auth/session/refresh",
+        "/api/v1/auth/csrf",
+        "/api/v1/me/password",
+        "/api/v1/me/actions/sign-out-everywhere",
+    ] {
         assert_eq!(
             declared(path),
             [Requires::Interactive],

@@ -141,6 +141,29 @@ impl UserRepo for MemStore {
         Ok(true)
     }
 
+    async fn change_password_if(
+        &self,
+        id: UserId,
+        old_hash: &str,
+        new_hash: &str,
+        valid_after: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        let mut state = self.tables()?;
+        let user = state
+            .users
+            .get_mut(&id)
+            .ok_or_else(|| not_found("user", id))?;
+        if user.password_hash.as_ref().map(Secret::expose) != Some(old_hash) {
+            return Ok(false);
+        }
+        user.password_hash = Some(Secret::new(new_hash));
+        // `GREATEST` of the real statement: a cut that is already later stays, and none loses.
+        user.tokens_valid_after = user.tokens_valid_after.max(Some(valid_after));
+        drop(state);
+        self.notify(InvalidationEvent::User(id.as_uuid()));
+        Ok(true)
+    }
+
     async fn set_enabled(&self, id: UserId, enabled: bool) -> Result<(), StoreError> {
         let mut state = self.tables()?;
         let user = state
@@ -163,7 +186,8 @@ impl UserRepo for MemStore {
             .users
             .get_mut(&id)
             .ok_or_else(|| not_found("user", id))?;
-        user.tokens_valid_after = Some(at);
+        // `GREATEST` of the real statement, as above.
+        user.tokens_valid_after = user.tokens_valid_after.max(Some(at));
         drop(state);
         self.notify(InvalidationEvent::User(id.as_uuid()));
         Ok(())

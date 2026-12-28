@@ -81,8 +81,9 @@ pub use layers::record_repo;
 pub use native::{AuthApiDeps, AuthApiSettings, NativeAuthModule, TokenPolicy};
 pub use password::{BodyPasswordRefusal, verify_body_password};
 pub use ports::{
-    GroupSnapshot, IssuedSession, OidcCallback, OidcCompletion, OidcLogin, OidcLoginPort,
-    OidcStart, SessionIssuer, SessionRequest, SsoRefreshRequest, SsoRefreshed, SsoSessionRefresher,
+    AccountSecurity, GroupSnapshot, IssuedSession, OidcCallback, OidcCompletion, OidcLogin,
+    OidcLoginPort, OidcStart, PasswordRefusal, SessionIssuer, SessionRequest, SsoRefreshRequest,
+    SsoRefreshed, SsoSessionRefresher,
 };
 pub use rate_limit::{ClientKey, RateLimiter};
 pub use read_only::{READ_ONLY_KEY, read_only_state};

@@ -225,6 +225,9 @@ More behaviour of the content ports:
   pages newest first by `(created_at, id)`. A token whose owner is not stored is in no answer
   of `get_owned` and `list_owned`. `revoke` keeps the first time and says whether this call was
   the first.
+- `UserRepo::change_password_if` answers `false` and changes nothing when the stored hash is not
+  the expected one and publishes `User(id)` when it stored. Neither it nor
+  `set_tokens_valid_after` moves `tokens_valid_after` back.
 
 ### 3.4 Policies, runs and garbage collection history
 

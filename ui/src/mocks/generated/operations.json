@@ -6587,6 +6587,16 @@
    "path": "/api/v1/me"
   },
   {
+   "operationId": "changeMyPassword",
+   "method": "put",
+   "path": "/api/v1/me/password"
+  },
+  {
+   "operationId": "signOutEverywhere",
+   "method": "post",
+   "path": "/api/v1/me/actions/sign-out-everywhere"
+  },
+  {
    "operationId": "listMyTokens",
    "method": "get",
    "path": "/api/v1/me/tokens"
@@ -7028,18 +7038,6 @@
   }
  ],
  "deferred": [
-  {
-   "operationId": "changeMyPassword",
-   "method": "put",
-   "path": "/api/v1/me/password",
-   "issue": 61
-  },
-  {
-   "operationId": "signOutEverywhere",
-   "method": "post",
-   "path": "/api/v1/me/actions/sign-out-everywhere",
-   "issue": 61
-  },
   {
    "operationId": "createUser",
    "method": "post",

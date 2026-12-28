@@ -33,9 +33,11 @@ use rustryx_core::Secret;
 use rustryx_core::error::AuthError;
 use rustryx_core::identity::{AuthMethod, Principal, UserSource};
 use rustryx_core::ids::UserId;
-use rustryx_core::ports::{Clock, InvalidationBus, InvalidationEvent};
+use rustryx_core::ports::{Clock, InvalidationBus};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
+
+use super::account_security::CachedPrincipals;
 
 /// Name of the cookie that carries `return_to` across the Keycloak round trip.
 ///
@@ -54,8 +56,7 @@ pub const RETURN_COOKIE: &str = "rustryx_oidc_return";
 /// node already listens for).
 pub struct JwtSessionIssuer {
     jwt: Arc<InternalJwtService>,
-    chain: Arc<AuthService>,
-    bus: Arc<dyn InvalidationBus>,
+    cached: CachedPrincipals,
 }
 
 impl JwtSessionIssuer {
@@ -66,7 +67,10 @@ impl JwtSessionIssuer {
         chain: Arc<AuthService>,
         bus: Arc<dyn InvalidationBus>,
     ) -> Self {
-        Self { jwt, chain, bus }
+        Self {
+            jwt,
+            cached: CachedPrincipals::new(chain, bus),
+        }
     }
 }
 
@@ -109,18 +113,17 @@ impl SessionIssuer for JwtSessionIssuer {
         until: OffsetDateTime,
     ) -> Result<(), AuthError> {
         self.jwt.revoke(tid, until).await?;
-        // This node first, so the logout holds here even if the bus is down.
-        self.chain.invalidate_user(user_id);
-        if let Err(error) = self
-            .bus
-            .publish(InvalidationEvent::User(user_id.as_uuid()))
-            .await
-        {
-            // The revocation is stored; the other nodes still refuse the token once their cached
-            // principal expires (five minutes at most), so the logout is not failed for this.
-            tracing::warn!(%error, "could not announce the logout to the other nodes");
-        }
+        self.cached.forget(user_id).await;
         Ok(())
+    }
+
+    async fn is_live(
+        &self,
+        user_id: UserId,
+        tid: &str,
+        good_at: OffsetDateTime,
+    ) -> Result<bool, AuthError> {
+        self.jwt.is_live(user_id, tid, good_at).await
     }
 }
 

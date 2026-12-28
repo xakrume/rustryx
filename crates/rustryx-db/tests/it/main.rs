@@ -52,6 +52,7 @@ mod login_tests;
 mod migrate_tests;
 mod notification_tests;
 mod outbox_tests;
+mod password_change_tests;
 mod privilege_tests;
 mod project_member_tests;
 mod project_tests;

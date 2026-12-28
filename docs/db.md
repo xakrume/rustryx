@@ -275,6 +275,9 @@ that does not exist.
   to the lifecycle stream, which adds its insert here.
 * `UserRepo::set_password_hash_if` is one `UPDATE .. WHERE password_hash = $old`; of twelve
   concurrent rehashes exactly one wins.
+* `UserRepo::change_password_if` is the same comparison and stores the new hash and
+  `tokens_valid_after` in that one `UPDATE`, with the `User` notification in its transaction. The
+  cut never moves back: `GREATEST(tokens_valid_after, $new)`, in `set_tokens_valid_after` too.
 * `JobLeaseRepo::enqueue_batch` makes the cursor move first and the inserts second, in one
   transaction, and a lost compare and set returns 0 with nothing inserted: of ten consumers that
   read the same batch exactly one writes its rows (the atomic hand-off of the design). A consumer
