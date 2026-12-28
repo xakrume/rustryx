@@ -379,7 +379,11 @@ pipeline. Removing that line makes the check blocking. On `gitlab.xakru.me` the 
 runs only when `RUNNER_ARM64` names an arm64 runner; it is empty on this
 instance, so that job is skipped. `architecture` runs one cargo thread
 (`CARGO_BUILD_JOBS`, `RAYON_NUM_THREADS`, `RA_MAX_THREADS`) so rustc does not
-stack several compilers. The docker host also needs `vm.overcommit_memory=1`:
+stack several compilers. `test` and `build-amd64` share the GitLab
+`resource_group` `runner-disk`, so those jobs run one at a time across
+pipelines: two `test` jobs, or `test` next to an image build, filled the
+runner disk. The glibc and musl matrix jobs of `build-amd64` wait for each
+other as well. The docker host also needs `vm.overcommit_memory=1`:
 with the default `0`, `Committed_AS` on that machine sits near `CommitLimit`,
 and the kernel SIGKILLs `rust-analyzer` while RAM and swap are still free.
 The job cannot change the sysctl. On the host:
