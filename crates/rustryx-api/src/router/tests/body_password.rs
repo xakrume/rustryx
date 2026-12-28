@@ -12,7 +12,7 @@ use axum::extract::{ConnectInfo, State};
 use axum::routing::post;
 use http::request::Parts;
 use http::{Method, StatusCode};
-use rustryx_core::identity::{AuthMethod, Credentials};
+use rustryx_core::identity::{AuthMethod, Credentials, Principal};
 use rustryx_core::{AuthError, Secret};
 
 use crate::rate_limit::address_key;
@@ -25,17 +25,17 @@ use crate::{
 };
 
 /// The address the attempts come from.
-const PEER: [u8; 4] = [198, 51, 100, 7];
+pub(super) const PEER: [u8; 4] = [198, 51, 100, 7];
 /// A token the chain accepts, as a header.
-const GOOD_TOKEN: &str = "Bearer ryx_good";
+pub(super) const GOOD_TOKEN: &str = "Bearer ryx_good";
 
 /// A route that takes a user name and a password from its body.
-struct SignIn;
+pub(super) struct SignIn;
 
 #[derive(serde::Deserialize)]
-struct Document {
-    name: String,
-    password: String,
+pub(super) struct Document {
+    pub(super) name: String,
+    pub(super) password: String,
 }
 
 impl RouteModule for SignIn {
@@ -54,7 +54,11 @@ async fn sign_in(
     ApiJson(document): ApiJson<Document>,
 ) -> Result<String, ApiError> {
     let password = Secret::new(document.password);
-    match verify_body_password(&state, &parts, &document.name, password).await {
+    answer(verify_body_password(&state, &parts, &document.name, password).await)
+}
+
+pub(super) fn answer(verified: Result<Principal, BodyPasswordRefusal>) -> Result<String, ApiError> {
+    match verified {
         Ok(principal) => Ok(principal.username),
         Err(BodyPasswordRefusal::NotAttempted(error)) => Err(error),
         Err(BodyPasswordRefusal::Failed(error)) => Err(error.into()),
@@ -64,7 +68,11 @@ async fn sign_in(
 /// `alice` has the password `right` and the token `ryx_good`. Four accounts cannot be verified
 /// at all, each for its own reason. Everything else is refused.
 fn chain() -> Arc<StubAuth> {
-    StubAuth::new(|credentials, _| match credentials {
+    StubAuth::new(|credentials, _| verdict(credentials))
+}
+
+pub(super) fn verdict(credentials: &Credentials) -> Result<Option<Principal>, AuthError> {
+    match credentials {
         Credentials::Basic { username, password } => match username.as_str() {
             "alice" if password.expose() == "right" => {
                 Ok(Some(principal("alice", AuthMethod::BasicLocal, "r")))
@@ -81,7 +89,7 @@ fn chain() -> Arc<StubAuth> {
             Ok(Some(principal("alice", AuthMethod::ApiToken, "r")))
         }
         _ => Err(AuthError::InvalidToken("unknown")),
-    })
+    }
 }
 
 fn router(state: AppState) -> Router {
@@ -93,7 +101,7 @@ fn router(state: AppState) -> Router {
 
 /// A state with the rate limit on, so far above the test traffic that only the failure limit
 /// can refuse anything.
-fn limited(edit: impl FnOnce(&mut ApiSettings)) -> AppState {
+pub(super) fn limited(edit: impl FnOnce(&mut ApiSettings)) -> AppState {
     state_with_settings(|settings| {
         settings.rate_limit = Some(RateLimitSettings {
             requests_per_second: 1000,
@@ -103,7 +111,10 @@ fn limited(edit: impl FnOnce(&mut ApiSettings)) -> AppState {
     })
 }
 
-fn from_peer(peer: Option<[u8; 4]>, mut request: http::Request<Body>) -> http::Request<Body> {
+pub(super) fn from_peer(
+    peer: Option<[u8; 4]>,
+    mut request: http::Request<Body>,
+) -> http::Request<Body> {
     if let Some(peer) = peer {
         request
             .extensions_mut()
@@ -119,8 +130,16 @@ fn attempt(
     password: &str,
     authorization: Option<&str>,
 ) -> http::Request<Body> {
-    let mut builder =
-        request(Method::POST, "/api/sign-in").header("content-type", "application/json");
+    attempt_at("/api/sign-in", peer, (name, password), authorization)
+}
+
+pub(super) fn attempt_at(
+    uri: &str,
+    peer: Option<[u8; 4]>,
+    (name, password): (&str, &str),
+    authorization: Option<&str>,
+) -> http::Request<Body> {
+    let mut builder = request(Method::POST, uri).header("content-type", "application/json");
     if let Some(value) = authorization {
         builder = builder.header("authorization", value);
     }
@@ -129,7 +148,7 @@ fn attempt(
 }
 
 /// A request that authenticates with the header alone.
-fn with_header(peer: [u8; 4], authorization: &str) -> http::Request<Body> {
+pub(super) fn with_header(peer: [u8; 4], authorization: &str) -> http::Request<Body> {
     let builder = request(Method::GET, "/api/whoami").header("authorization", authorization);
     from_peer(Some(peer), builder.body(Body::empty()).expect("request"))
 }
@@ -139,7 +158,7 @@ async fn wrong(router: &Router, account: &str, authorization: Option<&str>) -> R
 }
 
 /// The passwords the chain was asked about.
-fn passwords_seen(auth: &StubAuth) -> usize {
+pub(super) fn passwords_seen(auth: &StubAuth) -> usize {
     auth.seen()
         .iter()
         .filter(|(credentials, _)| matches!(credentials, Credentials::Basic { .. }))
@@ -148,7 +167,7 @@ fn passwords_seen(auth: &StubAuth) -> usize {
 
 /// How many failed credential checks the address has left: wrong tokens in the header, until
 /// the guard refuses one.
-async fn failures_left(router: &Router, peer: [u8; 4]) -> usize {
+pub(super) async fn failures_left(router: &Router, peer: [u8; 4]) -> usize {
     for spent in 0..=20 {
         let guess = format!("Bearer ryx_guess{spent}");
         let reply = call(router, with_header(peer, &guess)).await;
@@ -160,7 +179,13 @@ async fn failures_left(router: &Router, peer: [u8; 4]) -> usize {
     panic!("the address was never refused");
 }
 
-fn assert_refused(reply: &Reply) {
+pub(super) async fn assert_nothing_charged(state: &AppState) {
+    let failures = state.auth_failures().expect("the limit is on");
+    let key = address_key(IpAddr::from(PEER));
+    assert_eq!(failures.wait_time(&key).await, None, "nothing was charged");
+}
+
+pub(super) fn assert_refused(reply: &Reply) {
     assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(reply.error_code(), "rate_limited");
     assert!(reply.header("retry-after").is_some());
@@ -258,7 +283,7 @@ async fn must_not_charge_an_outage_an_overload_or_a_lockout() {
     }
 }
 
-fn reply_code(account: &str) -> &'static str {
+pub(super) fn reply_code(account: &str) -> &'static str {
     match account {
         "down" => "identity_provider_unavailable",
         "busy" => "overloaded",
@@ -295,12 +320,10 @@ async fn must_not_charge_a_password_that_was_never_looked_at() {
             )
         );
     }
-    let limiter = state.auth_failure_limiter().expect("the limit is on");
-    let key = address_key(IpAddr::from(PEER));
-    assert_eq!(limiter.wait_time(&key).await, None, "nothing was charged");
+    assert_nothing_charged(&state).await;
 }
 
-/// The rule: a body has nothing the guard could remember as a good credential. So once other
+/// The rule: `verify_body_password` remembers no password as a good one. So once other
 /// failures have spent the budget of an address, a correct password from that address is
 /// answered 429 until the bucket refills. Before that it works, and it costs nothing.
 #[tokio::test(start_paused = true)]

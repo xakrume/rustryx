@@ -192,7 +192,6 @@ pub(super) async fn node(anonymous: bool) -> Node {
         false,
         registry_tokens,
         catalog,
-        None,
     );
     let repos = repositories::RepositoriesModule::new(
         Arc::new(store.clone()),

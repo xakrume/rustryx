@@ -121,21 +121,27 @@ fn parse_basic(payload: &str) -> Result<Credentials, AuthError> {
         .map_err(|_| AuthError::InvalidCredentials)?;
     let text = String::from_utf8(decoded).map_err(|_| AuthError::InvalidCredentials)?;
     let (username, password) = text.split_once(':').ok_or(AuthError::InvalidCredentials)?;
-    // An empty or NUL-bearing password is refused here as well as in the LDAP and
-    // local authenticators: for LDAP an empty password makes a simple bind
-    // anonymous, which some servers accept as success.
-    let unusable = password.trim().is_empty()
-        || username.len() > MAX_USERNAME_BYTES
-        || password.len() > MAX_PASSWORD_BYTES
-        || username.contains('\0')
-        || password.contains('\0');
-    if unusable {
+    if !is_usable_pair(username, password) {
         return Err(AuthError::InvalidCredentials);
     }
     Ok(Credentials::Basic {
         username: username.to_owned(),
         password: Secret::new(password),
     })
+}
+
+/// Whether the chain may see this user name and password, from a `Basic` header or from a body
+/// that stands in for one (`password.rs`).
+///
+/// An empty or NUL-bearing password is refused here as well as in the LDAP and local
+/// authenticators: for LDAP an empty password makes a simple bind anonymous, which some servers
+/// accept as success.
+pub(crate) fn is_usable_pair(username: &str, password: &str) -> bool {
+    !password.trim().is_empty()
+        && username.len() <= MAX_USERNAME_BYTES
+        && password.len() <= MAX_PASSWORD_BYTES
+        && !username.contains('\0')
+        && !password.contains('\0')
 }
 
 /// RFC 6750 `b64token`: `[A-Za-z0-9._~+/=-]+`.

@@ -79,7 +79,7 @@ pub use extract::{ApiJson, ApiPath, ApiQuery};
 pub use https::OriginPolicy;
 pub use layers::record_repo;
 pub use native::{AuthApiDeps, AuthApiSettings, NativeAuthModule, TokenPolicy};
-pub use password::{BodyPasswordRefusal, verify_body_password};
+pub use password::{BodyPasswordRefusal, verify_body_basic, verify_body_password};
 pub use ports::{
     AccountSecurity, GroupSnapshot, IssuedSession, OidcCallback, OidcCompletion, OidcLogin,
     OidcLoginPort, OidcStart, PasswordRefusal, SessionIssuer, SessionRequest, SsoRefreshRequest,
