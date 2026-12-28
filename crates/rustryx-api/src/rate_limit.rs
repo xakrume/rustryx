@@ -27,7 +27,7 @@ use rustryx_core::identity::Principal;
 use rustryx_observability::MetricsHandle;
 use tokio::time::Instant;
 
-use crate::auth::RejectedBearer;
+use crate::auth::{RejectedBearer, VerifiedHeader};
 use crate::client_ip::ClientIp;
 use crate::error::{ApiError, refuses_credential};
 use crate::state::AppState;
@@ -329,13 +329,21 @@ fn too_many_failures(metrics: Option<&MetricsHandle>, wait: Duration) -> ApiErro
 /// without the header. What the guard remembers is the value of the header. It opens nothing
 /// for a body, and a pair remembered from a body opens nothing here.
 ///
-/// A response that carries [`RejectedBearer`] never makes its header a known good
-/// credential, whatever its status: the middleware let the request pass although the chain
-/// refused that bearer, and what answered was the password in the body. The refused bearer
-/// was a failed credential check all the same, so such a request is charged for every 4xx
-/// answer, not for 401 alone: a login path of a repository that does not exist (404) or a
-/// login document that is refused (400) must not be a free way to present tokens. Only a
-/// request that then signed in (2xx) or met a failure of the server (5xx) costs nothing.
+/// A header is remembered if and only if the response carries [`VerifiedHeader`], the word of
+/// the middleware that the chain or the registry hook returned a principal for it. The status
+/// says nothing about the credential: a 403 `https_required` answers a password nobody looked
+/// at, and a handler may answer 400 or 500 to a caller who is who they say. So a header that
+/// verified is remembered whatever the handler answered, except a 401, which is charged. An
+/// error answer of the middleware is never remembered. That includes the 403 of an identity the
+/// chain knows and refuses (no group lookup, no access), which is not charged either.
+///
+/// A response that carries [`RejectedBearer`] does not carry the other mark: the middleware
+/// let the request pass although the chain refused that bearer, and what answered was the
+/// password in the body. The refused bearer was a failed credential check all the same, so
+/// such a request is charged for every 4xx answer, not for 401 alone: a login path of a
+/// repository that does not exist (404) or a login document that is refused (400) must not
+/// be a free way to present tokens. Only a request that then signed in (2xx) or met a
+/// failure of the server (5xx) costs nothing.
 ///
 /// Without a known peer address (in-process use) there is nothing to key on and the
 /// guard stays out of the way; the server always sets one.
@@ -358,16 +366,12 @@ pub(crate) async fn auth_failure_guard(
     }
     let response = next.run(request).await;
     let status = response.status();
-    let passed = status.is_success()
-        || status.is_redirection()
-        || status == http::StatusCode::FORBIDDEN
-        || status == http::StatusCode::NOT_FOUND;
     // The middleware refused this bearer and let the request pass for the password in its body.
     let rejected = response.extensions().get::<RejectedBearer>().is_some();
+    let verified = response.extensions().get::<VerifiedHeader>().is_some();
     if status == http::StatusCode::UNAUTHORIZED || (rejected && status.is_client_error()) {
         state.failures.charge(key).await;
-    } else if passed && !rejected {
-        // Authentication passed (the answer is about what the caller may do).
+    } else if verified {
         state.failures.remember(credential).await;
     }
     response

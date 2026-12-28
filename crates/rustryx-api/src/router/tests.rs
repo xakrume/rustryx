@@ -3,6 +3,7 @@
 mod body_basic;
 mod body_password;
 mod errors;
+mod header_memory;
 mod headers;
 mod limits;
 mod logs;

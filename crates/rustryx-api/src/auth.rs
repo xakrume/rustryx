@@ -36,6 +36,9 @@
 //! - Credentials are read from the `Authorization` header and the session cookie only. A token
 //!   in the query string is ignored, because URLs end up in logs, proxies and history.
 //! - Credentials presented while no authenticator is wired are a 503, never accepted.
+//! - The response to a request whose header was verified, by the chain or the registry hook, is
+//!   marked for the guard of failed credentials ([`VerifiedHeader`]). Only this module knows
+//!   that; the status of the answer does not tell it.
 //! - HTTP Basic is refused unless the request is HTTPS (`server.require_https`): 403
 //!   `https_required`, and the authenticator is not called, so a refused request cannot be used
 //!   to test a password.
@@ -180,6 +183,17 @@ pub(crate) struct ActiveSession(pub(crate) CookieSession);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RejectedBearer(());
 
+/// Marks the response to a request whose `Authorization` header was verified: the chain or the
+/// registry hook returned a principal for it. The guard of failed credentials remembers the
+/// headers of these responses and no others (`rate_limit.rs`).
+///
+/// The guard cannot read this from the status. A 403 may be the refusal of a password over plain
+/// HTTP, which nobody looked at, and a 500 may be the answer to a header that verified. So an
+/// answer of the middleware itself, a request that a cookie authenticates and a request without
+/// a header carry no mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VerifiedHeader(());
+
 /// What the credential of a request resolved to.
 struct Resolved {
     principal: Principal,
@@ -187,6 +201,8 @@ struct Resolved {
     lost: Option<SessionProblem>,
     /// The request carried a bearer that was refused and ignored ([`RejectedBearer`]).
     rejected_bearer: bool,
+    /// The principal is the one of the `Authorization` header ([`VerifiedHeader`]).
+    verified_header: bool,
 }
 
 impl Resolved {
@@ -196,6 +212,7 @@ impl Resolved {
             session: None,
             lost: None,
             rejected_bearer: false,
+            verified_header: false,
         }
     }
 
@@ -213,12 +230,19 @@ impl Resolved {
         }
     }
 
-    fn named(principal: Principal) -> Self {
+    fn by_header(principal: Principal) -> Self {
         Self {
             principal,
-            session: None,
-            lost: None,
-            rejected_bearer: false,
+            verified_header: true,
+            ..Self::anonymous()
+        }
+    }
+
+    fn by_cookie(principal: Principal, session: CookieSession) -> Self {
+        Self {
+            principal,
+            session: Some(session),
+            ..Self::anonymous()
         }
     }
 }
@@ -236,6 +260,7 @@ pub(crate) async fn authenticate(
             session,
             lost,
             rejected_bearer,
+            verified_header,
         }) => {
             Span::current().record("user", principal.username.as_str());
             parts.extensions.insert(principal);
@@ -252,6 +277,9 @@ pub(crate) async fn authenticate(
             if rejected_bearer {
                 // Whatever the route answered, the header did not authenticate this request.
                 response.extensions_mut().insert(RejectedBearer(()));
+            }
+            if verified_header {
+                response.extensions_mut().insert(VerifiedHeader(()));
             }
             if let Some(session) = session {
                 reissue_if_due(&state, &session, &mut response).await;
@@ -334,7 +362,7 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Resolved, ApiError> 
     };
     if let Some(principal) = registry_bearer(state, parts, &credentials).await? {
         record_attempt(state.metrics(), Some(principal.auth_method), None);
-        return Ok(Resolved::named(principal));
+        return Ok(Resolved::by_header(principal));
     }
     let context = auth_context(state, parts);
     match authenticator
@@ -343,7 +371,7 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Resolved, ApiError> 
     {
         Ok(Some(principal)) => {
             record_attempt(state.metrics(), Some(principal.auth_method), None);
-            Ok(Resolved::named(principal))
+            Ok(Resolved::by_header(principal))
         }
         // No authenticator in the chain recognised the credentials. The client did present
         // some, so it is not anonymous.
@@ -461,10 +489,7 @@ async fn verify_session(
     {
         Ok(Some(principal)) if principal.auth_method == AuthMethod::InternalJwt => {
             record_attempt(state.metrics(), Some(principal.auth_method), None);
-            Ok(Resolved {
-                session: Some(session),
-                ..Resolved::named(principal)
-            })
+            Ok(Resolved::by_cookie(principal, session))
         }
         // Whatever the chain made of the cookie, an internal session token is what it must be.
         Ok(_) => Ok(Resolved::lost(SessionProblem::Malformed)),
