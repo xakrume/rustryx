@@ -11,8 +11,9 @@
 //! * the signature is checked, in constant time, BEFORE the payload is parsed, so an
 //!   unauthenticated payload is never interpreted. The one exception grants nothing:
 //!   `recognizes` reads `alg` and `iss` to say whose token it is, and `verify` then judges it;
-//! * `exp`, `nbf` and `iat` are checked against the clock the caller passes, with a 5 second
-//!   leeway for clock skew between nodes, and the audience and issuer must match exactly;
+//! * `exp`, `nbf` and `iat` are checked against the clock the caller passes. `nbf` and `iat` get a
+//!   5 second leeway for clock skew between nodes, `exp` gets none. The audience and issuer must
+//!   match exactly;
 //! * a token longer than 8 KiB is refused before it is decoded.
 
 use base64::Engine as _;
