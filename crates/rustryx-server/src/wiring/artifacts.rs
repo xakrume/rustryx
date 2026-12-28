@@ -298,6 +298,8 @@ mod npm_stale_token_tests;
 #[cfg(test)]
 mod project_role_tests;
 #[cfg(test)]
+mod registry_bearer_tests;
+#[cfg(test)]
 mod registry_hook_tests;
 #[cfg(test)]
 mod registry_node;

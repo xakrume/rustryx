@@ -85,6 +85,7 @@ pub fn ping_ok() -> Response<Body> {
 ///
 /// 200 with `{"token","access_token","expires_in","issued_at"}` (and `scope` for the `OAuth2`
 /// `POST`, which says what was granted); 400 for a malformed scope or an unknown service;
+/// 401 when the credential of the principal has expired;
 /// 503 with `Retry-After` when authorization is unavailable. A principal without access to
 /// what it asked for still gets a 200 and a token without it, as the specification says.
 pub async fn token_response(
@@ -112,11 +113,11 @@ pub async fn token_response(
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             response
         }
-        Err(error) => refusal(&error),
+        Err(error) => refusal(&error, service.service()),
     }
 }
 
-fn refusal(error: &TokenRequestError) -> Response<Body> {
+fn refusal(error: &TokenRequestError, service: &str) -> Response<Body> {
     let mut response = match error {
         TokenRequestError::UnknownService => {
             OciError::unsupported(StatusCode::BAD_REQUEST, "unknown service")
@@ -130,6 +131,7 @@ fn refusal(error: &TokenRequestError) -> Response<Body> {
             "authorization is temporarily unavailable",
         )
         .with_header(header::RETRY_AFTER, HeaderValue::from_static("1")),
+        TokenRequestError::Expired => expired(service),
         TokenRequestError::Signing(_) => OciError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             OciErrorCode::Unknown,
@@ -139,6 +141,19 @@ fn refusal(error: &TokenRequestError) -> Response<Body> {
     .into_response();
     stamp_version(response.headers_mut());
     response
+}
+
+/// The caller has to sign in again. The challenge names the scheme this endpoint takes.
+fn expired(service: &str) -> OciError {
+    let error = OciError::new(
+        StatusCode::UNAUTHORIZED,
+        OciErrorCode::Unauthorized,
+        "the credential has expired",
+    );
+    match HeaderValue::from_str(&format!("Basic realm=\"{}\"", quoted(service))) {
+        Ok(challenge) => error.with_header(header::WWW_AUTHENTICATE, challenge),
+        Err(_) => error,
+    }
 }
 
 /// Escapes the two characters that could end a quoted challenge parameter early. The

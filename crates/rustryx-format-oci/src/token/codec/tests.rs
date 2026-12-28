@@ -1,4 +1,5 @@
 use proptest::prelude::*;
+use rustryx_core::ids::ApiTokenId;
 use time::Duration;
 
 use super::*;
@@ -23,6 +24,7 @@ fn claims() -> RegistryTokenClaims {
         not_before: at(0),
         expires_at: at(300),
         token_id: "jti-1".into(),
+        api_token_id: Some(ApiTokenId::generate()),
         access: vec![
             AccessGrant {
                 resource: GrantResource::Repository("docker-hosted/team/app".into()),
@@ -214,6 +216,21 @@ fn a_signed_payload_of_the_wrong_shape_is_malformed() {
         },
         {
             let mut p = payload();
+            p["api_token"] = json!("not-a-uuid");
+            p
+        },
+        {
+            let mut p = payload();
+            p["api_token"] = json!("");
+            p
+        },
+        {
+            let mut p = payload();
+            p["api_token"] = json!(7);
+            p
+        },
+        {
+            let mut p = payload();
             p["exp"] = json!(i64::MAX);
             p
         },
@@ -258,6 +275,23 @@ fn the_subject_id_is_optional() {
     anonymous.subject_id = None;
     let token = codec().issue(&anonymous).unwrap();
     assert_eq!(codec().verify(&token, at(1)).unwrap().subject_id, None);
+}
+
+/// A bearer of a login with a password has no such claim, and neither has one that was issued
+/// before the claim existed.
+#[test]
+fn the_api_token_is_optional_and_is_not_the_id_of_the_bearer() {
+    let before = codec().verify(&resign(&payload()), at(1)).unwrap();
+    assert_eq!(before.api_token_id, None);
+    assert_eq!(before.token_id, "x");
+
+    let mut by_password = claims();
+    by_password.api_token_id = None;
+    let token = codec().issue(&by_password).unwrap();
+    let encoded = token.split('.').nth(1).unwrap();
+    let written: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
+    assert!(written.get("api_token").is_none(), "{written}");
+    assert_eq!(codec().verify(&token, at(1)).unwrap(), by_password);
 }
 
 /// Header and payload as given, with the signature `signature`.

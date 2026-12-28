@@ -10,7 +10,9 @@
 //! * `push` and `delete` are only ever granted on hosted repositories: a group or a proxy is
 //!   read only through the registry API, whatever RBAC says;
 //! * a failing authorization backend is an error (503), never "no access" and never access;
-//! * the lifetime is fixed by configuration (5 minutes), not by the request.
+//! * the lifetime is fixed by configuration (5 minutes), not by the request, and a token never
+//!   outlives the credential it was obtained with. Exchanging a token for another one therefore
+//!   does not extend a login, and a credential that has expired gets no token.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,6 +62,9 @@ pub enum TokenRequestError {
     /// Authorization or the repository lookup is unavailable: retry.
     #[error("authorization is unavailable")]
     Unavailable,
+    /// The credential of the principal has expired, or ends before a token could be used.
+    #[error("the credential has expired")]
+    Expired,
     /// The token could not be signed.
     #[error("token could not be issued")]
     Signing(TokenError),
@@ -100,7 +105,7 @@ pub struct IssuedToken {
     pub token: String,
     /// Seconds until it expires.
     pub expires_in: u64,
-    /// When it was issued.
+    /// When it was issued, to the second.
     pub issued_at: OffsetDateTime,
     /// The scopes actually granted, space separated, for the `OAuth2` response.
     pub granted_scope: String,
@@ -147,8 +152,8 @@ impl OciTokenService {
     /// Issues a token for `principal`.
     ///
     /// # Errors
-    /// [`TokenRequestError`]: a bad scope or service, an unavailable backend, a signing
-    /// failure. Having no access to a requested resource is NOT an error.
+    /// [`TokenRequestError`]: a bad scope or service, an expired credential, an unavailable
+    /// backend, a signing failure. Having no access to a requested resource is NOT an error.
     pub async fn issue(
         &self,
         principal: &Principal,
@@ -161,6 +166,7 @@ impl OciTokenService {
         {
             return Err(TokenRequestError::UnknownService);
         }
+        let (issued_at, expires_at) = self.lifetime(principal)?;
         let scopes = parse_scopes(request.scopes.iter().map(String::as_str))
             .map_err(TokenRequestError::InvalidScope)?;
         let mut access: Vec<AccessGrant> = Vec::new();
@@ -168,17 +174,16 @@ impl OciTokenService {
             let grant = self.grant(principal, scope).await?;
             merge_grant(&mut access, grant);
         }
-        let now = self.clock.now();
-        let ttl = time::Duration::try_from(self.config.ttl).unwrap_or(time::Duration::minutes(5));
         let claims = RegistryTokenClaims {
             issuer: self.config.issuer.clone(),
             subject: principal.username.clone(),
             subject_id: principal.user_id,
             audience: self.config.service.clone(),
-            issued_at: now,
-            not_before: now,
-            expires_at: now + ttl,
+            issued_at,
+            not_before: issued_at,
+            expires_at,
             token_id: Uuid::now_v7().to_string(),
+            api_token_id: principal.token_id,
             access,
         };
         let token = self
@@ -187,10 +192,29 @@ impl OciTokenService {
             .map_err(TokenRequestError::Signing)?;
         Ok(IssuedToken {
             token,
-            expires_in: self.config.ttl.as_secs().max(1),
-            issued_at: now,
+            expires_in: (expires_at - issued_at).whole_seconds().unsigned_abs(),
+            issued_at,
             granted_scope: granted_scope(&claims.access),
         })
+    }
+
+    /// When a token issued to `principal` now begins and ends. Both are whole seconds, because
+    /// that is what a token can say, so `issued_at` and `expires_in` of the answer add up to the
+    /// end of the token.
+    fn lifetime(
+        &self,
+        principal: &Principal,
+    ) -> Result<(OffsetDateTime, OffsetDateTime), TokenRequestError> {
+        let now = self.clock.now();
+        let ttl = time::Duration::try_from(self.config.ttl).unwrap_or(time::Duration::minutes(5));
+        let end = principal
+            .expires_at
+            .map_or(now + ttl, |credential| credential.min(now + ttl))
+            .truncate_to_second();
+        if end <= now {
+            return Err(TokenRequestError::Expired);
+        }
+        Ok((now.truncate_to_second(), end))
     }
 
     /// True when `token` has the structure of a token this service issues. It says who judges the

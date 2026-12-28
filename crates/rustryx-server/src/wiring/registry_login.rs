@@ -5,32 +5,64 @@
 //! is checked again by the `/v2` handler, because a scope string cannot name an image. A token
 //! with no repository grant carries one malformed scope on purpose: an empty scope list means
 //! no restriction.
+//!
+//! A bearer obtained with an API token is good only while that token is: the token is read on
+//! every request, so a revocation holds from the next one on. Nothing between the bearer and this
+//! read is cached.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use rustryx_api::RegistryBearerTokens;
-use rustryx_core::error::AuthError;
-use rustryx_core::identity::{AuthMethod, Principal};
-use rustryx_core::ports::UserRepo;
+use rustryx_core::error::{AuthError, StoreError};
+use rustryx_core::identity::{AuthMethod, Principal, User};
+use rustryx_core::ids::{ApiTokenId, UserId};
+use rustryx_core::ports::{Clock, TokenRepo, TokenState, UserRepo};
 use rustryx_format_oci::{Action, GrantResource, OciTokenService, RegistryTokenClaims, TokenError};
 
 /// Verifies registry bearers and loads the account they name.
 pub struct RegistryLogin {
-    tokens: OciTokenService,
+    bearers: OciTokenService,
     users: Arc<dyn UserRepo>,
+    api_tokens: Arc<dyn TokenRepo>,
+    clock: Arc<dyn Clock>,
 }
 
 impl RegistryLogin {
-    /// Builds the acceptor over the token service and the account store.
+    /// Builds the acceptor over the service that issues the bearers, the stores of the accounts
+    /// and of their API tokens, and the clock that decides whether an API token has expired.
     #[must_use]
-    pub fn new(tokens: OciTokenService, users: Arc<dyn UserRepo>) -> Self {
-        Self { tokens, users }
+    pub fn new(
+        bearers: OciTokenService,
+        users: Arc<dyn UserRepo>,
+        api_tokens: Arc<dyn TokenRepo>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            bearers,
+            users,
+            api_tokens,
+            clock,
+        }
+    }
+
+    /// The acceptor of a test node whose stores are all `store`.
+    #[cfg(test)]
+    pub fn in_memory(bearers: &OciTokenService, store: &rustryx_testkit::MemStore) -> Self {
+        Self::new(
+            bearers.clone(),
+            Arc::new(store.clone()),
+            Arc::new(store.clone()),
+            Arc::new(rustryx_core::ports::SystemClock),
+        )
     }
 
     async fn principal(&self, claims: RegistryTokenClaims) -> Result<Principal, AuthError> {
         let scopes = repo_scopes(&claims);
-        if claims.subject == "anonymous" && claims.subject_id.is_none() {
+        if claims.subject == "anonymous"
+            && claims.subject_id.is_none()
+            && claims.api_token_id.is_none()
+        {
             let mut principal = Principal::anonymous();
             principal.token_scopes = Some(scopes);
             principal.expires_at = Some(claims.expires_at);
@@ -39,14 +71,36 @@ impl RegistryLogin {
         let Some(user_id) = claims.subject_id else {
             return Err(AuthError::InvalidToken("registry token has no account"));
         };
+        let user = self.account(user_id, &claims).await?;
+        if let Some(id) = claims.api_token_id {
+            self.check_api_token(id, user.id).await?;
+        }
+        let roles = self
+            .users
+            .roles_of(user.id)
+            .await
+            .map_err(|error| store_failure("read account roles", error))?;
+        let mut principal = Principal::new(user.username, user.source, AuthMethod::ApiToken);
+        principal.user_id = Some(user.id);
+        principal.issuer = user.issuer;
+        principal.subject = user.subject;
+        principal.email = user.email;
+        principal.display_name = user.display_name;
+        principal.roles = roles.into_iter().map(|(role, _)| role).collect();
+        principal.token_scopes = Some(scopes);
+        // A bearer this one is exchanged for has to end with the same API token.
+        principal.token_id = claims.api_token_id;
+        principal.expires_at = Some(claims.expires_at);
+        Ok(principal)
+    }
+
+    /// The account of the bearer, when it may still sign in.
+    async fn account(&self, id: UserId, claims: &RegistryTokenClaims) -> Result<User, AuthError> {
         let user = self
             .users
-            .get(user_id)
+            .get(id)
             .await
-            .map_err(|error| AuthError::Backend {
-                context: "read account",
-                source: Box::new(error),
-            })?
+            .map_err(|error| store_failure("read account", error))?
             .ok_or(AuthError::InvalidToken("registry token account is gone"))?;
         if !user.enabled {
             return Err(AuthError::AccountDisabled);
@@ -57,35 +111,51 @@ impl RegistryLogin {
         {
             return Err(AuthError::TokenRevoked);
         }
-        let roles = self
-            .users
-            .roles_of(user.id)
+        Ok(user)
+    }
+
+    /// Refuses unless the API token exists, belongs to `owner` and can be used now.
+    async fn check_api_token(&self, id: ApiTokenId, owner: UserId) -> Result<(), AuthError> {
+        let found = self
+            .api_tokens
+            .get_owned(id)
             .await
-            .map_err(|error| AuthError::Backend {
-                context: "read account roles",
-                source: Box::new(error),
-            })?;
-        let mut principal = Principal::new(user.username, user.source, AuthMethod::ApiToken);
-        principal.user_id = Some(user.id);
-        principal.issuer = user.issuer;
-        principal.subject = user.subject;
-        principal.email = user.email;
-        principal.display_name = user.display_name;
-        principal.roles = roles.into_iter().map(|(role, _)| role).collect();
-        principal.token_scopes = Some(scopes);
-        principal.expires_at = Some(claims.expires_at);
-        Ok(principal)
+            .map_err(|error| store_failure("read API token", error))?
+            .ok_or(AuthError::InvalidToken("API token is gone"))?;
+        if found.token.user_id != owner {
+            return Err(AuthError::InvalidToken("API token of another account"));
+        }
+        match TokenState::of(&found.token, self.clock.now()) {
+            TokenState::Active => Ok(()),
+            TokenState::Expired => Err(AuthError::TokenExpired),
+            TokenState::Revoked => Err(AuthError::TokenRevoked),
+        }
+    }
+}
+
+/// A store that cannot be reached is a 503 the client retries, like in the authentication chain.
+/// Anything else is a fault of the node. Neither lets the bearer pass.
+fn store_failure(context: &'static str, error: StoreError) -> AuthError {
+    match error {
+        StoreError::Unavailable(detail) => {
+            tracing::warn!(context, %detail, "metadata store unavailable");
+            AuthError::ProviderUnavailable(format!("metadata store unavailable during {context}"))
+        }
+        other => AuthError::Backend {
+            context,
+            source: Box::new(other),
+        },
     }
 }
 
 #[async_trait]
 impl RegistryBearerTokens for RegistryLogin {
     async fn accept(&self, token: &str) -> Result<Option<Principal>, AuthError> {
-        if !self.tokens.recognizes(token) {
+        if !self.bearers.recognizes(token) {
             return Ok(None);
         }
         // From here on the answer is final: the chain never sees a token of the registry.
-        let claims = self.tokens.verify(token).map_err(token_error)?;
+        let claims = self.bearers.verify(token).map_err(token_error)?;
         self.principal(claims).await.map(Some)
     }
 }
@@ -142,6 +212,7 @@ mod tests {
             not_before: now,
             expires_at: now,
             token_id: "t".into(),
+            api_token_id: None,
             access,
         }
     }

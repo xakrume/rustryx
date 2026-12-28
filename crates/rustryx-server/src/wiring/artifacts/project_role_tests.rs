@@ -173,10 +173,7 @@ async fn node() -> axum::Router {
         rbac,
         OciConfig::default(),
     );
-    let login = Arc::new(RegistryLogin::new(
-        registry_tokens.clone(),
-        Arc::new(store.clone()),
-    ));
+    let login = Arc::new(RegistryLogin::in_memory(&registry_tokens, &store));
     let module = ArtifactModule::new(
         engine,
         Arc::new(store),

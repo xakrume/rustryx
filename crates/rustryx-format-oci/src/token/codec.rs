@@ -18,7 +18,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit, Mac};
-use rustryx_core::ids::UserId;
+use rustryx_core::ids::{ApiTokenId, UserId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -101,6 +101,9 @@ impl TokenIssuer for HmacTokenCodec {
         if let Some(id) = claims.subject_id {
             payload["uid"] = Value::String(id.to_string());
         }
+        if let Some(id) = claims.api_token_id {
+            payload["api_token"] = Value::String(id.to_string());
+        }
         let payload = URL_SAFE_NO_PAD.encode(payload.to_string());
         let signing_input = format!("{header}.{payload}");
         let mut mac = self.mac()?;
@@ -176,14 +179,8 @@ impl HmacTokenCodec {
             .into_iter()
             .map(RawGrant::into_grant)
             .collect::<Result<Vec<_>, _>>()?;
-        let subject_id = match raw.uid.as_deref() {
-            None => None,
-            Some(text) => Some(
-                Uuid::parse_str(text)
-                    .map(UserId::from_uuid)
-                    .map_err(|_| TokenError::Malformed)?,
-            ),
-        };
+        let subject_id = optional_uuid(raw.uid.as_deref())?.map(UserId::from_uuid);
+        let api_token_id = optional_uuid(raw.api_token.as_deref())?.map(ApiTokenId::from_uuid);
         Ok(RegistryTokenClaims {
             issuer: raw.iss,
             subject: raw.sub,
@@ -193,6 +190,7 @@ impl HmacTokenCodec {
             not_before,
             expires_at,
             token_id: raw.jti,
+            api_token_id,
             access,
         })
     }
@@ -208,6 +206,12 @@ fn split(token: &str) -> Result<[&str; 3], TokenError> {
         (Some(header), Some(payload), Some(signature), None) => Ok([header, payload, signature]),
         _ => Err(TokenError::Malformed),
     }
+}
+
+fn optional_uuid(text: Option<&str>) -> Result<Option<Uuid>, TokenError> {
+    text.map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| TokenError::Malformed)
 }
 
 fn check_header(header: &str) -> Result<(), TokenError> {
@@ -248,6 +252,7 @@ struct RawClaims {
     exp: i64,
     jti: String,
     uid: Option<String>,
+    api_token: Option<String>,
     access: Vec<RawGrant>,
 }
 

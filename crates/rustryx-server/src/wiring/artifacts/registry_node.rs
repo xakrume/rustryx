@@ -38,12 +38,12 @@ use crate::wiring::registry_login::RegistryLogin;
 use crate::wiring::sso::JwtSessionIssuer;
 use crate::wiring::store::Repos;
 
-const NOW: OffsetDateTime = datetime!(2026-12-01 10:20:30.123456 UTC);
+pub(super) const NOW: OffsetDateTime = datetime!(2026-12-01 10:20:30.123456 UTC);
 pub(super) const PASSWORD: &str = "a-long-enough-password-1";
 /// The issuer of the identity provider of a node with OIDC. Nothing is ever fetched from it.
 const OIDC_ISSUER: &str = "https://idp.example/realms/r";
 /// Opens an upload: a request a client makes with the bearer, on the format engine.
-const UPLOAD: &str = "/v2/images/app/blobs/uploads/";
+pub(super) const UPLOAD: &str = "/v2/images/app/blobs/uploads/";
 
 /// Every repository writes to the same in-memory store.
 struct OneStore(Arc<dyn BlobStore>);
@@ -58,10 +58,18 @@ impl BlobStoreRegistry for OneStore {
 pub(super) struct Node {
     router: axum::Router,
     pub(super) store: MemStore,
-    identity: Identity,
+    /// Where the acceptor looks API tokens up: [`Node::store`], unless the test chose another.
+    pub(super) api_tokens: MemStore,
+    pub(super) bearers: OciTokenService,
+    pub(super) identity: Identity,
     pub(super) clock: FixedClock,
     pub(super) alice: User,
     metrics: MetricsHandle,
+}
+
+pub(super) async fn node() -> Node {
+    let store = MemStore::with_builtin_roles().with_default_blob_store();
+    node_of(store.clone(), store, &AppConfig::default()).await
 }
 
 /// The node without an identity provider, and the one whose chain has the OIDC member too.
@@ -70,12 +78,12 @@ pub(super) async fn nodes() -> [Node; 2] {
     config.auth.oidc.enabled = true;
     config.auth.oidc.issuer = Some(OIDC_ISSUER.to_owned());
     config.auth.oidc.client_id = Some("rustryx".to_owned());
-    [node(&AppConfig::default()).await, node(&config).await]
+    let store = MemStore::with_builtin_roles().with_default_blob_store();
+    [node().await, node_of(store.clone(), store, &config).await]
 }
 
 /// `alice` is an administrator with a password, and `images` a hosted Docker repository.
-async fn node(config: &AppConfig) -> Node {
-    let store = MemStore::with_builtin_roles().with_default_blob_store();
+pub(super) async fn node_of(store: MemStore, api_tokens: MemStore, config: &AppConfig) -> Node {
     let hosted = repository("images", RepoFormat::Docker, RepoType::Hosted);
     RepositoryRepo::create(&store, &hosted)
         .await
@@ -101,13 +109,20 @@ async fn node(config: &AppConfig) -> Node {
         &Secret::new("test-cookie-key"),
     )
     .expect("token service");
-    let login = RegistryLogin::new(bearers.clone(), Arc::new(store.clone()));
+    let login = RegistryLogin::new(
+        bearers.clone(),
+        Arc::new(store.clone()),
+        Arc::new(api_tokens.clone()),
+        Arc::new(clock.clone()),
+    );
     let metrics = MetricsHandle::new().expect("metrics");
     let module = artifacts(&store, Arc::clone(&rbac), &bearers, &identity, &clock);
     let router = router(&store, rbac, login, &identity, &metrics, module);
     Node {
         router,
         store,
+        api_tokens,
+        bearers,
         identity,
         clock,
         alice,
@@ -140,7 +155,7 @@ fn router(
         .build()
 }
 
-async fn account(store: &MemStore, identity: &Identity, name: &str) -> User {
+pub(super) async fn account(store: &MemStore, identity: &Identity, name: &str) -> User {
     let account = UserRepo::create(store, &user(name, UserSource::Local))
         .await
         .expect("account");
