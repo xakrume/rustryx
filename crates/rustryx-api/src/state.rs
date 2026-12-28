@@ -22,7 +22,7 @@ use rustryx_observability::MetricsHandle;
 
 use crate::error::Challenge;
 use crate::https::OriginPolicy;
-use crate::rate_limit::{AUTH_FAILURE_BURST, AUTH_FAILURE_PER_MINUTE, RateLimiter};
+use crate::rate_limit::AuthFailures;
 use crate::readiness::{NotWiredProbe, ReadinessCache, ReadinessProbe};
 use crate::session::SessionManager;
 
@@ -213,11 +213,12 @@ pub struct AppState {
     registry_bearer: Option<Arc<dyn RegistryBearerTokens>>,
     /// Names the requests that sign in with a password in their body. Absent means none does.
     body_sign_in: Option<BodySignIn>,
-    /// The failed credential checks of every client address (see `rate_limit.rs`). The cell is
-    /// made once and shared by every clone and by every state derived from this one, whatever
-    /// the order of the `with_*` calls: the guard around the middleware and the handlers that
-    /// verify a password from a body must count in the same buckets.
-    auth_failures: Arc<OnceLock<Arc<RateLimiter>>>,
+    /// The failed credential checks of every client address, and the credentials that recently
+    /// verified from one (see `rate_limit.rs`). The cell is made once and shared by every clone
+    /// and by every state derived from this one, whatever the order of the `with_*` calls: the
+    /// guard around the middleware and the handlers that verify a password from a body must
+    /// count in the same buckets.
+    auth_failures: Arc<OnceLock<Arc<AuthFailures>>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -404,17 +405,13 @@ impl AppState {
             .is_some_and(|signs_in| signs_in(parts))
     }
 
-    /// The limiter of failed credential checks per client address, `None` while the rate limit
-    /// is off (the two share one switch). There is one per node: the router hands this very
-    /// limiter to the guard around the middleware.
-    pub(crate) fn auth_failure_limiter(&self) -> Option<&Arc<RateLimiter>> {
+    /// The failed credential checks per client address, `None` while the rate limit is off (the
+    /// two share one switch). There is one object per node: the router hands this very one to the
+    /// guard around the middleware.
+    pub(crate) fn auth_failures(&self) -> Option<&Arc<AuthFailures>> {
         self.settings.rate_limit.map(|_| {
-            self.auth_failures.get_or_init(|| {
-                Arc::new(RateLimiter::per_minute(
-                    AUTH_FAILURE_PER_MINUTE,
-                    AUTH_FAILURE_BURST,
-                ))
-            })
+            self.auth_failures
+                .get_or_init(|| Arc::new(AuthFailures::new()))
         })
     }
 }
@@ -464,11 +461,11 @@ mod tests {
 
     #[tokio::test]
     async fn there_is_no_failure_limiter_while_the_rate_limit_is_off() {
-        assert!(AppState::unwired().auth_failure_limiter().is_none());
+        assert!(AppState::unwired().auth_failures().is_none());
         let on = AppState::unwired().with_settings(limited());
-        assert!(on.auth_failure_limiter().is_some());
+        assert!(on.auth_failures().is_some());
         let off_again = on.with_settings(ApiSettings::default());
-        assert!(off_again.auth_failure_limiter().is_none());
+        assert!(off_again.auth_failures().is_none());
     }
 
     #[tokio::test]
@@ -481,14 +478,14 @@ mod tests {
             .with_settings(limited())
             .with_lifecycle(Lifecycle::new())
             .with_settings(limited());
-        let first = later.auth_failure_limiter().expect("limiter");
+        let first = later.auth_failures().expect("limiter");
         let again = later.clone();
-        let second = again.auth_failure_limiter().expect("limiter");
-        let third = early_clone.auth_failure_limiter().expect("limiter");
+        let second = again.auth_failures().expect("limiter");
+        let third = early_clone.auth_failures().expect("limiter");
         assert!(Arc::ptr_eq(first, second));
         assert!(Arc::ptr_eq(first, third));
         let other_node = AppState::unwired().with_settings(limited());
-        let foreign = other_node.auth_failure_limiter().expect("limiter");
+        let foreign = other_node.auth_failures().expect("limiter");
         assert!(!Arc::ptr_eq(first, foreign), "one limiter per node");
     }
 

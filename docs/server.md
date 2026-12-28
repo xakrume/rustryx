@@ -167,8 +167,8 @@ else: a token in the query string is ignored), runs the authenticator chain from
 **Passwords over plain HTTP.** TLS ends in front of the node, so a request is "HTTPS" only
 when the peer is in `server.trusted_proxies` and the right-most `X-Forwarded-Proto` (or
 `Forwarded: proto=`) says `https`. With `server.require_https` on (the default) HTTP
-Basic credentials, the JSON password login (`POST /api/v1/auth/login`) and the password in the
-body of `npm login` from any other
+Basic credentials, the JSON password login (`POST /api/v1/auth/login`), the password in the
+body of `npm login` and the password grant of `POST /v2/token` from any other
 request are refused with 403 `https_required`, before the chain sees them. Bearer tokens, the session cookie (which is `Secure`) and `/metrics`
 are not subject to the guard. A development node on plain HTTP sets
 `RUSTRYX_SERVER_REQUIRE_HTTPS=false`.
@@ -176,21 +176,35 @@ are not subject to the guard. A development node on plain HTTP sets
 **Failed credentials.** While the rate limit is on, a client address has 10 failed credential
 checks and gets one back every 6 seconds. A request whose `Authorization` header ends in 401
 takes one. So does a password in a request body that is refused (`POST /api/v1/auth/login`,
-`npm login`): wrong password, unknown user, disabled account, a token in place of the password.
+`npm login`, `POST /v2/token`): wrong password, unknown user, disabled account. A token in place
+of the password is refused by the first two. `POST /v2/token` takes it, as a `Basic` header does,
+and charges one that is not valid.
 An outage (503), a lockout (429 `locked_out`) and the HTTPS and Origin refusals take none. An
 address with none left gets 429 `rate_limited` with `Retry-After` before the chain is called
 (`http_shed_total{reason="auth_failure_limit"}`).
 
 A header credential that verified from an address is remembered while it is in use (ten minutes
 after its last request) and is not held up by that limit, so a build that shares its address
-with a guesser keeps working. A password in a body is never remembered: once other failures
-have spent the budget of an address, a correct password from it waits for the refill too, with
-or without a valid token in the header. Open sessions and requests that carry only a remembered
-header credential are not affected. A `Bearer` token that was ignored on a login (above) is not
-remembered either. The refused token is a failed check of its own: it takes one from the address
+with a guesser keeps working. The password of `POST /api/v1/auth/login`, of `npm login` and of a
+password change is never remembered: once other failures have spent the budget of an address, a
+correct password from it waits for the refill too, with or without a valid token in the header.
+Open sessions and requests that carry only a remembered header credential are not affected. A
+`Bearer` token that was ignored on a login (above) is not remembered either. The refused token is a failed check of its own: it takes one from the address
 for every 4xx answer of that request, not for 401 alone, and that includes the answers for which
 the password is not charged (a lockout, the HTTPS refusal) and a 403 for a user without access.
 Only a login that then succeeds, or one that meets a 5xx, is free.
+
+**The password grant of `POST /v2/token`** is judged as the same user name and password in a
+`Basic` header on `GET /v2/token` would be (`verify_body_basic`). A pair that no header could carry
+(empty or blank password, a NUL, a user name over 256 bytes, a password over 4096) is a wrong
+password. A pair that verified from an address is remembered for it, by the ten minute rule above
+and as a keyed hash, so a login that works there keeps working while a neighbour behind the same
+address spends the budget. That memory is separate from the one of the header, in both directions,
+and a valid token in the header does not lift the limit. The bearer that such a login returns is a
+new header credential: while the address has no check left, it waits for the refill like any other
+header the address has not used yet. Some registry clients repeat a refused `POST` as a `GET` with
+the same password in the header, so one wrong login of theirs spends two checks. A request that is
+not `grant_type=password` is 400 and takes none.
 
 **Cookie session.** The web UI holds `__Host-rustryx_session` (the internal JWT,
 `HttpOnly`, `Secure`, `SameSite=Lax`) and `__Host-rustryx_csrf` (readable by script,
@@ -378,7 +392,7 @@ are in `src/wiring/`. `assemble` returns `Components`; `serve::run_server` runs 
 | Authorization | `Rbac` over the role and selector repositories | `auth.anonymous_enabled` is its global switch; an invalidation listener keeps its caches current. |
 | Blob stores | `BlobStoreRegistry` over the definitions in the database, adapted to the format engine's trait | The `blob.*` section only SEEDS the default store, once, after the schema exists. The row rules afterwards. Secrets are named by environment variable in the row, never stored. |
 | Format engine | `FormatEngine` with an EMPTY `FormatRegistry` | SSRF policy from `upstream.*`, routing rules through `RuleRoutingGate`, downloads counted by `DownloadBatcher` and flushed every `downloads.flush_interval_secs` and at shutdown. A request for an existing repository is answered by the engine with a 500 that says no handler is registered. Register a format in `wiring::formats::registry`. |
-| Routes | `NativeAuthModule` under `/api/v1`, `ArtifactModule` for `/repository/{name}/...` and `/v2/...` | `/v2/` challenges until a credential or a registry bearer is presented. `/v2/token` issues that bearer. `/v2/<repository>/...` is the format engine. |
+| Routes | `NativeAuthModule` under `/api/v1`, `ArtifactModule` for `/repository/{name}/...` and `/v2/...` | `/v2/` challenges until a credential or a registry bearer is presented. `/v2/token` issues that bearer; its `POST` counts against the failure limit of the client address ("Failed credentials" above). `/v2/<repository>/...` is the format engine. |
 | Projects | `wiring::projects`, `wiring::project_view` | `/api/v1/projects`: list (public projects plus the caller's, all for `nx-admin`), read, create, change description and visibility, attach and detach repositories. A project shows its visibility, `kind` (`proxy_cache` when every attached repository is a proxy), repository and member counts, `size_bytes` (distinct blob bytes, read whether or not a quota exists), the quota when there is a limit, and `my_role` from `RbacChecker::project_role`. The reads are `Public` and decide in the handler: a private project without a role is the same 404 as one that does not exist, and an anonymous caller gets 401 while anonymous access is off. A change needs `ManageSettings` (the project's own `project_admin` or `nx-admin`) and `If-Match`. Create, attach and detach are `nx-admin` only. The store is `PgProjectRepo`. TEN-01, `wiring/projects_tests.rs`. |
 | Client URLs | `wiring::public_url` | One function gives the address of the node to the artifact routes (format documents such as npm tarball URLs), the native repository API (`url`), the compatibility API (`url`, without the trailing `/`) and the client setup. `server.base_url` when set; otherwise the request `Host` with `http`, or `https` under `server.require_https`, normalised as a URL authority (lower case host, no default port). A `Host` that is not a bare authority answers 400 `invalid_host` everywhere and is never echoed. Behind a reverse proxy set `server.base_url`: the address does not use `X-Forwarded-Host`, `X-Forwarded-Proto` or `Forwarded` (from a trusted proxy those only decide whether a request counts as HTTPS). REG-12, `wiring/client_url_tests.rs`. |
 | First start | `bootstrap` task | Waits for a servable schema, then creates the bootstrap administrator (only when no administrator exists) and the default blob store, once, and parks. |

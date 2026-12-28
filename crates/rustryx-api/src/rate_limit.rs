@@ -200,39 +200,87 @@ pub(crate) async fn rate_limit(
     }
 }
 
-/// State of the failed-credential guard.
-#[derive(Clone)]
-pub(crate) struct FailureGuardState {
-    pub limiter: Arc<RateLimiter>,
-    pub metrics: Option<MetricsHandle>,
-    /// Credentials that recently verified from an address (fingerprint only, never the
-    /// secret), so that a shared address whose budget an attacker burned does not lock
-    /// out the people who are really logged in behind it.
-    known_good: Cache<(ClientKey, u64), ()>,
-    fingerprint: RandomState,
+/// Failed credential checks one address may make before it is refused (burst).
+const AUTH_FAILURE_BURST: u32 = 10;
+/// Failed credential checks per minute an address regains afterwards.
+const AUTH_FAILURE_PER_MINUTE: u32 = 10;
+/// How long a verified credential stays trusted from an address after its last use.
+const KNOWN_GOOD_TTL: Duration = Duration::from_mins(10);
+
+/// A credential that verified, as a hash that is keyed per process and never as the secret. The
+/// two kinds are two memories: a header does not stand for a pair from a body, nor a pair for a
+/// header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Fingerprint {
+    /// The whole value of an `Authorization` header.
+    Header(u64),
+    /// A user name and its secret, from a request body.
+    Pair(u64),
 }
 
-impl FailureGuardState {
-    pub(crate) fn new(limiter: Arc<RateLimiter>, metrics: Option<MetricsHandle>) -> Self {
+/// The failed credential checks of every client address, and the credentials that recently
+/// verified from one, so that a shared address whose budget an attacker burned does not lock out
+/// the people who are really logged in behind it.
+///
+/// There is one per node ([`AppState::auth_failures`]), shared by [`auth_failure_guard`] and the
+/// handlers that verify a credential from a request body ([`BodyPasswordBudget`]).
+pub(crate) struct AuthFailures {
+    limiter: RateLimiter,
+    /// When each credential last verified. The idle time of the cache only bounds the memory;
+    /// the instant decides.
+    known_good: Cache<(ClientKey, Fingerprint), Instant>,
+    /// Random per process: a fingerprint cannot be precomputed by a client.
+    hasher: RandomState,
+}
+
+impl AuthFailures {
+    pub(crate) fn new() -> Self {
         Self {
-            limiter,
-            metrics,
+            limiter: RateLimiter::per_minute(AUTH_FAILURE_PER_MINUTE, AUTH_FAILURE_BURST),
             known_good: Cache::builder()
                 .max_capacity(MAX_TRACKED_CLIENTS)
                 .time_to_idle(KNOWN_GOOD_TTL)
                 .build(),
-            // Random per process: a fingerprint cannot be precomputed by a client.
-            fingerprint: RandomState::new(),
+            hasher: RandomState::new(),
         }
+    }
+
+    fn header(&self, value: &[u8]) -> Fingerprint {
+        Fingerprint::Header(self.hasher.hash_one(value))
+    }
+
+    /// `str` ends its hash with a byte no text contains, so "a" and "bc" are not "ab" and "c".
+    fn pair(&self, username: &str, secret: &str) -> Fingerprint {
+        Fingerprint::Pair(self.hasher.hash_one((username, secret)))
+    }
+
+    /// Whether the credential verified from this address within [`KNOWN_GOOD_TTL`].
+    async fn knows(&self, credential: &(ClientKey, Fingerprint)) -> bool {
+        let verified = self.known_good.get(credential).await;
+        verified.is_some_and(|at| at.elapsed() < KNOWN_GOOD_TTL)
+    }
+
+    /// Remembers a credential that has just verified. Its ten minutes start again.
+    async fn remember(&self, credential: (ClientKey, Fingerprint)) {
+        self.known_good.insert(credential, Instant::now()).await;
+    }
+
+    /// How long until the address has a failed check left, `None` when it has one now.
+    pub(crate) async fn wait_time(&self, key: &ClientKey) -> Option<Duration> {
+        self.limiter.wait_time(key).await
+    }
+
+    async fn charge(&self, key: ClientKey) {
+        self.limiter.charge(key).await;
     }
 }
 
-/// Failed credential checks one address may make before it is refused (burst).
-pub(crate) const AUTH_FAILURE_BURST: u32 = 10;
-/// Failed credential checks per minute an address regains afterwards.
-pub(crate) const AUTH_FAILURE_PER_MINUTE: u32 = 10;
-/// How long a verified credential stays trusted from an address after its last use.
-const KNOWN_GOOD_TTL: Duration = Duration::from_mins(10);
+/// State of the failed-credential guard.
+#[derive(Clone)]
+pub(crate) struct FailureGuardState {
+    pub failures: Arc<AuthFailures>,
+    pub metrics: Option<MetricsHandle>,
+}
 
 /// Bucket key of a client address. IPv6 clients are keyed on their /64: every host
 /// normally owns a whole /64, so keying on the full address would let one machine
@@ -275,10 +323,11 @@ fn too_many_failures(metrics: Option<&MetricsHandle>, wait: Duration) -> ApiErro
 ///
 /// The guard reads the `Authorization` header and nothing else. A request without the
 /// header is never charged or refused here: clients such as docker, maven and npm first
-/// send an anonymous request to learn the challenge. A password that arrives in a request
+/// send an anonymous request to learn the challenge. A credential that arrives in a request
 /// body is therefore counted by the handler that verifies it, in the same bucket
 /// ([`BodyPasswordBudget`]), and such a request can be refused with the same 429 with or
-/// without the header.
+/// without the header. What the guard remembers is the value of the header. It opens nothing
+/// for a body, and a pair remembered from a body opens nothing here.
 ///
 /// A response that carries [`RejectedBearer`] never makes its header a known good
 /// credential, whatever its status: the middleware let the request pass although the chain
@@ -302,9 +351,9 @@ pub(crate) async fn auth_failure_guard(
         return next.run(request).await;
     };
     let key = address_key(ip);
-    let fingerprint = state.fingerprint.hash_one(credential.as_bytes());
-    let known = state.known_good.contains_key(&(key.clone(), fingerprint));
-    if !known && let Some(wait) = state.limiter.wait_time(&key).await {
+    let credential = (key.clone(), state.failures.header(credential.as_bytes()));
+    let known = state.failures.knows(&credential).await;
+    if !known && let Some(wait) = state.failures.wait_time(&key).await {
         return too_many_failures(state.metrics.as_ref(), wait).into_response();
     }
     let response = next.run(request).await;
@@ -316,43 +365,53 @@ pub(crate) async fn auth_failure_guard(
     // The middleware refused this bearer and let the request pass for the password in its body.
     let rejected = response.extensions().get::<RejectedBearer>().is_some();
     if status == http::StatusCode::UNAUTHORIZED || (rejected && status.is_client_error()) {
-        state.limiter.charge(key).await;
+        state.failures.charge(key).await;
     } else if passed && !rejected {
         // Authentication passed (the answer is about what the caller may do).
-        state.known_good.insert((key, fingerprint), ()).await;
+        state.failures.remember(credential).await;
     }
     response
 }
 
-/// The failure budget of a client address, for a password that arrives in a request body.
+/// The failure budget of a client address, for a credential that arrives in a request body.
 ///
 /// `POST /api/v1/auth/login` and the routes that call
-/// [`verify_body_password`](crate::verify_body_password) take the password from the body, where
+/// [`verify_body_password`](crate::verify_body_password) or
+/// [`verify_body_basic`](crate::verify_body_basic) take the credential from the body, where
 /// [`auth_failure_guard`] does not look. Without this type one address could try one password
 /// on any number of accounts and never be refused: the login guard of the chain counts per
 /// account, and one or two tries per account do not lock anything.
 ///
 /// The bucket is the one of the guard: ten failed checks at once per address, ten more per
-/// minute, shared by header credentials and body passwords. Unlike the guard, there is no
-/// memory of good credentials here, because a body has nothing the middleware could
-/// fingerprint. So an address that has spent its budget waits for the refill before any
-/// password from it is looked at, a correct one included. Sessions that are already open and
-/// tokens in the header are not affected: they never come here.
+/// minute, shared by header credentials and bodies.
+///
+/// Whether a good credential is remembered depends on the entry point. [`Self::admit`], for a
+/// password, has no memory: an address that has spent its budget waits for the refill before any
+/// password from it is looked at, a correct one included. [`Self::admit_pair`], for a pair that
+/// stands in for a `Basic` header, has the memory of the guard, with entries of its own: a pair
+/// that verified from this address within the last ten minutes is admitted. Sessions that are
+/// already open and tokens in the header are not affected: they never come here.
 ///
 /// With the rate limit off, or without a known client address, the budget stays out of the
 /// way, like the guard.
-pub(crate) struct BodyPasswordBudget {
-    /// Where a failure of this request is charged. `None` when nothing is counted, and when
-    /// the request carries an `Authorization` header: the guard charges the 401 of such a
+pub(crate) struct BodyPasswordBudget(Option<Admitted>);
+
+/// A request whose failure or success counts for its address.
+struct Admitted {
+    failures: Arc<AuthFailures>,
+    key: ClientKey,
+    /// The request carries an `Authorization` header: the guard charges the 401 of such a
     /// request, and one failed request costs one token.
-    charge: Option<(Arc<RateLimiter>, ClientKey)>,
+    charged_by_guard: bool,
+    /// What to remember when the credential verifies. `None` for a password.
+    pair: Option<Fingerprint>,
 }
 
 impl BodyPasswordBudget {
     /// Admits a request to the verification of its password. Call it before the authenticator
     /// sees the password, after the refusals that are not about the password (HTTPS, Origin).
     ///
-    /// The check ignores the `Authorization` header and the credentials the guard remembers:
+    /// The check ignores the `Authorization` header and every credential that is remembered:
     /// a caller that holds a valid token must not be able to try passwords without a limit by
     /// sending the token along.
     ///
@@ -360,23 +419,50 @@ impl BodyPasswordBudget {
     /// 429 `rate_limited` with `Retry-After`, the answer of the guard: the address has no
     /// failed check left, and the password must not be looked at.
     pub(crate) async fn admit(state: &AppState, parts: &Parts) -> Result<Self, ApiError> {
-        let unlimited = Self { charge: None };
-        let Some(limiter) = state.auth_failure_limiter() else {
-            return Ok(unlimited);
+        Self::admit_known(state, parts, None).await
+    }
+
+    /// [`Self::admit`] for a pair that stands in for a `Basic` header: this very pair is admitted
+    /// without a check left when it verified from this address recently. The header is ignored
+    /// here too.
+    ///
+    /// # Errors
+    /// As [`Self::admit`].
+    pub(crate) async fn admit_pair(
+        state: &AppState,
+        parts: &Parts,
+        username: &str,
+        secret: &str,
+    ) -> Result<Self, ApiError> {
+        Self::admit_known(state, parts, Some((username, secret))).await
+    }
+
+    async fn admit_known(
+        state: &AppState,
+        parts: &Parts,
+        pair: Option<(&str, &str)>,
+    ) -> Result<Self, ApiError> {
+        let Some(failures) = state.auth_failures() else {
+            return Ok(Self(None));
         };
         let Some(ip) = parts.extensions.get::<ClientIp>().and_then(|c| c.0) else {
-            return Ok(unlimited);
+            return Ok(Self(None));
         };
         let key = address_key(ip);
-        if let Some(wait) = limiter.wait_time(&key).await {
+        let pair = pair.map(|(username, secret)| failures.pair(username, secret));
+        let known = match pair {
+            Some(pair) => failures.knows(&(key.clone(), pair)).await,
+            None => false,
+        };
+        if !known && let Some(wait) = failures.wait_time(&key).await {
             return Err(too_many_failures(state.metrics(), wait));
         }
-        if parts.headers.contains_key(AUTHORIZATION) {
-            return Ok(unlimited);
-        }
-        Ok(Self {
-            charge: Some((Arc::clone(limiter), key)),
-        })
+        Ok(Self(Some(Admitted {
+            failures: Arc::clone(failures),
+            key,
+            charged_by_guard: parts.headers.contains_key(AUTHORIZATION),
+            pair,
+        })))
     }
 
     /// Counts the failed sign-in of the admitted request, when `error` refuses the credential:
@@ -384,10 +470,22 @@ impl BodyPasswordBudget {
     /// password. The caller answers those with 401. A lockout, an outage of a provider or of
     /// the login guard and an overload are not the client guessing, and are not charged.
     pub(crate) async fn failed(&self, error: &AuthError) {
-        if let Some((limiter, key)) = &self.charge
+        if let Some(admitted) = &self.0
+            && !admitted.charged_by_guard
             && refuses_credential(error)
         {
-            limiter.charge(key.clone()).await;
+            admitted.failures.charge(admitted.key.clone()).await;
+        }
+    }
+
+    /// Remembers the pair of the admitted request, which the chain has verified. Does nothing
+    /// for a password.
+    pub(crate) async fn verified(&self) {
+        if let Some(admitted) = &self.0
+            && let Some(pair) = admitted.pair
+        {
+            let credential = (admitted.key.clone(), pair);
+            admitted.failures.remember(credential).await;
         }
     }
 }
@@ -395,6 +493,20 @@ impl BodyPasswordBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fingerprint_is_of_one_kind_of_credential_and_of_one_split() {
+        let failures = AuthFailures::new();
+        let pair = failures.pair("a", "bc");
+        assert_eq!(pair, failures.pair("a", "bc"));
+        for (username, secret) in [("ab", "c"), ("", "abc"), ("abc", ""), ("bc", "a")] {
+            assert_ne!(pair, failures.pair(username, secret), "{username}");
+        }
+        for header in ["abc", "a:bc", "Basic YTpiYw=="] {
+            assert_ne!(pair, failures.header(header.as_bytes()), "{header}");
+        }
+        assert_ne!(pair, AuthFailures::new().pair("a", "bc"), "per process");
+    }
 
     fn user(name: &str) -> ClientKey {
         ClientKey::User(Arc::from(name))

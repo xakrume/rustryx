@@ -124,7 +124,6 @@ async fn node(base_url: Option<&str>) -> axum::Router {
         false,
         tokens,
         catalog,
-        None,
     );
     let native = repositories::RepositoriesModule::new(
         Arc::new(store.clone()),

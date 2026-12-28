@@ -62,6 +62,15 @@ struct Switched {
     switch: Arc<Chain>,
 }
 
+/// `chain` behind the switches of `switch`.
+pub(super) fn switched(
+    chain: Arc<dyn Authenticator>,
+    switch: &Arc<Chain>,
+) -> Arc<dyn Authenticator> {
+    let switch = Arc::clone(switch);
+    Arc::new(Switched { chain, switch })
+}
+
 #[async_trait]
 impl Authenticator for Switched {
     async fn authenticate(
@@ -110,7 +119,7 @@ pub(super) async fn node_with(mut config: AppConfig, anonymous: bool) -> (Node, 
         let switch = Arc::clone(&switch);
         Box::new(move |chain, rbac| {
             let components = Components {
-                authenticator: Some(Arc::new(Switched { chain, switch })),
+                authenticator: Some(switched(chain, &switch)),
                 rbac: Some(rbac),
                 ..Components::not_wired()
             };

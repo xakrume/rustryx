@@ -112,6 +112,8 @@ A token issued to a caller that signed in with an API token (`ryx_`) names that 
 
 A registry token is not a credential for `/v2/token`. It carries less than the rights of its user, and one issued for it could carry the rest. So the server refuses a `GET /v2/token` whose bearer `recognizes` names a registry token, an anonymous one included, with the same `sign_in_again` answer, whatever `service` and `scope` it asks for. A password, an API token, a session and an OIDC access token are credentials there. The password grant of `POST /v2/token` reads its body alone: a bearer in the header does not change whose token is issued.
 
+The server judges the `username` and `password` of that grant as the same pair in a `Basic` header on `GET /v2/token`: `403 https_required` over plain HTTP, the failure limit of the client address with `429` and `Retry-After`, `401` for every refused credential, and an API token accepted in place of the password. A pair that verified from an address within the last ten minutes passes that limit (`docs/server.md`, Failed credentials). A client that repeats a refused `POST` as a `GET` spends two failed checks.
+
 `bearer_challenge` is `Bearer realm="<base>/v2/token",service="<service>"` plus optional `scope` and `error`. `challenge_scope` asks `pull` for `GET` and `HEAD`, `pull,delete` for `DELETE`, and `pull,push` otherwise.
 
 ### 2.9 Errors
@@ -178,7 +180,7 @@ These three are not `FormatEngine::serve` routes. The API crate mounts them, the
 | `GET /v2/` and `GET /v2` without a valid credential | `ping_challenge(base_url, service)` | `401`, bearer `realm` pointing at `<base>/v2/token`, `Docker-Distribution-API-Version: registry/2.0`. Always, including when anonymous pull is on |
 | the same with a valid registry token, API token or Basic credential | `ping_ok()` | `200` `{}`. `docker login` requires this |
 | `GET /v2/token` | `TokenRequest::from_urlencoded` on the query, then `token_response(..., oauth = false)` | Basic or anonymous principal, supplied by the API. Wrong credentials are the API's `401`, not this function |
-| `POST /v2/token` | same, `oauth = true`, so the JSON includes `scope` | this crate does not look at `grant_type`; the server rejects other grants |
+| `POST /v2/token` | same, `oauth = true`, so the JSON includes `scope` | this crate does not look at `grant_type`; the server rejects other grants with `400`. It verifies the pair in the form with `verify_body_basic` of `rustryx-api`, which gives the `401`, `403`, `429` and `503` (section 2.8) |
 | `GET /v2/_catalog` | `CatalogService` over the repository, component and RBAC ports, then `catalog_response` | spans repositories, so it cannot go through `serve` |
 
 `OciTokenService::verify` is what turns `Authorization: Bearer` on `/v2/` into claims. The engine still authorizes the repository request through RBAC, so a token does not widen what the principal may do.

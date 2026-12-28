@@ -85,9 +85,9 @@ pub(super) fn user_ref(principal: &Principal) -> Option<UserRef> {
 /// answered 429 `rate_limited` before the chain is called, and no audit row is written, because
 /// no attempt was made. A refused credential (wrong password, unknown user, disabled account, a
 /// token as the password) takes a token from the address; an outage, an overload and a lockout
-/// do not, and neither do the HTTPS and Origin refusals. A body has nothing the guard could
-/// remember as a good credential, so once other failures have spent the budget of an address, a
-/// correct password from it waits for the refill too. Sessions that are open are not affected.
+/// do not, and neither do the HTTPS and Origin refusals. No password is remembered as a
+/// good one here, so once other failures have spent the budget of an address, a correct password
+/// from it waits for the refill too. Sessions that are open are not affected.
 ///
 /// Last, the sessions of the account may have been ended while the password was being checked, by
 /// a password change or a sign-out from every session. The password that was found correct may

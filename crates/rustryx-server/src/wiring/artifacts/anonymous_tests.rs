@@ -14,7 +14,7 @@ use rustryx_core::error::{AuthError, BlobError};
 use rustryx_core::identity::{AuthContext, Credentials, Principal, ROLE_NX_ADMIN};
 use rustryx_core::ids::BlobStoreId;
 use rustryx_core::model::{RepoFormat, RepoType};
-use rustryx_core::ports::{BlobStore, RepositoryRepo, SystemClock};
+use rustryx_core::ports::{Authenticator, BlobStore, RepositoryRepo, SystemClock};
 use rustryx_format_core::FormatEngine;
 use rustryx_format_core::context::{BlobStoreRegistry, Ports};
 use rustryx_format_oci::{CatalogService, OciConfig};
@@ -160,7 +160,7 @@ async fn node(gates: Gates) -> axum::Router {
         OciConfig::default(),
     );
     let login = Arc::new(RegistryLogin::in_memory(&tokens, &store));
-    let module = ArtifactModule::new(engine, Arc::new(store), None, false, tokens, catalog, None);
+    let module = ArtifactModule::new(engine, Arc::new(store), None, false, tokens, catalog);
     let state = AppState::unwired()
         .with_authenticator(Arc::new(AdminOnly))
         .with_registry_bearer(login);

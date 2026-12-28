@@ -31,7 +31,7 @@ use rustryx_api::{
 };
 use rustryx_core::identity::Principal;
 use rustryx_core::names::RepoName;
-use rustryx_core::ports::{Authenticator, RepositoryRepo};
+use rustryx_core::ports::RepositoryRepo;
 use rustryx_format_core::{
     CacheLabel, ClientInfo, FormatEngine, RequestClass as FormatClass, RequestHead,
     RequestLabels as FormatLabels,
@@ -50,7 +50,7 @@ mod oci;
 #[derive(Clone)]
 struct ArtifactState {
     /// The state of the HTTP layer, for a password that arrives in a body: its authenticator, its
-    /// HTTPS rule and its metrics. Set when the routes are mounted.
+    /// HTTPS rule, its failure limit and its metrics. Set when the routes are mounted.
     api: AppState,
     engine: FormatEngine,
     repositories: Arc<dyn RepositoryRepo>,
@@ -61,8 +61,6 @@ struct ArtifactState {
     tokens: OciTokenService,
     /// `GET /v2/_catalog`.
     catalog: CatalogService,
-    /// Password grant of `POST /v2/token`. `None` in a process that has no authenticator.
-    authenticator: Option<Arc<dyn Authenticator>>,
 }
 
 /// The module that mounts the artifact routes.
@@ -82,7 +80,6 @@ impl ArtifactModule {
         require_https: bool,
         tokens: OciTokenService,
         catalog: CatalogService,
-        authenticator: Option<Arc<dyn Authenticator>>,
     ) -> Self {
         Self {
             state: ArtifactState {
@@ -94,7 +91,6 @@ impl ArtifactModule {
                 fallback_scheme: super::public_url::fallback_scheme(require_https),
                 tokens,
                 catalog,
-                authenticator,
             },
         }
     }
@@ -301,6 +297,8 @@ mod project_role_tests;
 mod registry_bearer_tests;
 #[cfg(test)]
 mod registry_hook_tests;
+#[cfg(test)]
+mod registry_limit_tests;
 #[cfg(test)]
 mod registry_node;
 #[cfg(test)]
