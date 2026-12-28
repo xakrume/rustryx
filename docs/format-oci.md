@@ -106,7 +106,7 @@ The engine refuses an anonymous principal when `allow_anonymous` is false, befor
 
 `token_response` returns `token`, `access_token`, `expires_in` and `issued_at`, with `Cache-Control: no-store`. The `oauth` flag adds `scope` for what was actually granted. This crate does not read `grant_type`; the server decides which POST bodies it accepts.
 
-`HmacTokenCodec` signs HS256 over one key of at least 32 bytes. The header must say `HS256`. `none` and any other algorithm are refused, and `jku`, `x5u`, `kid` and `jwk` are not followed. The signature is checked before the payload is parsed. `exp`, `nbf` and `iat` are checked with 5 seconds of leeway. Audience and issuer must match. A token longer than 8 KiB is refused before decoding. The key is not included in `Debug`.
+`HmacTokenCodec` signs HS256 over one key of at least 32 bytes. The header must say `HS256`. `none` and any other algorithm are refused, and `jku`, `x5u`, `kid` and `jwk` are not followed. The signature is checked before the payload is parsed, with one exception that grants nothing: `TokenVerifier::recognizes` reads `alg` and `iss` without trust, to say whether a bearer on `/v2` is one of the registry (see `docs/auth-core.md`, The chain). The server asks it before the authentication chain. A recognized token is accepted or refused here and never offered to the chain. `exp`, `nbf` and `iat` are checked with 5 seconds of leeway. Audience and issuer must match. A token longer than 8 KiB is refused, and not recognized, before decoding. The key is not included in `Debug`.
 
 `bearer_challenge` is `Bearer realm="<base>/v2/token",service="<service>"` plus optional `scope` and `error`. `challenge_scope` asks `pull` for `GET` and `HEAD`, `pull,delete` for `DELETE`, and `pull,push` otherwise.
 

@@ -196,7 +196,7 @@ struct NoRegistryToken;
 
 #[async_trait]
 impl RegistryBearerTokens for NoRegistryToken {
-    async fn accept(&self, _token: &str) -> Result<Principal, AuthError> {
+    async fn accept(&self, _token: &str) -> Result<Option<Principal>, AuthError> {
         Err(AuthError::InvalidToken("not a registry token"))
     }
 }

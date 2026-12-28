@@ -193,6 +193,13 @@ impl OciTokenService {
         })
     }
 
+    /// True when `token` has the structure of a token this service issues. It says who judges the
+    /// token, not that it is good: see [`TokenVerifier::recognizes`].
+    #[must_use]
+    pub fn recognizes(&self, token: &str) -> bool {
+        self.verifier.recognizes(token)
+    }
+
     /// Verifies a bearer token presented on `/v2/*`.
     ///
     /// # Errors

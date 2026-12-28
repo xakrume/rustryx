@@ -31,6 +31,13 @@ The service never returns `Ok(None)`: anonymous credentials give
 `Principal::anonymous()`, unclaimed Basic gives `InvalidCredentials`, unclaimed
 Bearer gives `InvalidToken`.
 
+The chain does not know the bearers of `/v2/token` and never sees one on `/v2`. There the
+HTTP layer first offers a bearer to the registry hook (`RegistryBearerTokens` in
+`rustryx-api`), which claims a token by its structure: three parts, `alg` `HS256`, `iss`
+equal to the issuer of the registry. What the hook claims it decides for good, a refusal
+or an outage included. Every other bearer reaches the chain as on any other path. Outside
+`/v2` the hook is not asked, so the chain refuses a registry bearer there.
+
 Around the members the service adds:
 
 - the login guard around password Basic credentials;

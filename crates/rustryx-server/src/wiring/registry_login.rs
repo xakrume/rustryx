@@ -80,9 +80,13 @@ impl RegistryLogin {
 
 #[async_trait]
 impl RegistryBearerTokens for RegistryLogin {
-    async fn accept(&self, token: &str) -> Result<Principal, AuthError> {
+    async fn accept(&self, token: &str) -> Result<Option<Principal>, AuthError> {
+        if !self.tokens.recognizes(token) {
+            return Ok(None);
+        }
+        // From here on the answer is final: the chain never sees a token of the registry.
         let claims = self.tokens.verify(token).map_err(token_error)?;
-        self.principal(claims).await
+        self.principal(claims).await.map(Some)
     }
 }
 

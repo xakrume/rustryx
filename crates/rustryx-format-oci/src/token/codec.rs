@@ -9,7 +9,8 @@
 //! * the algorithm is fixed: the header must say `HS256`, `none` and everything else are
 //!   refused, and nothing in the header (`jku`, `x5u`, `kid`, `jwk`) is ever followed;
 //! * the signature is checked, in constant time, BEFORE the payload is parsed, so an
-//!   unauthenticated payload is never interpreted;
+//!   unauthenticated payload is never interpreted. The one exception grants nothing:
+//!   `recognizes` reads `alg` and `iss` to say whose token it is, and `verify` then judges it;
 //! * `exp`, `nbf` and `iat` are checked against the clock the caller passes, with a 5 second
 //!   leeway for clock skew between nodes, and the audience and issuer must match exactly;
 //! * a token longer than 8 KiB is refused before it is decoded.
@@ -110,16 +111,24 @@ impl TokenIssuer for HmacTokenCodec {
 }
 
 impl TokenVerifier for HmacTokenCodec {
-    fn verify(&self, token: &str, now: OffsetDateTime) -> Result<RegistryTokenClaims, TokenError> {
-        if token.len() > MAX_TOKEN_LEN {
-            return Err(TokenError::Malformed);
+    fn recognizes(&self, token: &str) -> bool {
+        #[derive(Deserialize)]
+        struct IssuerOnly {
+            iss: String,
         }
-        let mut parts = token.split('.');
-        let (Some(header), Some(payload), Some(signature), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return Err(TokenError::Malformed);
+        let Ok([header, payload, _]) = split(token) else {
+            return false;
         };
+        check_header(header).is_ok()
+            && URL_SAFE_NO_PAD
+                .decode(payload)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<IssuerOnly>(&bytes).ok())
+                .is_some_and(|claims| claims.iss == self.issuer)
+    }
+
+    fn verify(&self, token: &str, now: OffsetDateTime) -> Result<RegistryTokenClaims, TokenError> {
+        let [header, payload, signature] = split(token)?;
         check_header(header)?;
         let signature = URL_SAFE_NO_PAD
             .decode(signature)
@@ -186,6 +195,18 @@ impl HmacTokenCodec {
             token_id: raw.jti,
             access,
         })
+    }
+}
+
+/// The header, the payload and the signature of a token that is not too long to look at.
+fn split(token: &str) -> Result<[&str; 3], TokenError> {
+    if token.len() > MAX_TOKEN_LEN {
+        return Err(TokenError::Malformed);
+    }
+    let mut parts = token.split('.');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(header), Some(payload), Some(signature), None) => Ok([header, payload, signature]),
+        _ => Err(TokenError::Malformed),
     }
 }
 

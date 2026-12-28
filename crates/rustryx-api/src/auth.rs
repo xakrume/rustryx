@@ -2,9 +2,9 @@
 //!
 //! The middleware turns the request's credential into
 //! [`Credentials`](rustryx_core::identity::Credentials), runs the authenticator chain from
-//! [`AppState`] and stores the resulting [`Principal`] in the request extensions. It makes no
-//! authorization decision: handlers (or [`AppState::authorize`]) decide what the principal may
-//! do.
+//! [`AppState`] (on `/v2` after the registry hook) and stores the resulting [`Principal`] in the
+//! request extensions. It makes no authorization decision: handlers (or [`AppState::authorize`])
+//! decide what the principal may do.
 //!
 //! The credential is one of two things, never both:
 //!
@@ -29,6 +29,10 @@
 //!   failure of the server (`rate_limit.rs`). Nothing else is ignored. A `Basic` header, a header that does
 //!   not parse, a dependency failure (503), a lockout and a missing authenticator answer on
 //!   these requests as on every other one.
+//! - A bearer on `/v2` is offered to the registry hook ([`crate::RegistryBearerTokens`]) before the
+//!   chain. What the hook claims it decides for good: a registry token it refuses, or could not
+//!   check, never reaches the chain. A bearer that is not a registry token goes to the chain as
+//!   on any other path. Elsewhere the hook is not asked, and a registry token is a 401.
 //! - Credentials are read from the `Authorization` header and the session cookie only. A token
 //!   in the query string is ignored, because URLs end up in logs, proxies and history.
 //! - Credentials presented while no authenticator is wired are a 503, never accepted.
@@ -322,6 +326,10 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Resolved, ApiError> 
         return Err(ApiError::unavailable("authentication_unavailable")
             .with_source("credentials were presented but no authenticator is wired".into()));
     };
+    if let Some(principal) = registry_bearer(state, parts, &credentials).await? {
+        record_attempt(state.metrics(), Some(principal.auth_method), None);
+        return Ok(Resolved::named(principal));
+    }
     let context = auth_context(state, parts);
     match authenticator
         .authenticate_detailed(&credentials, &context)
@@ -331,14 +339,9 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Resolved, ApiError> 
             record_attempt(state.metrics(), Some(principal.auth_method), None);
             Ok(Resolved::named(principal))
         }
-        // No authenticator in the chain recognised the credentials. On `/v2` a bearer may
-        // still be a registry token, which this chain does not speak. Anywhere else, and for
-        // a bearer the registry hook refuses, the client is not anonymous.
+        // No authenticator in the chain recognised the credentials. The client did present
+        // some, so it is not anonymous.
         Ok(None) => {
-            if let Some(principal) = registry_bearer(state, parts, &credentials).await? {
-                record_attempt(state.metrics(), Some(principal.auth_method), None);
-                return Ok(Resolved::named(principal));
-            }
             let error = AuthError::InvalidCredentials;
             record_attempt(state.metrics(), None, Some(&error));
             refused(state, parts, &credentials, error)
@@ -356,9 +359,9 @@ fn is_distribution_api(parts: &Parts) -> bool {
     path == "/v2" || path.starts_with("/v2/")
 }
 
-/// A bearer the chain left unclaimed, verified by the registry hook. `Ok(None)` when this
-/// request is not a distribution call, carries no bearer, or no hook is wired: the caller
-/// then refuses the credential as usual.
+/// A bearer the registry hook accepts. `Ok(None)` when the chain is to judge the credential: the
+/// request is not a distribution call or carries no bearer, no hook is wired, or the bearer is
+/// not a registry token. A refusal of the hook is counted here and final.
 async fn registry_bearer(
     state: &AppState,
     parts: &Parts,
@@ -374,7 +377,7 @@ async fn registry_bearer(
         return Ok(None);
     };
     match registry.accept(secret.expose()).await {
-        Ok(principal) => Ok(Some(principal)),
+        Ok(accepted) => Ok(accepted),
         Err(error) => {
             record_attempt(state.metrics(), None, Some(&error));
             Err(error.into())
@@ -652,6 +655,8 @@ impl<S: Send + Sync> FromRequestParts<S> for RequestClientIp {
 
 #[cfg(test)]
 mod cookie_tests;
+#[cfg(test)]
+mod registry_hook_tests;
 #[cfg(test)]
 mod rejected_bearer_tests;
 #[cfg(test)]

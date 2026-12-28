@@ -122,6 +122,13 @@ pub trait TokenIssuer: Send + Sync {
 
 /// Verifies a token and returns its claims.
 pub trait TokenVerifier: Send + Sync {
+    /// True when `token` has the structure of a token of this registry: what
+    /// [`TokenVerifier::verify`] is asked about, whether it then accepts the token or not.
+    ///
+    /// The answer rests on parts of the token nobody has verified yet. It only decides who judges
+    /// the token and proves nothing about it.
+    fn recognizes(&self, token: &str) -> bool;
+
     /// Checks signature, algorithm, audience, issuer and the time window against `now`.
     ///
     /// # Errors
