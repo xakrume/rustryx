@@ -156,15 +156,11 @@ deferred:
   - resetUserPassword
   - signOutUser
   - setUserRoles
-# API-04: tokens, password, sign out everywhere (6)
+# API-04: password, sign out everywhere (2)
 - issue: 61
   operations:
-  - listApiTokens
-  - getApiToken
-  - revokeApiToken
   - signOutEverywhere
   - changeMyPassword
-  - revokeMyToken
 # API-05: deleting an asset (1)
 - issue: 62
   operations:

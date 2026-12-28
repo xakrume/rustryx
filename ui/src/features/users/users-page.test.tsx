@@ -8,7 +8,7 @@ import '@/features/roles/test-timeouts'
 
 beforeEach(() => {
   resetIdentity()
-  serveDeferred('createUser', 'getUser', 'listApiTokens')
+  serveDeferred('createUser', 'getUser')
 })
 
 const inMain = async () => within(await screen.findByRole('main'))

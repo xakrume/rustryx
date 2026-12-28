@@ -9,12 +9,14 @@ use futures::StreamExt;
 use rustryx_core::StoreError;
 use rustryx_core::error::MutationError;
 use rustryx_core::events::{CursorAdvance, OutboxCursor};
-use rustryx_core::ids::{AssetId, BlobStoreId, ComponentId, RepositoryId, RoutingRuleId, UserId};
+use rustryx_core::ids::{
+    ApiTokenId, AssetId, BlobStoreId, ComponentId, RepositoryId, RoutingRuleId, UserId,
+};
 use rustryx_core::model::{DownloadTick, NewAssetLink, WriteOptions};
 use rustryx_core::ports::{
     AssetRepo, AuditQuery, AuditReadRepo, AuditSink, BlobRepo, BlobStoreRepo, ComponentFilter,
     ComponentRepo, JobLeaseRepo, NewJob, PageRequest, RepositoryRepo, RevokedTokenRepo,
-    RoutingRuleRepo, SecretView, SystemConfigRepo, UserRepo,
+    RoutingRuleRepo, SecretView, SystemConfigRepo, TokenFilter, TokenRepo, UserRepo,
 };
 use rustryx_core::routing::{RoutingMode, RoutingRule};
 use uuid::Uuid;
@@ -265,6 +267,17 @@ async fn every_port_reports_a_closed_pool_as_unavailable() {
     );
     unavailable("depth", leases.depth("q").await);
     unavailable("purge finished", leases.purge_finished(now()).await);
+
+    let token = ApiTokenId::generate();
+    unavailable("token by id", store.tokens.get_owned(token).await);
+    unavailable(
+        "token list",
+        store
+            .tokens
+            .list_owned(&TokenFilter::default(), now(), &page)
+            .await,
+    );
+    unavailable("token revoke", store.tokens.revoke(token, now()).await);
 
     let tid = Uuid::now_v7();
     unavailable("revoke", store.revoked_tokens.revoke(tid, now()).await);

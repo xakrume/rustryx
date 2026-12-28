@@ -48,7 +48,7 @@ pub(crate) const fn source_label(source: UserSource) -> &'static str {
     }
 }
 
-fn parse_source(label: &str) -> Result<UserSource, StoreError> {
+pub(crate) fn parse_source(label: &str) -> Result<UserSource, StoreError> {
     match label {
         "local" => Ok(UserSource::Local),
         "ldap" => Ok(UserSource::Ldap),

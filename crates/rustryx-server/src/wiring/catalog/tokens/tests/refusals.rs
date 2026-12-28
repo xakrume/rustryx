@@ -4,6 +4,7 @@
 
 use rustryx_core::identity::ApiToken;
 use rustryx_core::ids::{ApiTokenId, UserId};
+use rustryx_core::ports::{OwnedToken, Page, PageRequest, Revocation, TokenFilter};
 use rustryx_testkit::fixtures;
 use time::OffsetDateTime;
 
@@ -31,7 +32,20 @@ impl TokenRepo for RefusingTokens {
         self.store.list_for_user(user_id).await
     }
 
-    async fn revoke(&self, id: ApiTokenId, at: OffsetDateTime) -> Result<(), StoreError> {
+    async fn get_owned(&self, id: ApiTokenId) -> Result<Option<OwnedToken>, StoreError> {
+        self.store.get_owned(id).await
+    }
+
+    async fn list_owned(
+        &self,
+        filter: &TokenFilter,
+        now: OffsetDateTime,
+        page: &PageRequest,
+    ) -> Result<Page<OwnedToken>, StoreError> {
+        self.store.list_owned(filter, now, page).await
+    }
+
+    async fn revoke(&self, id: ApiTokenId, at: OffsetDateTime) -> Result<Revocation, StoreError> {
         TokenRepo::revoke(&self.store, id, at).await
     }
 

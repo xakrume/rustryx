@@ -86,7 +86,7 @@ async fn node_over(store: MemStore, audit: Arc<dyn AuditSink>) -> Node {
 async fn node_of(
     store: MemStore,
     audit: Arc<dyn AuditSink>,
-    module_of: fn(&MemStore, Arc<dyn AuditSink>) -> CatalogModule,
+    module_of: impl FnOnce(&MemStore, Arc<dyn AuditSink>) -> CatalogModule,
 ) -> Node {
     let alice = UserRepo::create(&store, &user("alice", UserSource::Local))
         .await
@@ -133,7 +133,7 @@ impl Node {
             .await
             .expect("response");
         let status = response.status();
-        let bytes = to_bytes(response.into_body(), 256 * 1024)
+        let bytes = to_bytes(response.into_body(), 1024 * 1024)
             .await
             .expect("body");
         let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -200,14 +200,23 @@ async fn the_module_mounts_exactly_these_routes_in_this_order() {
         ("/api/v1/idp-group-mappings", Requires::Admin),
         ("/api/v1/search/components", Requires::Public),
         ("/api/v1/me/tokens", Requires::Interactive),
+        (
+            "/api/v1/me/tokens/{token_id}/actions/revoke",
+            Requires::Interactive,
+        ),
+        ("/api/v1/api-tokens", Requires::Admin),
+        ("/api/v1/api-tokens/{token_id}", Requires::Admin),
+        (
+            "/api/v1/api-tokens/{token_id}/actions/revoke",
+            Requires::Admin,
+        ),
     ]
     .map(|(path, requires)| (path.to_owned(), requires));
     assert_eq!(mounted, expected);
 }
 
-#[tokio::test]
-async fn every_path_answers_exactly_these_methods() {
-    let node = node().await;
+/// `METHOD path` for every method a path of the module does not answer with 405.
+async fn answered_methods(node: &Node) -> Vec<String> {
     let mut answered = Vec::new();
     for route in &node.catalog.api {
         for method in [
@@ -225,8 +234,13 @@ async fn every_path_answers_exactly_these_methods() {
             }
         }
     }
+    answered
+}
+
+#[tokio::test]
+async fn every_path_answers_exactly_these_methods() {
     assert_eq!(
-        answered,
+        answered_methods(&node().await).await,
         [
             "GET /api/v1/content-selectors",
             "POST /api/v1/content-selectors",
@@ -250,6 +264,10 @@ async fn every_path_answers_exactly_these_methods() {
             "GET /api/v1/search/components",
             "GET /api/v1/me/tokens",
             "POST /api/v1/me/tokens",
+            "POST /api/v1/me/tokens/{token_id}/actions/revoke",
+            "GET /api/v1/api-tokens",
+            "GET /api/v1/api-tokens/{token_id}",
+            "POST /api/v1/api-tokens/{token_id}/actions/revoke",
         ]
     );
 }
@@ -276,6 +294,7 @@ async fn every_read_is_open_to_exactly_these_callers() {
         ("/api/v1/idp-group-mappings", ADMIN),
         ("/api/v1/search/components", PUBLIC),
         ("/api/v1/me/tokens", [401, 403, 403, 200]),
+        ("/api/v1/api-tokens", ADMIN),
     ] {
         let mut answered = Vec::new();
         for who in [None, Some("reader"), Some("admin"), Some("alice")] {

@@ -1,4 +1,5 @@
-//! The read routes the web UI opens from the menu, plus personal tokens.
+//! The read routes the web UI opens from the menu, plus the personal tokens of the caller and,
+//! for administrators, of every user.
 //!
 //! Lists come from the metadata store. Cleanup policies, tasks and audit events
 //! answer an empty page until those stores are mounted here: the page renders
@@ -69,9 +70,9 @@ pub struct CatalogDeps {
     pub assets: Arc<dyn AssetRepo>,
     /// The formats, which know the coordinate of a stored file.
     pub formats: Arc<FormatRegistry>,
-    /// Clock for new tokens.
+    /// Clock for new, listed and revoked tokens.
     pub clock: Arc<dyn Clock>,
-    /// `token.create`.
+    /// The records of the changes made here.
     pub audit: Arc<dyn AuditSink>,
     /// Decides which repositories a search caller may browse.
     pub rbac: Arc<dyn RbacChecker>,
@@ -144,7 +145,7 @@ impl RouteModule for CatalogModule {
 
     fn mount_api(&self, routes: RouteSet) -> RouteSet {
         let state = self.state.clone();
-        content_selectors::mount(routes, &state)
+        let routes = content_selectors::mount(routes, &state)
             .route(
                 "/api/v1/system/info",
                 Requires::Public,
@@ -199,14 +200,8 @@ impl RouteModule for CatalogModule {
                 "/api/v1/search/components",
                 Requires::Public,
                 get(search_components).with_state(state.clone()),
-            )
-            .route(
-                "/api/v1/me/tokens",
-                Requires::Interactive,
-                get(tokens::my_tokens)
-                    .post(tokens::create_token)
-                    .with_state(state),
-            )
+            );
+        tokens::mount(routes, &state)
     }
 }
 

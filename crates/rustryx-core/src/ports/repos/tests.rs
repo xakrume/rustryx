@@ -93,8 +93,25 @@ impl TokenRepo for StubTokens {
     async fn list_for_user(&self, _: UserId) -> Result<Vec<ApiToken>, StoreError> {
         Ok(Vec::new())
     }
-    async fn revoke(&self, _: ApiTokenId, _: OffsetDateTime) -> Result<(), StoreError> {
-        Ok(())
+    async fn get_owned(&self, _: ApiTokenId) -> Result<Option<OwnedToken>, StoreError> {
+        Ok(None)
+    }
+    async fn list_owned(
+        &self,
+        _: &TokenFilter,
+        _: OffsetDateTime,
+        _: &PageRequest,
+    ) -> Result<Page<OwnedToken>, StoreError> {
+        Ok(Page {
+            items: Vec::new(),
+            next: None,
+        })
+    }
+    async fn revoke(&self, _: ApiTokenId, at: OffsetDateTime) -> Result<Revocation, StoreError> {
+        Ok(Revocation {
+            revoked_at: at,
+            first: true,
+        })
     }
     async fn touch_last_used(&self, _: ApiTokenId, _: OffsetDateTime) -> Result<(), StoreError> {
         Ok(())

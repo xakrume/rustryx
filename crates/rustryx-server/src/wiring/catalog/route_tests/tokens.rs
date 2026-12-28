@@ -1,20 +1,86 @@
-//! `GET` and `POST /api/v1/me/tokens`. The audit record of the POST has its own tests.
+//! `GET` and `POST /api/v1/me/tokens`. The audit record of the POST has its own tests. What the
+//! lists select and how they page is in [`lists`], and how a token is revoked in [`revocation`].
+
+use std::sync::Arc;
 
 use http::{Method, StatusCode};
-use rustryx_core::identity::ApiToken;
-use rustryx_core::ids::ApiTokenId;
-use rustryx_core::ports::TokenRepo;
+use rustryx_core::identity::{ApiToken, User, UserSource};
+use rustryx_core::ids::{ApiTokenId, UserId};
+use rustryx_core::ports::{AuditSink, TokenRepo, UserRepo};
+use rustryx_testkit::fixtures::user;
+use rustryx_testkit::{FixedClock, MemStore};
 use serde_json::{Value, json};
+use time::macros::datetime;
 use time::{Duration, OffsetDateTime};
 
-use super::{Node, node, stamp};
+use super::{Node, node, node_of, stamp};
+use crate::wiring::catalog::{CatalogDeps, CatalogModule};
+use crate::wiring::catalog_search_tests::deps;
+
+mod lists;
+mod revocation;
 
 const URI: &str = "/api/v1/me/tokens";
+const ALL: &str = "/api/v1/api-tokens";
+/// Where the clock of a timed node starts. A real clock has a fraction too, and an answer that
+/// loses it no longer agrees with the filter.
+const NOW: OffsetDateTime = datetime!(2026-12-01 10:20:30.123456 UTC);
+
+/// A node whose clock the test moves, over the audit sink `sink` makes.
+async fn timed(sink: impl FnOnce(&MemStore) -> Arc<dyn AuditSink>) -> (Node, FixedClock) {
+    let store = MemStore::with_builtin_roles();
+    let clock = FixedClock::new(NOW);
+    let audit = sink(&store);
+    let of_the_test = clock.clone();
+    let node = node_of(store, audit, move |store, audit| {
+        CatalogModule::new(CatalogDeps {
+            clock: Arc::new(of_the_test),
+            ..deps(store, audit)
+        })
+    })
+    .await;
+    (node, clock)
+}
+
+/// [`timed`] over the audit log of the store.
+async fn recorded() -> (Node, FixedClock) {
+    timed(|store| Arc::new(store.audit_sink())).await
+}
+
+async fn account(node: &Node, name: &str) -> User {
+    UserRepo::create(&node.store, &user(name, UserSource::Local))
+        .await
+        .expect("account")
+}
+
+/// An active token made an hour ago.
+fn token(owner: UserId, name: &str) -> ApiToken {
+    ApiToken {
+        id: ApiTokenId::generate(),
+        user_id: owner,
+        name: name.to_owned(),
+        token_hash: format!("hash-{name}"),
+        display_prefix: format!("ryx_{name}"),
+        scopes: vec!["repo:raw-files:read".to_owned()],
+        expires_at: Some(NOW + Duration::DAY),
+        revoked_at: None,
+        last_used_at: Some(NOW - Duration::MINUTE),
+        created_at: NOW - Duration::HOUR,
+    }
+}
+
+async fn store(node: &Node, token: &ApiToken) {
+    TokenRepo::create(&node.store, token).await.expect("token");
+}
 
 fn item(node: &Node, token: &ApiToken, state: &str) -> Value {
+    item_of(&node.alice, token, state)
+}
+
+fn item_of(owner: &User, token: &ApiToken, state: &str) -> Value {
     json!({
         "id": token.id.to_string(),
-        "user_id": node.alice.id.to_string(),
+        "user_id": owner.id.to_string(),
         "name": token.name,
         "display_prefix": token.display_prefix,
         "scopes": token.scopes,
@@ -25,9 +91,9 @@ fn item(node: &Node, token: &ApiToken, state: &str) -> Value {
         "kind": "personal",
         "state": state,
         "owner": {
-            "id": node.alice.id.to_string(),
-            "username": "alice",
-            "display_name": "alice",
+            "id": owner.id.to_string(),
+            "username": owner.username,
+            "display_name": owner.display_name,
             "source": "local",
         },
         "never_used": token.last_used_at.is_none(),
@@ -67,9 +133,11 @@ async fn a_token_is_listed_with_its_owner_and_state() {
         TokenRepo::create(&node.store, &token).await.expect("token");
     }
 
+    // All four were made at one instant, so the id decides: the port lists them oldest first.
     let expected: Vec<_> = stored(&node)
         .await
         .iter()
+        .rev()
         .map(|token| {
             let state = if token.name == "endless" {
                 "active"

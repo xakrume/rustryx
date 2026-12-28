@@ -66,6 +66,7 @@ mod scheduler;
 mod settings;
 mod sso;
 mod store;
+mod token_revocation;
 mod upload_schema;
 mod visibility;
 

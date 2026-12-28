@@ -10,6 +10,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rustryx_core::StoreError;
 use rustryx_core::ports::{Page, PageRequest};
+use time::OffsetDateTime;
+use uuid::Uuid;
 
 /// Hard cap of a page, whatever the caller asks for.
 pub const MAX_PAGE_LIMIT: u32 = 1000;
@@ -36,6 +38,33 @@ pub(crate) fn decode(kind: &str, token: &str) -> Result<String, StoreError> {
         return Err(bad());
     }
     Ok(key.to_owned())
+}
+
+/// The keyset position of a listing ordered by `(time, id)`: the pair of the last row handed out.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TimePosition {
+    pub(crate) at: OffsetDateTime,
+    pub(crate) id: Uuid,
+}
+
+impl TimePosition {
+    /// `<microseconds since the epoch>:<uuid>`. Microseconds are the precision of
+    /// `timestamptz`, so the position round trips exactly.
+    pub(crate) fn encode(self) -> String {
+        let micros = self.at.unix_timestamp_nanos() / 1000;
+        format!("{micros}:{}", self.id)
+    }
+
+    pub(crate) fn decode(key: &str) -> Result<Self, StoreError> {
+        let (micros, id) = key.split_once(':').ok_or_else(invalid_token)?;
+        let micros: i128 = micros.parse().map_err(|_| invalid_token())?;
+        let at = OffsetDateTime::from_unix_timestamp_nanos(
+            micros.checked_mul(1000).ok_or_else(invalid_token)?,
+        )
+        .map_err(|_| invalid_token())?;
+        let id = Uuid::parse_str(id).map_err(|_| invalid_token())?;
+        Ok(Self { at, id })
+    }
 }
 
 /// Number of rows to fetch for a page: one more than the caller asked for, to learn
@@ -86,6 +115,33 @@ mod tests {
             decode("asset", &other_kind),
             Err(StoreError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn position_round_trips_at_microsecond_precision() {
+        let id = Uuid::now_v7();
+        let at = OffsetDateTime::from_unix_timestamp_nanos(1_790_000_000_123_456_000).unwrap();
+        let decoded = TimePosition::decode(&TimePosition { at, id }.encode()).unwrap();
+        assert_eq!(decoded.at, at);
+        assert_eq!(decoded.id, id);
+    }
+
+    #[test]
+    fn malformed_positions_are_invalid_input() {
+        let id = Uuid::now_v7();
+        for key in [
+            String::new(),
+            "12345".to_owned(),
+            format!("abc:{id}"),
+            "123:not-a-uuid".to_owned(),
+            format!("{}:{id}", i128::MAX),
+            format!("{}:{id}", i128::MIN),
+        ] {
+            assert!(
+                matches!(TimePosition::decode(&key), Err(StoreError::Invalid(_))),
+                "{key}"
+            );
+        }
     }
 
     #[test]
