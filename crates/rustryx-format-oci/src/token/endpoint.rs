@@ -83,6 +83,10 @@ pub fn ping_ok() -> Response<Body> {
 
 /// Answers a token request for an authenticated (or anonymous) principal.
 ///
+/// The principal must not come from a token of this registry: such a token carries less than the
+/// rights of its user, and a new one could carry the rest. The caller refuses it with
+/// [`sign_in_again`] (see [`OciTokenService::recognizes`]).
+///
 /// 200 with `{"token","access_token","expires_in","issued_at"}` (and `scope` for the `OAuth2`
 /// `POST`, which says what was granted); 400 for a malformed scope or an unknown service;
 /// 401 when the credential of the principal has expired;
@@ -131,7 +135,7 @@ fn refusal(error: &TokenRequestError, service: &str) -> Response<Body> {
             "authorization is temporarily unavailable",
         )
         .with_header(header::RETRY_AFTER, HeaderValue::from_static("1")),
-        TokenRequestError::Expired => expired(service),
+        TokenRequestError::Expired => return sign_in_again(service),
         TokenRequestError::Signing(_) => OciError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             OciErrorCode::Unknown,
@@ -143,17 +147,24 @@ fn refusal(error: &TokenRequestError, service: &str) -> Response<Body> {
     response
 }
 
-/// The caller has to sign in again. The challenge names the scheme this endpoint takes.
-fn expired(service: &str) -> OciError {
-    let error = OciError::new(
+/// The 401 of the token endpoint for a caller whose credential gets no token: one that has expired,
+/// or a token of this registry, which is not a credential here. It says nothing about the request.
+/// The challenge names the scheme this endpoint takes.
+#[must_use]
+pub fn sign_in_again(service: &str) -> Response<Body> {
+    let mut response = OciError::new(
         StatusCode::UNAUTHORIZED,
         OciErrorCode::Unauthorized,
-        "the credential has expired",
-    );
-    match HeaderValue::from_str(&format!("Basic realm=\"{}\"", quoted(service))) {
-        Ok(challenge) => error.with_header(header::WWW_AUTHENTICATE, challenge),
-        Err(_) => error,
+        "sign in again to get a token",
+    )
+    .into_response();
+    stamp_version(response.headers_mut());
+    if let Ok(value) = HeaderValue::from_str(&format!("Basic realm=\"{}\"", quoted(service))) {
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, value);
     }
+    response
 }
 
 /// Escapes the two characters that could end a quoted challenge parameter early. The

@@ -1,5 +1,5 @@
-//! A bearer of `/v2/token` is good only as long as the API token it was obtained with, and one it
-//! is exchanged for lives no longer than the first. Over HTTP, on the node of `registry_node`.
+//! A bearer of `/v2/token` is good only as long as the API token it was obtained with. Over HTTP,
+//! on the node of `registry_node`.
 
 use std::time::Duration;
 
@@ -7,15 +7,14 @@ use http::StatusCode;
 use rustryx_auth::tokens::{IssuedToken, TokenSpec, create_token};
 use rustryx_config::AppConfig;
 use rustryx_core::identity::{AuthMethod, Principal, UserSource};
-use rustryx_core::ports::TokenRepo;
 use rustryx_format_oci::TokenRequest;
 use rustryx_testkit::MemStore;
 use time::macros::datetime;
 
-use super::registry_node::{NOW, Node, PASSWORD, UPLOAD, account, node, node_of, nodes};
+use super::registry_node::{Node, PASSWORD, UPLOAD, account, node, node_of, nodes};
 
 /// Through the route, with a session of `alice`.
-async fn revoke(node: &Node, token: &IssuedToken) {
+pub(super) async fn revoke(node: &Node, token: &IssuedToken) {
     let uri = format!("/api/v1/me/tokens/{}/actions/revoke", token.record.id);
     let reply = node.send("POST", &uri, Some(&node.session()), "").await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
@@ -131,59 +130,6 @@ async fn a_bearer_without_the_claim_is_accepted_until_it_expires() {
     assert_eq!(ping.status, StatusCode::OK, "{}", ping.body);
     node.clock.advance(Duration::from_secs(300));
     node.assert_refused(&bearer, "token_expired").await;
-}
-
-/// A bearer is a credential on `/v2/token` as well. The one it is exchanged for ends with the same
-/// API token.
-#[tokio::test]
-async fn an_exchanged_bearer_still_ends_with_the_api_token() {
-    let node = node().await;
-    let token = node.api_token(Duration::from_hours(1)).await;
-    let first = node.login(token.secret.expose()).await;
-    let reply = node.exchange(&first).await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    let second = reply.body["token"].as_str().expect("token");
-    node.assert_works(second).await;
-    let claims = node.bearers.verify(second).expect("claims");
-    assert_eq!(claims.api_token_id, Some(token.record.id));
-
-    TokenRepo::revoke(&node.store, token.record.id, NOW)
-        .await
-        .expect("revoked");
-    node.assert_refused(second, "token_revoked").await;
-}
-
-/// Otherwise a client that keeps exchanging its bearer never has to sign in again.
-#[tokio::test]
-async fn an_exchanged_bearer_ends_with_the_first_one() {
-    let node = node().await;
-    let token = node.api_token(Duration::from_hours(1)).await;
-    let end = datetime!(2026-12-01 10:25:30 UTC);
-    let mut chains = Vec::new();
-    for secret in [PASSWORD, token.secret.expose()] {
-        chains.push(vec![node.login(secret).await]);
-    }
-    node.clock.advance(Duration::from_secs(240));
-    for chain in &mut chains {
-        for _ in 0..2 {
-            let reply = node.exchange(chain.last().expect("a bearer")).await;
-            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-            assert_eq!(reply.body["expires_in"], 60);
-            assert_eq!(reply.body["issued_at"], "2026-12-01T10:24:30Z");
-            let next = reply.body["token"].as_str().expect("token");
-            let claims = node.bearers.verify(next).expect("claims");
-            assert_eq!(claims.expires_at, end);
-            chain.push(next.to_owned());
-        }
-    }
-    node.clock.set(end - time::Duration::MICROSECOND);
-    for bearer in chains.iter().flatten() {
-        node.assert_works(bearer).await;
-    }
-    node.clock.set(end);
-    for bearer in chains.iter().flatten() {
-        node.assert_refused(bearer, "token_expired").await;
-    }
 }
 
 /// The API token is the credential of the login, so its end is the end of the bearer too.

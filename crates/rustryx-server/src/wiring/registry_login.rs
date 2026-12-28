@@ -88,7 +88,8 @@ impl RegistryLogin {
         principal.display_name = user.display_name;
         principal.roles = roles.into_iter().map(|(role, _)| role).collect();
         principal.token_scopes = Some(scopes);
-        // A bearer this one is exchanged for has to end with the same API token.
+        // The API token the caller signed in with, as on a request that presents it directly. Not
+        // the id of the bearer, which is not an API token.
         principal.token_id = claims.api_token_id;
         principal.expires_at = Some(claims.expires_at);
         Ok(principal)
@@ -199,7 +200,15 @@ fn repo_scopes(claims: &RegistryTokenClaims) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustryx_format_oci::AccessGrant;
+    use crate::wiring::formats::token_service;
+    use rustryx_auth::tokens::{TokenSpec, create_token};
+    use rustryx_core::Secret;
+    use rustryx_core::identity::UserSource;
+    use rustryx_core::ports::SystemClock;
+    use rustryx_format_oci::{AccessGrant, TokenRequest};
+    use rustryx_rbac::{Rbac, RbacConfig};
+    use rustryx_testkit::MemStore;
+    use rustryx_testkit::fixtures::user;
 
     fn claims(access: Vec<AccessGrant>) -> RegistryTokenClaims {
         let now = time::OffsetDateTime::UNIX_EPOCH;
@@ -230,6 +239,33 @@ mod tests {
                 "repo:library:browse".to_owned()
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn the_principal_names_the_api_token_of_the_login_and_no_other() {
+        let store = MemStore::with_builtin_roles();
+        let alice = UserRepo::create(&store, &user("alice", UserSource::Local))
+            .await
+            .expect("account");
+        let token = create_token(&store, &SystemClock, alice.id, TokenSpec::new("ci"))
+            .await
+            .expect("API token");
+        let shared = Arc::new(store.clone());
+        let rbac = Rbac::new(shared.clone(), shared.clone(), &RbacConfig::default());
+        let key = Secret::new("test-cookie-key");
+        let bearers = token_service(shared, Arc::new(rbac), Arc::new(SystemClock), &key)
+            .expect("token service");
+        let login = RegistryLogin::in_memory(&bearers, &store);
+        for signed_in_with in [Some(token.record.id), None] {
+            let mut caller = Principal::new("alice", UserSource::Local, AuthMethod::BasicLocal);
+            caller.user_id = Some(alice.id);
+            caller.token_id = signed_in_with;
+            let issued = bearers.issue(&caller, &TokenRequest::default()).await;
+            let accepted = login.accept(&issued.expect("a bearer").token).await;
+            let principal = accepted.expect("accepted").expect("a registry token");
+            assert_eq!(principal.user_id, Some(alice.id));
+            assert_eq!(principal.token_id, signed_in_with);
+        }
     }
 
     #[test]

@@ -11,8 +11,9 @@
 //!   read only through the registry API, whatever RBAC says;
 //! * a failing authorization backend is an error (503), never "no access" and never access;
 //! * the lifetime is fixed by configuration (5 minutes), not by the request, and a token never
-//!   outlives the credential it was obtained with. Exchanging a token for another one therefore
-//!   does not extend a login, and a credential that has expired gets no token.
+//!   outlives the credential it was obtained with. A credential that has expired gets no token,
+//!   and a token of this service is not a credential for another one: the server refuses it
+//!   before it asks here.
 
 use std::sync::Arc;
 use std::time::Duration;

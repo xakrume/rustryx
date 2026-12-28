@@ -304,4 +304,6 @@ mod registry_hook_tests;
 #[cfg(test)]
 mod registry_node;
 #[cfg(test)]
+mod registry_token_tests;
+#[cfg(test)]
 mod tests;

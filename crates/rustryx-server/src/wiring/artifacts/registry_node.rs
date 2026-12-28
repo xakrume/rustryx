@@ -205,6 +205,7 @@ fn artifacts(
     )
 }
 
+#[derive(Debug, PartialEq)]
 pub(super) struct Reply {
     pub(super) status: StatusCode,
     pub(super) challenge: Option<String>,
@@ -219,13 +220,26 @@ impl Node {
         bearer: Option<&str>,
         form: &str,
     ) -> Reply {
+        let authorization = bearer.map(|bearer| format!("Bearer {bearer}"));
+        self.send_as(method, uri, authorization.as_deref(), form)
+            .await
+    }
+
+    /// With the whole `Authorization` header.
+    pub(super) async fn send_as(
+        &self,
+        method: &str,
+        uri: &str,
+        authorization: Option<&str>,
+        form: &str,
+    ) -> Reply {
         let mut request = Request::builder()
             .method(method)
             .uri(uri)
             .header("host", "node.test")
             .header("content-type", "application/x-www-form-urlencoded");
-        if let Some(bearer) = bearer {
-            request = request.header("authorization", format!("Bearer {bearer}"));
+        if let Some(authorization) = authorization {
+            request = request.header("authorization", authorization);
         }
         let request = request.body(Body::from(form.to_owned())).expect("request");
         let response = self
@@ -268,12 +282,6 @@ impl Node {
         let reply = self.send("POST", "/v2/token", None, &form).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
         reply.body["access_token"].as_str().expect("token").into()
-    }
-
-    /// Presents a bearer where a client asks for a new one.
-    pub(super) async fn exchange(&self, bearer: &str) -> Reply {
-        let uri = "/v2/token?service=rustryx&scope=repository:images/app:pull,push";
-        self.send("GET", uri, Some(bearer), "").await
     }
 
     pub(super) async fn assert_works(&self, bearer: &str) {
