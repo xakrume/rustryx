@@ -185,14 +185,22 @@ address with none left gets 429 `rate_limited` with `Retry-After` before the cha
 
 A header credential that verified from an address is remembered while it is in use (ten minutes
 after its last request) and is not held up by that limit, so a build that shares its address
-with a guesser keeps working. The password of `POST /api/v1/auth/login`, of `npm login` and of a
-password change is never remembered: once other failures have spent the budget of an address, a
-correct password from it waits for the refill too, with or without a valid token in the header.
-Open sessions and requests that carry only a remembered header credential are not affected. A
-`Bearer` token that was ignored on a login (above) is not remembered either. The refused token is a failed check of its own: it takes one from the address
-for every 4xx answer of that request, not for 401 alone, and that includes the answers for which
-the password is not charged (a lockout, the HTTPS refusal) and a 403 for a user without access.
-Only a login that then succeeds, or one that meets a 5xx, is free.
+with a guesser keeps working. Verified means that the chain or the registry hook returned a
+caller for the header; the status of the answer does not matter, so a verified header is
+remembered when its request ends in 404 or 500 too. Only a 401 is not remembered, and it is
+charged. A header that was refused before any check (403 `https_required`) is not remembered,
+and neither is one whose user the chain knows and refuses (403, group lookup failure or no
+access).
+
+The password of `POST /api/v1/auth/login`, of `npm login` and of a password change is never
+remembered: once other failures have spent the budget of an address, a correct password from it
+waits for the refill too, with or without a valid token in the header. Open sessions and
+requests that carry only a remembered header credential are not affected. A `Bearer` token that
+was ignored on a login (above) is not remembered either. The refused token is a failed check of
+its own: it takes one from the address for every 4xx answer of that request, not for 401 alone,
+and that includes the answers for which the password is not charged (a lockout, the HTTPS
+refusal) and a 403 for a user without access. Only a login that then succeeds, or one that
+meets a 5xx, is free.
 
 **The password grant of `POST /v2/token`** is judged as the same user name and password in a
 `Basic` header on `GET /v2/token` would be (`verify_body_basic`). A pair that no header could carry
