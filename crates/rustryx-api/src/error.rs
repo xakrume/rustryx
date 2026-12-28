@@ -37,7 +37,7 @@ use crate::request_id::current_request_id;
 mod conflict;
 mod details;
 
-pub use details::{Dependent, ErrorDetails, FieldError};
+pub use details::{CompileIssue, Dependent, ErrorDetails, FieldError};
 
 /// `Retry-After` sent with 503 responses that do not know better.
 pub const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(5);
@@ -583,6 +583,25 @@ impl From<BlobError> for ApiError {
         };
         base.with_source(Box::new(err))
     }
+}
+
+/// Whether `error` refuses the credential itself: the failures the conversion below answers
+/// with 401.
+///
+/// Two rules hang on this one list. The failure limit of a client address charges these and
+/// nothing else (`rate_limit.rs`), and the middleware gives up a bearer for the password in the
+/// body only when the chain refused it with one of these (`auth.rs`). A lockout, an outage and
+/// the refusal of an identity that is real are not in it. An error added later is not either
+/// until it is named here: such a failure is not charged and its bearer keeps its own answer.
+pub(crate) fn refuses_credential(error: &AuthError) -> bool {
+    matches!(
+        error,
+        AuthError::InvalidCredentials
+            | AuthError::AccountDisabled
+            | AuthError::InvalidToken(_)
+            | AuthError::TokenExpired
+            | AuthError::TokenRevoked
+    )
 }
 
 impl From<AuthError> for ApiError {

@@ -6,12 +6,16 @@
 //! That is why the routes are declared as delegated (`RouteSet::delegated`, the one spelled out
 //! opt-out of the structural deny-by-default) and why this file stays free of any permission check:
 //! all it does is find the repository, build the request head and copy the engine's labels onto
-//! the response.
+//! the response. One request needs more before the engine: `npm login` carries its password in the
+//! body, and `npm_login` verifies it. The same request is the one on which the middleware ignores
+//! a bearer that is no longer valid ([`body_sign_in`]), and `serve_repository` is where such a
+//! request ends unless that password verified.
 //!
 //! Format handlers are registered in `wiring::formats`. `/v2` is the OCI distribution API:
 //! the ping, the token endpoint and the catalog are mounted here, and
 //! `/v2/<repository>/...` is the same engine call as `/repository/<repository>/v2/...`.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::Router;
@@ -19,10 +23,11 @@ use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use http::header::{AUTHORIZATION, USER_AGENT};
+use http::request::Parts;
 use http::{HeaderMap, StatusCode};
 use rustryx_api::{
-    ApiError, RequestClientIp, RequestPrincipal, RouteModule, RouteSet, current_request_id,
-    record_repo,
+    ApiError, AppState, BodySignIn, RequestClientIp, RequestPrincipal, RouteModule, RouteSet,
+    current_request_id, record_repo,
 };
 use rustryx_core::identity::Principal;
 use rustryx_core::names::RepoName;
@@ -39,10 +44,14 @@ use url::Url;
 /// route catalogue.
 const REASON: &str = "format engine: it classifies the request and authorizes it per repository, action and coordinate";
 
+mod npm_login;
 mod oci;
 
 #[derive(Clone)]
 struct ArtifactState {
+    /// The state of the HTTP layer, for a password that arrives in a body: its authenticator, its
+    /// HTTPS rule and its metrics. Set when the routes are mounted.
+    api: AppState,
     engine: FormatEngine,
     repositories: Arc<dyn RepositoryRepo>,
     base_url: Option<Url>,
@@ -77,6 +86,8 @@ impl ArtifactModule {
     ) -> Self {
         Self {
             state: ArtifactState {
+                // Until the routes are mounted there is no authenticator, which is a refusal.
+                api: AppState::unwired(),
                 engine,
                 repositories,
                 base_url,
@@ -95,6 +106,10 @@ impl RouteModule for ArtifactModule {
     }
 
     fn mount_artifacts(&self, routes: RouteSet) -> RouteSet {
+        let state = ArtifactState {
+            api: routes.app_state().clone(),
+            ..self.state.clone()
+        };
         let artifact_routes = Router::new()
             .route("/repository/{name}", any(serve_repository))
             .route("/repository/{name}/", any(serve_repository))
@@ -104,7 +119,7 @@ impl RouteModule for ArtifactModule {
             .route("/v2/token", get(oci_token).post(token_post))
             .route("/v2/_catalog", get(oci_catalog))
             .route("/v2/{*path}", any(oci_repository))
-            .with_state(self.state.clone());
+            .with_state(state);
         routes.delegated(REASON, artifact_routes)
     }
 }
@@ -114,6 +129,20 @@ impl RouteModule for ArtifactModule {
 fn split_path(path: &str) -> Option<(&str, &str)> {
     let below = path.strip_prefix("/repository/")?;
     Some(below.split_once('/').unwrap_or((below, "")))
+}
+
+/// The predicate the HTTP layer asks which request signs in with a password in its body
+/// (`AppState::with_body_sign_in`): the login of an npm client,
+/// `PUT /repository/<name>/-/user/org.couchdb.user:<user>`.
+///
+/// It reads the method and the path with the parsers the route itself uses, so the two cannot
+/// disagree about what a login is. It cannot know the format of the repository, and it says yes
+/// for a repository that does not exist: `serve_repository` settles both.
+pub(super) fn body_sign_in() -> BodySignIn {
+    Arc::new(|parts: &Parts| {
+        split_path(parts.uri.path())
+            .is_some_and(|(_, rest)| rustryx_format_npm::login_user(&parts.method, rest).is_some())
+    })
 }
 
 fn not_found() -> Response {
@@ -157,6 +186,21 @@ fn sensitive_authorization(mut headers: HeaderMap) -> HeaderMap {
     headers
 }
 
+fn user_agent(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(USER_AGENT)?;
+    value.to_str().ok().map(str::to_owned)
+}
+
+/// Who sent the request, as the engine records it.
+fn client_info(ip: Option<IpAddr>, headers: &HeaderMap) -> ClientInfo {
+    ClientInfo {
+        ip,
+        user_agent: user_agent(headers),
+        request_id: current_request_id().map(|id| id.as_str().to_owned()),
+        ..ClientInfo::default()
+    }
+}
+
 async fn serve_repository(
     State(state): State<ArtifactState>,
     RequestPrincipal(principal): RequestPrincipal,
@@ -181,19 +225,20 @@ async fn serve_repository(
         Ok(url) => url,
         Err(error) => return error.into_response(),
     };
-    let user_agent = parts
-        .headers
-        .get(USER_AGENT)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    let signed_in = npm_login::sign_in(&state, &parts, rest, &repository, principal, body).await;
+    let (principal, body) = match signed_in {
+        // The middleware ignored a bearer it had refused, for the sake of the password in the
+        // body. Only that password can stand in for it. Without one, or in a repository of
+        // another format, the request ends here: it never reaches the engine as an anonymous one.
+        Ok((caller, _)) if npm_login::left_without_a_caller(&parts, &caller) => {
+            return npm_login::unauthenticated(&state, &repository);
+        }
+        Ok(passed) => passed,
+        Err(answer) => return *answer,
+    };
     let mut head = RequestHead::new(parts.method.clone(), rest, principal, base)
-        .with_headers(sensitive_authorization(parts.headers))
-        .with_client(ClientInfo {
-            ip,
-            user_agent,
-            request_id: current_request_id().map(|id| id.as_str().to_owned()),
-            ..ClientInfo::default()
-        });
+        .with_client(client_info(ip, &parts.headers))
+        .with_headers(sensitive_authorization(parts.headers));
     if let Some(query) = parts.uri.query() {
         head = head.with_query(query);
     }
@@ -243,6 +288,22 @@ async fn oci_repository(
 #[cfg(test)]
 mod anonymous_tests;
 #[cfg(test)]
+mod npm_address_limit_tests;
+#[cfg(test)]
+mod npm_login_tests;
+#[cfg(test)]
+mod npm_logout_tests;
+#[cfg(test)]
+mod npm_stale_token_tests;
+#[cfg(test)]
 mod project_role_tests;
+#[cfg(test)]
+mod registry_bearer_tests;
+#[cfg(test)]
+mod registry_hook_tests;
+#[cfg(test)]
+mod registry_node;
+#[cfg(test)]
+mod registry_token_tests;
 #[cfg(test)]
 mod tests;

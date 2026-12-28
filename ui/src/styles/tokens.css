@@ -1,9 +1,15 @@
 /*
  * Design tokens: light and dark themes as CSS variables.
  *
- * Enterprise console: cool slate neutrals, ink navy text, one cobalt blue for action, crisp
- * 4 to 10px corners, visible hairline borders. The values are the contract;
- * docs/ui-design-brief.md still wins on accessibility rules.
+ * The look of a storage yard plan: a paper page, ink text, and one quiet surface (the dock) for
+ * hover rows and resting fills. Rules separate things; nothing is boxed twice. Action is ink:
+ * the primary button, the current navigation item and the underline of the current tab are the
+ * text color on the page color. One signal color, orange, marks the brand, the focus ring and
+ * whatever needs attention, and nothing else. Lists carry a small square of color and plain
+ * words instead of filled badges. Corners are 4px on small marks and navigation items, 6px on
+ * controls and panels, 12px on dialogs. Shadows belong to floating layers only. The page title
+ * and the brand name use the condensed display face; everything else is the text face. The
+ * values are the contract; docs/ui-design-brief.md still wins on accessibility rules.
  *
  * Invariants (held by scripts/check-contrast.mjs, which runs in `npm run lint`):
  * - The light set is the `@theme` block, the dark set is `:root[data-theme='dark']`. Both
@@ -12,91 +18,125 @@
  *   boundaries, focus ring and graphics. Every token appears in a checked pair or is
  *   exempt with a written reason in the script.
  * - Components use token classes (bg-card, text-muted-foreground, ...), never raw hex.
+ * - A color value is a literal, never a var() of another token: the contrast script reads the
+ *   value as written. Tokens that share a value (ring and signal, accent and primary) repeat it.
  *
  * The data-theme attribute on <html> is ALWAYS "light" or "dark" (the resolved theme). The
  * "system" preference is resolved in JS (public/theme-init.js before first paint, then
  * ThemeProvider), so the dark palette exists once and cannot drift from a media query copy.
  *
- * The navigation sidebar is an inverse surface: it carries its own data-theme="dark", so it
- * shows the dark palette inside the light theme too. That is why the dark block below also
- * matches a nested element. The sidebar gets no tokens of its own, so every pair on it is
- * one the contrast check already proves for the dark theme.
+ * `--color-card` equals `--color-background` in both themes: a panel is told from the page by
+ * its rule, not by a fill. The navigation sidebar sits on the page color and gets no tokens of
+ * its own, so every pair on it is one the contrast check already proves.
+ *
+ * `--color-accent` is the action color and equals ink (`--color-primary`). It keeps its own
+ * name so that checked boxes, switches and primary buttons can be re-pointed in one place.
+ * `--color-link` is ink too: a link is told by its weight and its underline (styles/index.css),
+ * never by a hue.
+ *
+ * `--color-signal` is a graphic color (3:1): the brand mark, the focus ring, an attention
+ * mark. Words that need attention use `--color-signal-text`, which is proven at 4.5:1.
+ *
+ * `--color-format-1` to `--color-format-8` are the categorical set for package formats, painted
+ * like shipping containers. Each carries `--color-on-format` text at 4.5:1 and stands 3:1 off
+ * the page, a panel and the dock, so a block of it can be labelled and a small square of it can
+ * sit in a list row.
  *
  * Trap: `--color-border` is a decorative separator and is below 3:1 on purpose (as MASTER
- * defines it). Anything that marks the edge of a control uses `--color-input`.
+ * defines it). The edge of a field, a select, a checkbox or a switch uses `--color-input`.
+ * A button is named by its text, so its edge is decoration and may use `--color-border`
+ * (WCAG 1.4.11 asks no boundary of a labelled button).
  */
 
 @theme {
   /* Drop Tailwind's default palette: a stray bg-blue-500 must fail to compile. */
   --color-*: initial;
 
-  /* ---- Light theme (default): cool gray page, white bordered panels, cobalt for action ---- */
-  --color-background: #f3f5f8;
-  --color-foreground: #0f1b2d;
+  /* ---- Light theme (default): paper, ink, one dock gray, one signal orange ---- */
+  --color-background: #ffffff;
+  --color-foreground: #17202a;
   --color-card: #ffffff;
-  --color-card-foreground: #0f1b2d;
+  --color-card-foreground: #17202a;
   --color-popover: #ffffff;
-  --color-popover-foreground: #0f1b2d;
-  --color-primary: #0f1b2d;
+  --color-popover-foreground: #17202a;
+  --color-primary: #17202a;
   --color-on-primary: #ffffff;
-  --color-secondary: #e6eaf0;
-  --color-on-secondary: #0f1b2d;
-  /* Action blue: white text on it stays above 4.5:1 in both themes. */
-  --color-accent: #1554d1;
+  --color-secondary: #e6e9ed;
+  --color-on-secondary: #17202a;
+  /* Action is ink: the same value as primary, see the header. */
+  --color-accent: #17202a;
   --color-on-accent: #ffffff;
-  --color-muted: #eef1f5;
-  --color-muted-foreground: #566275;
-  --color-border: #d8dee8;
-  --color-input: #7a8699;
-  --color-ring: #1554d1;
-  --color-link: #124ac0;
-  --color-destructive: #c9252d;
+  --color-muted: #f0f2f4;
+  --color-muted-foreground: #5a6572;
+  --color-border: #dde1e6;
+  --color-input: #7d8793;
+  --color-ring: #e8501a;
+  --color-link: #17202a;
+  --color-signal: #e8501a;
+  --color-signal-text: #b53a0c;
+  --color-destructive: #c4283a;
   --color-on-destructive: #ffffff;
-  --color-destructive-subtle: #fdecec;
-  --color-destructive-text: #a51b22;
-  --color-success: #1a7f43;
-  --color-success-subtle: #e7f6ec;
-  --color-success-text: #14622f;
-  --color-warning: #b45309;
-  --color-warning-subtle: #fff4e0;
-  --color-warning-text: #8a4100;
-  --color-info: #1554d1;
-  --color-info-subtle: #e8f0fe;
-  --color-info-text: #113f9e;
-  --color-overlay: rgb(15 27 45 / 0.45);
-  --color-chart-grid: #e3e8ef;
+  --color-destructive-subtle: #fcebed;
+  --color-destructive-text: #a11d2d;
+  --color-success: #1f7a4d;
+  --color-success-subtle: #e3f3ea;
+  --color-success-text: #17603c;
+  --color-warning: #9a6400;
+  --color-warning-subtle: #fbf1d2;
+  --color-warning-text: #7a4f00;
+  --color-info: #2b5f8a;
+  --color-info-subtle: #e5edf5;
+  --color-info-text: #234f74;
+  --color-overlay: rgb(23 32 42 / 0.5);
+  --color-chart-grid: #e6e9ed;
   --color-chart-1: #1554d1;
   --color-chart-2: #b45309;
   --color-chart-3: #17753a;
   --color-chart-4: #b8206a;
   --color-chart-5: #6d3fc4;
   --color-chart-6: #0e7490;
+  /* Formats: steel blue, sea green, brick, oxblood, mustard, crate brown, slate violet,
+     graphite. */
+  --color-format-1: #2b5f8a;
+  --color-format-2: #2f7d7a;
+  --color-format-3: #b0492e;
+  --color-format-4: #8c2f39;
+  --color-format-5: #94700f;
+  --color-format-6: #6b5b45;
+  --color-format-7: #6c5391;
+  --color-format-8: #4a545e;
+  --color-on-format: #ffffff;
 
   /* ---- Typography ---- */
-  /* System face first, then Fira Sans (self-hosted). A browser only downloads a
-     @font-face that it actually uses. */
+  /* The text face first (self-hosted, three weights), then the system faces while it loads. */
   --font-sans:
-    system-ui, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Segoe UI Variable Text',
-    'Segoe UI', 'Fira Sans', 'Helvetica Neue', Arial, sans-serif;
+    'IBM Plex Sans', system-ui, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+  /* The display face: the page title and the brand name, nothing else. One weight (800). The
+     fallbacks are narrow faces, so the title does not jump wide while the file loads. */
+  --font-display:
+    'Sofia Sans Extra Condensed', 'Avenir Next Condensed', 'Arial Narrow', 'Helvetica Neue', Arial,
+    sans-serif;
   /* Code font only for technical values (coordinates, digests, paths, commands, logs). */
   --font-mono:
     ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'Fira Code Variable', Consolas,
     'Liberation Mono', monospace;
 
   /* ---- Radius ---- */
-  /* Crisp corners: chips 4px, controls 6px, tables and alerts 8px, panels 10px, dialogs 14px. */
+  /* Small marks and navigation items 4px; controls, alerts and panels 6px; dialogs 12px.
+     A badge is not a pill: a status is a square of color and a word. */
   --radius-sm: 4px;
   --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 10px;
-  --radius-2xl: 14px;
+  --radius-lg: 6px;
+  --radius-xl: 6px;
+  --radius-2xl: 12px;
 
-  /* ---- Shadows: a hairline lift for panels and controls, tight layered ones for floats ---- */
-  --shadow-xs: 0 1px 2px rgb(15 27 45 / 0.05);
-  --shadow-sm: 0 1px 2px rgb(15 27 45 / 0.06), 0 1px 3px rgb(15 27 45 / 0.04);
-  --shadow-md: 0 4px 8px -2px rgb(15 27 45 / 0.1), 0 2px 4px -2px rgb(15 27 45 / 0.06);
-  --shadow-lg: 0 12px 20px -4px rgb(15 27 45 / 0.12), 0 4px 8px -4px rgb(15 27 45 / 0.08);
-  --shadow-xl: 0 24px 48px -12px rgb(15 27 45 / 0.28), 0 8px 16px -8px rgb(15 27 45 / 0.12);
+  /* ---- Shadows: the page is flat and uses none. Floats only: md tooltips, lg menus and
+     toasts, xl dialogs. xs and sm are defined so that the utilities stay in this palette. ---- */
+  --shadow-xs: 0 1px 1px rgb(23 32 42 / 0.08);
+  --shadow-sm: 0 1px 2px rgb(23 32 42 / 0.14);
+  --shadow-md: 0 4px 12px -2px rgb(23 32 42 / 0.18);
+  --shadow-lg: 0 12px 28px -8px rgb(23 32 42 / 0.26);
+  --shadow-xl: 0 32px 64px -16px rgb(23 32 42 / 0.4);
 
   /* ---- Motion ---- */
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -162,53 +202,60 @@
   }
 }
 
-/* ---- Dark theme: deep navy ground, raised slate surfaces ----
-   Also the palette of an inverse surface (the sidebar) inside the light theme. The
-   `:root[data-theme='dark']` selector stays last: scripts/contrast-lib.mjs finds the block by it. */
-[data-theme='dark'],
+/* ---- Dark theme: the same plan at night, a blue black page and pale ink ----
+   scripts/contrast-lib.mjs finds this block by its selector. */
 :root[data-theme='dark'] {
-  --color-background: #0c1322;
-  --color-foreground: #e7ebf2;
-  --color-card: #131c2e;
-  --color-card-foreground: #e7ebf2;
-  --color-popover: #1a2538;
-  --color-popover-foreground: #e7ebf2;
-  --color-primary: #e7ebf2;
-  --color-on-primary: #0f1b2d;
-  --color-secondary: #273449;
-  --color-on-secondary: #e7ebf2;
-  --color-accent: #2a65ea;
-  --color-on-accent: #ffffff;
-  --color-muted: #182235;
-  --color-muted-foreground: #9aa7ba;
-  --color-border: #243047;
-  --color-input: #6f7d93;
-  --color-ring: #6ea0ff;
-  --color-link: #7aa7ff;
-  --color-destructive: #f0525a;
-  --color-on-destructive: #0c1322;
-  --color-destructive-subtle: #3a1618;
-  --color-destructive-text: #ff8a8f;
-  --color-success: #34c471;
-  --color-success-subtle: #0f2e1d;
-  --color-success-text: #5fd68f;
-  --color-warning: #f5a524;
-  --color-warning-subtle: #33240a;
-  --color-warning-text: #ffbe55;
-  --color-info: #5b93ff;
-  --color-info-subtle: #10244d;
-  --color-info-text: #8fb4ff;
-  --color-overlay: rgb(3 7 15 / 0.65);
-  --color-chart-grid: #243047;
+  --color-background: #12171d;
+  --color-foreground: #eceff2;
+  --color-card: #12171d;
+  --color-card-foreground: #eceff2;
+  --color-popover: #1a2129;
+  --color-popover-foreground: #eceff2;
+  --color-primary: #eceff2;
+  --color-on-primary: #12171d;
+  --color-secondary: #252e38;
+  --color-on-secondary: #eceff2;
+  --color-accent: #eceff2;
+  --color-on-accent: #12171d;
+  --color-muted: #1a2129;
+  --color-muted-foreground: #98a3af;
+  --color-border: #28323d;
+  --color-input: #6b7683;
+  --color-ring: #ff6a2e;
+  --color-link: #eceff2;
+  --color-signal: #ff6a2e;
+  --color-signal-text: #ff8a5a;
+  --color-destructive: #f2616b;
+  --color-on-destructive: #12171d;
+  --color-destructive-subtle: #2b161a;
+  --color-destructive-text: #ff8f96;
+  --color-success: #4cba7f;
+  --color-success-subtle: #12271d;
+  --color-success-text: #4cba7f;
+  --color-warning: #d9a23a;
+  --color-warning-subtle: #2a2112;
+  --color-warning-text: #d9a23a;
+  --color-info: #6aa5d8;
+  --color-info-subtle: #14232f;
+  --color-info-text: #8bbbe4;
+  --color-overlay: rgb(5 8 11 / 0.6);
+  --color-chart-grid: #222b35;
   --color-chart-1: #7aa7ff;
   --color-chart-2: #ffbe55;
   --color-chart-3: #5fd68f;
   --color-chart-4: #ff7fb0;
   --color-chart-5: #b99bff;
   --color-chart-6: #4fd1e0;
+  --color-format-1: #3072b5;
+  --color-format-2: #1c7c73;
+  --color-format-3: #b85028;
+  --color-format-4: #bc4566;
+  --color-format-5: #896c00;
+  --color-format-6: #886857;
+  --color-format-7: #835db4;
+  --color-format-8: #65717d;
+  --color-on-format: #ffffff;
 
-  /* An inverse surface sets its own text color: the inherited one belongs to the light page. */
-  color: var(--color-foreground);
   color-scheme: dark;
 }
 

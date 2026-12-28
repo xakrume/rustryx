@@ -50,6 +50,43 @@ pub enum SelectorCompileError {
     },
 }
 
+impl SelectorCompileError {
+    /// Stable name of the error class, as the editor of the web UI receives it.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::TooLong { .. } => "too_long",
+            Self::TooDeep { .. } => "too_deep",
+            Self::Syntax { .. } => "syntax",
+            Self::Type { .. } => "type",
+            Self::Regex { .. } => "regex",
+        }
+    }
+
+    /// Byte offset in the source, `None` for an error of the expression as a whole.
+    #[must_use]
+    pub const fn offset(&self) -> Option<usize> {
+        match self {
+            Self::Syntax { pos, .. } | Self::Type { pos, .. } | Self::Regex { pos, .. } => {
+                Some(*pos)
+            }
+            Self::Empty | Self::TooLong { .. } | Self::TooDeep { .. } => None,
+        }
+    }
+
+    /// The text without the position, for a caller that shows [`Self::offset`] on its own.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Syntax { message, .. } => format!("syntax error: {message}"),
+            Self::Type { message, .. } => format!("type error: {message}"),
+            Self::Regex { message, .. } => format!("invalid regular expression: {message}"),
+            whole => whole.to_string(),
+        }
+    }
+}
+
 /// A compiled selector could not be evaluated for one resource.
 ///
 /// Authorization treats every variant as "the selector does not match".
@@ -76,4 +113,32 @@ pub enum SelectorEvalError {
         /// Configured budget.
         max: u32,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_with_a_position_tells_it_apart_from_its_text() {
+        let error = SelectorCompileError::Syntax {
+            pos: 8,
+            message: "unexpected ')'".to_owned(),
+        };
+        assert_eq!((error.kind(), error.offset()), ("syntax", Some(8)));
+        assert_eq!(error.summary(), "syntax error: unexpected ')'");
+        assert_eq!(error.to_string(), "syntax error at byte 8: unexpected ')'");
+    }
+
+    #[test]
+    fn an_error_of_the_whole_expression_has_no_position() {
+        for (error, kind) in [
+            (SelectorCompileError::Empty, "empty"),
+            (SelectorCompileError::TooLong { len: 2, max: 1 }, "too_long"),
+            (SelectorCompileError::TooDeep { max: 1 }, "too_deep"),
+        ] {
+            assert_eq!((error.kind(), error.offset()), (kind, None));
+            assert_eq!(error.summary(), error.to_string());
+        }
+    }
 }

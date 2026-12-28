@@ -635,7 +635,8 @@ export interface paths {
          * Create a content selector
          * @description Create a content selector. Needs `nx-admin`. Audited as `content_selector.create` (`rbac_change`).
          *
-         *     400 `invalid_selector` with `details.compile_errors` when the expression does not compile.
+         *     400 `invalid_selector` when the expression does not compile: `details.compile_errors` holds the byte offset, `details.fields` names `/expression`.
+         *     409 `already_exists` when the name is taken.
          */
         post: operations["createContentSelector"];
         delete?: never;
@@ -696,6 +697,8 @@ export interface paths {
         /**
          * Preview a selector on a repository
          * @description Evaluates the expression against stored assets of one repository and returns at most 10 hits. The caller must be allowed to browse the repository.
+         *
+         *     An asset is judged as a download of it would be: the coordinate is the one the format derives from its path. Where the format derives none, a condition on the coordinate is unknown and does not match. Assets are read in path order up to a fixed budget (`truncated`). A group repository stores no assets, so its preview is empty.
          */
         post: operations["previewContentSelector"];
         delete?: never;
@@ -739,6 +742,8 @@ export interface paths {
         /**
          * Replace a content selector
          * @description Replace a content selector. Needs `nx-admin`. Audited as `content_selector.update` (`rbac_change`).
+         *
+         *     400 `invalid_selector` and 409 `already_exists` as on create. The change decides the next request.
          */
         put: operations["updateContentSelector"];
         post?: never;
@@ -879,7 +884,7 @@ export interface paths {
         };
         /**
          * List repositories
-         * @description Repositories the caller may browse; the others are omitted (their existence is not revealed). Anonymous callers see public repositories when both anonymous switches are on. The bounded set is paged by name; a page may hold fewer items than `limit` after permission filtering, only `next: null` ends the list.
+         * @description Repositories in which the caller may browse at least something; the others are omitted (their existence is not revealed). A content selector on one directory is enough, a grant only to read or only to write is not. A caller who holds less than the whole repository (a content selector) does not get the numbers of the whole repository: `stats` and `health` are null there, also with `include=stats`. Anonymous callers see public repositories when both anonymous switches are on. The bounded set is paged by name; a page may hold fewer items than `limit` after permission filtering, only `next: null` ends the list. The settings of a repository (upstream, members, storage, policies) are present only for an administrator, see `RepositoryView`. The `blob_store` filter is for an administrator only: with it an anonymous caller gets 401 `unauthenticated` and any other caller 403 `forbidden`, whatever its value.
          */
         get: operations["listRepositories"];
         put?: never;
@@ -905,7 +910,7 @@ export interface paths {
         };
         /**
          * Get a repository
-         * @description 404 `repository_not_found` also for a repository the caller may not browse (hidden, not forbidden).
+         * @description A repository in which the caller may browse at least something. 404 `repository_not_found` also for a repository in which the caller may browse nothing (hidden, not forbidden). `stats` and `health` are filled, with or without `include`, for a caller who holds the whole repository; they are null for a caller who holds less (a content selector). The settings of the repository (upstream, members, storage, policies) are present only for an administrator, see `RepositoryView`.
          */
         get: operations["getRepository"];
         put?: never;
@@ -1183,7 +1188,9 @@ export interface paths {
         };
         /**
          * List components
-         * @description Components of repositories the caller may browse (content selectors are evaluated per item, so a page may hold fewer items than `limit`). Exact filters; use the search endpoints for text queries across repositories.
+         * @description Components of one repository; `repository` is required (400 `invalid_query`). A repository of which no grant covers anything is 404, like one that does not exist. Exact filters; use the search endpoints for text queries across repositories.
+         *
+         *     Where the caller holds less than the whole repository (a content selector), every file is checked by its path. A component is listed only when the caller may browse at least one of its files, and `asset_count` and `size_bytes` cover those files alone. The format coordinate is not known here, so a selector that asks for one does not match. A page may then hold fewer items than `limit`. `next` is the position of the last component of the page. It is null when the request found that no further component the caller may browse follows. One request reads a limited number of components and of their files (10000 files), so a page can end early with `next` set. When too many components outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the listing with a filter.
          */
         get: operations["listComponents"];
         put?: never;
@@ -1213,7 +1220,9 @@ export interface paths {
         };
         /**
          * Get a component
-         * @description Get a component. Needs `repo.browse(R)`.
+         * @description Get a component with its files. Needs `repo.browse(R)`. A component of a repository the caller may not browse is 404, like one that does not exist.
+         *
+         *     Where the caller holds less than the whole repository (a content selector), every file is checked by its path. `assets`, `asset_count`, `size_bytes` and `assets_truncated` cover only the files the caller may browse, and a component without such a file is 404 too. The format coordinate is not known here, so a selector that asks for one does not match.
          */
         get: operations["getComponent"];
         put?: never;
@@ -1257,7 +1266,7 @@ export interface paths {
         };
         /**
          * Get an asset
-         * @description Get an asset. Needs `repo.browse(R)`. An asset of a repository the caller may not browse is 404 `asset_not_found`, like one that does not exist.
+         * @description Get an asset. Needs `repo.browse(R)`. An asset of a repository the caller may not browse is 404 `asset_not_found`, like one that does not exist. The name of the blob store is present only for an administrator.
          */
         get: operations["getAsset"];
         put?: never;
@@ -1281,7 +1290,13 @@ export interface paths {
         };
         /**
          * List one folder of a repository
-         * @description Lazy tree: one level per call. Content selectors that are plain prefixes are applied by prefix containment (a folder is visible when some permitted asset lies under it); other selectors are evaluated on the children of the page. Group repositories merge the members (first wins on a path conflict) and name the serving member. Proxy repositories show cached content only. OCI repositories have no path tree: 409 `unsupported_for_format`, use `GET /components`.
+         * @description Lazy tree: one level per call. Proxy repositories show cached content only. OCI repositories have no path tree: 409 `unsupported_for_format`, use `GET /components`.
+         *
+         *     Where the caller holds less than the whole repository (a content selector), every file is checked by its path. A file the caller may not browse is left out, and a folder shows only when a file the caller may browse lies under it; a folder with none is an empty page, like one that does not exist. The format coordinate of a file is not known here, so a selector that asks for one does not match and the file stays hidden. A repository of which no grant covers anything is 404, like one that does not exist.
+         *
+         *     Group repositories merge the members the caller may browse and name the serving member; any other member adds no file, no folder and no name. A file of a member shows when the caller may browse its path both in the member and in the group; on a path several members have, the first one whose file shows wins.
+         *
+         *     The tree is built from at most 2000 files under the folder per repository or group member. Files that are left out do not count, but one request passes over a limited number of them (10000 rows read per repository or group member), so files behind more hidden ones may be missing; open a deeper folder to reach them.
          */
         get: operations["getRepositoryTree"];
         put?: never;
@@ -1302,6 +1317,8 @@ export interface paths {
         /**
          * Search components
          * @description PostgreSQL full text and trigram search, ranked by relevance when `q` is given. Results are limited to repositories the caller may browse. Only the first 1000 hits per query are reachable (`truncated`). A query without any criterion is 400 `invalid_query`.
+         *
+         *     Where the caller holds less than a whole repository (a content selector), every file of it is checked by its path. A component is found only when the caller may browse at least one of its files, and `asset_count` and `size_bytes` cover those files alone. The format coordinate is not known here, so a selector that asks for one does not match. A page may then hold fewer items than `limit`. `next` is the position of the last component of the page. It is null when the request found that no further component the caller may browse follows. One request reads a limited number of components and of their files (10000 files), so a page can end early with `next` set. When too many components outside the caller's access lie ahead the answer is 400 `invalid_query` and the caller narrows the search.
          */
         get: operations["searchComponents"];
         put?: never;
@@ -1341,7 +1358,7 @@ export interface paths {
         };
         /**
          * Client configuration snippets
-         * @description Structured snippets for the `client setup` panel. Resolve snippets need `repo.browse(R)`, publish snippets only appear for callers with `repo.write(R)`. A format without a template gets the generic URL only.
+         * @description Structured snippets for the `client setup` panel. Resolve snippets need `repo.browse(R)`, publish snippets only appear for callers with `repo.write(R)`. For a group, R of a publish snippet is the first hosted member the caller may browse; without such a member there is no publish target and no publish snippet. A format without a template gets the generic URL only.
          */
         get: operations["getClientSetup"];
         put?: never;
@@ -1841,7 +1858,7 @@ export interface paths {
         };
         /**
          * Home page summary
-         * @description One call for the home page. Each widget is filtered by privilege and a failing widget does not fail the call (it is null).
+         * @description One call for the home page. Each widget is filtered by privilege and a failing widget does not fail the call (it is null and `degraded` is true). The repository counts (`total`, `offline`, `by_format`, `by_type`) cover only the repositories in which the caller may browse at least something; the others are omitted (their existence is not revealed). A content selector on one directory is enough, a grant only to read or only to write is not. Storage, recent activity, failed tasks, the setup checklist and `degraded` are null for anyone but an administrator.
          */
         get: operations["getDashboardSummary"];
         put?: never;
@@ -2001,7 +2018,7 @@ export interface paths {
          * Repositories of a project
          * @description Repositories of a project, by name. Needs `project.limited-guest(P) or anonymous`: whoever may read the project may list them. 404 `project_not_found` for a private project the caller has no role in, the same as for a project that does not exist.
          *
-         *     Repositories the caller may not browse are omitted (a token restricted to some repositories sees only those); a page may hold fewer items than `limit`, only `next: null` ends the list. `stats` and `health` are null here.
+         *     Repositories in which the caller may browse nothing are omitted (a token restricted to some repositories sees only those); a page may hold fewer items than `limit`, only `next: null` ends the list. `stats` and `health` are null here. The settings of a repository (upstream, members, storage, policies) are present only for an administrator of the node, see `RepositoryView`; a role in the project does not show them.
          */
         get: operations["listProjectRepositories"];
         put?: never;
@@ -4057,7 +4074,7 @@ export interface components {
          *     }
          */
         ErrorDetails: {
-            /** @description Present on `invalid_input`, `immutable_field`, `invalid_pattern`. */
+            /** @description Present on `invalid_input`, `immutable_field`, `invalid_pattern`, `invalid_selector`. */
             fields?: components["schemas"]["FieldError"][];
             /** @description Present on `resource_in_use`. */
             dependents?: components["schemas"]["Dependent"][];
@@ -4788,7 +4805,7 @@ export interface components {
          */
         PasswordChangeRequest: {
             current_password: string;
-            /** @description 12 to 1024 bytes, not blank, must not start with `ryx_` (that prefix is the token namespace), and not on the offline list of compromised passwords. */
+            /** @description 12 to 1024 bytes, not blank, must not start with `ryx_` (that prefix is the token namespace). */
             new_password: string;
         };
         /**
@@ -5110,7 +5127,7 @@ export interface components {
             display_name?: string;
             /** Format: email */
             email?: string;
-            /** @description Same rules as for a password change. Optional policy check against the compromised list happens server side. */
+            /** @description Same rules as for a password change. */
             password: string;
             /**
              * @description Manual roles. `nx-anonymous` is refused.
@@ -5618,6 +5635,8 @@ export interface components {
                 group?: string | null;
                 name?: string | null;
                 version?: string | null;
+                extension?: string | null;
+                classifier?: string | null;
             };
         };
         /**
@@ -5639,6 +5658,7 @@ export interface components {
          *     }
          */
         SelectorTestRequest: {
+            /** @description An empty text is reported as an `empty` issue, not rejected. */
             expression: string;
             samples: components["schemas"]["SelectorSample"][];
         };
@@ -5681,6 +5701,7 @@ export interface components {
          *     }
          */
         SelectorPreviewRequest: {
+            /** @description An empty text is reported as an `empty` issue, not rejected. */
             expression: string;
             repository: components["schemas"]["RepoName"];
             /**
@@ -6119,7 +6140,7 @@ export interface components {
             max_concurrent_upstream?: number;
         };
         /**
-         * @description A repository (rustryx-core `Repository`): `proxy` is present exactly for proxy repositories, `group` exactly for group repositories. Differences to the serde output of the core type: credentials are redacted and timestamps are RFC 3339 strings.
+         * @description A repository (rustryx-core `Repository`): `proxy` is set exactly for proxy repositories, `group` exactly for group repositories. Differences to the serde output of the core type: credentials are redacted, timestamps are RFC 3339 strings, and the settings (`blob_store_id`, `quota_bytes`, `cleanup_policy_ids`, `routing_rule_id`, `proxy`, `group`, `format_config`) are present only for an administrator. For any other caller they are absent, all together; `null` in a setting means not set, never hidden.
          * @example {
          *       "id": "0192f6c4-5a1e-7000-8000-00000000001f",
          *       "name": "maven-releases",
@@ -6150,8 +6171,11 @@ export interface components {
             name: components["schemas"]["RepoName"];
             format: components["schemas"]["RepoFormat"];
             repo_type: components["schemas"]["RepoType"];
-            /** Format: uuid */
-            blob_store_id: string;
+            /**
+             * Format: uuid
+             * @description Present only for an administrator.
+             */
+            blob_store_id?: string;
             write_policy: components["schemas"]["WritePolicy"];
             /** @description Anonymous read is allowed here. Also needs the global switch. */
             allow_anonymous: boolean;
@@ -6159,16 +6183,22 @@ export interface components {
             online: boolean;
             /**
              * Format: int64
-             * @description Size limit over distinct blobs.
+             * @description Size limit over distinct blobs. Present only for an administrator.
              */
-            quota_bytes: number | null;
-            cleanup_policy_ids: string[];
-            /** Format: uuid */
-            routing_rule_id: string | null;
-            proxy: components["schemas"]["ProxyConfig"] | null;
-            group: components["schemas"]["GroupConfig"] | null;
-            /** @description Format specific settings; the schema is `config_schema` of `GET /api/v1/formats`. */
-            format_config: {
+            quota_bytes?: number | null;
+            /** @description Present only for an administrator. */
+            cleanup_policy_ids?: string[];
+            /**
+             * Format: uuid
+             * @description Present only for an administrator.
+             */
+            routing_rule_id?: string | null;
+            /** @description Upstream of a proxy repository, null for the other types. Present only for an administrator. */
+            proxy?: components["schemas"]["ProxyConfig"] | null;
+            /** @description Members of a group repository, null for the other types. Present only for an administrator. */
+            group?: components["schemas"]["GroupConfig"] | null;
+            /** @description Format specific settings; the schema is `config_schema` of `GET /api/v1/formats`. Present only for an administrator. */
+            format_config?: {
                 [key: string]: unknown;
             };
             /** Format: date-time */
@@ -6195,7 +6225,7 @@ export interface components {
             admin: boolean;
         };
         /**
-         * @description Usage of a repository.
+         * @description Usage of a repository, counted over every file in it. Not given to a caller who holds less than the whole repository (a content selector), because it would tell of files that are hidden from this caller.
          * @example {
          *       "component_count": 1240,
          *       "asset_count": 5310,
@@ -6245,7 +6275,7 @@ export interface components {
             circuit: "closed" | "half_open" | "open";
         };
         /**
-         * @description A repository with the view fields the UI needs.
+         * @description A repository with the view fields the UI needs. An administrator (`nx-admin` with an unrestricted credential) gets all of it. For any other caller, signed in or anonymous, the settings are absent, all together: `blob_store_id`, `quota_bytes`, `cleanup_policy_ids`, `routing_rule_id`, `proxy`, `group`, `format_config`, `blob_store`, `cleanup_policies` and `routing_rule`. The example shows what an administrator gets, the example of `RepositoryViewPage` what any other caller gets.
          * @example {
          *       "id": "0192f6c4-5a1e-7000-8000-00000000001f",
          *       "name": "maven-releases",
@@ -6305,32 +6335,35 @@ export interface components {
          *         "browse": true,
          *         "read": true,
          *         "write": true,
-         *         "delete": false,
-         *         "admin": false
+         *         "delete": true,
+         *         "admin": true
          *       },
          *       "upstream": null,
          *       "anonymous_effective": false
          *     }
          */
         RepositoryView: components["schemas"]["Repository"] & {
-            blob_store: components["schemas"]["BlobStoreRef"];
+            /** @description Present only for an administrator. */
+            blob_store?: components["schemas"]["BlobStoreRef"];
             /**
              * Format: uri
              * @description Base URL clients use, `<base_url>/repository/<name>/`.
              */
             url: string;
-            cleanup_policies: {
+            /** @description Present only for an administrator. */
+            cleanup_policies?: {
                 /** Format: uuid */
                 id: string;
                 name: string;
             }[];
-            routing_rule: {
+            /** @description Present only for an administrator. */
+            routing_rule?: {
                 /** Format: uuid */
                 id: string;
                 name: string;
             } | null;
             stats: components["schemas"]["RepositoryStats"] | null;
-            /** @description Vulnerability and license totals counted from stored findings. Null unless the request asks for `include=stats`. */
+            /** @description Vulnerability and license totals counted from stored findings. Null together with `stats`, when a list was not asked for `include=stats` or the caller holds less than the whole repository. */
             health: {
                 /** @description False until at least one component has a completed scan. */
                 scanned: boolean;
@@ -6385,36 +6418,12 @@ export interface components {
          *           "name": "maven-releases",
          *           "format": "maven2",
          *           "repo_type": "hosted",
-         *           "blob_store_id": "0192f6c4-5a1e-7000-8000-000000000029",
          *           "write_policy": "allow_once",
          *           "allow_anonymous": false,
          *           "online": true,
-         *           "quota_bytes": null,
-         *           "cleanup_policy_ids": [
-         *             "0192f6c4-5a1e-7000-8000-00000000006f"
-         *           ],
-         *           "routing_rule_id": null,
-         *           "proxy": null,
-         *           "group": null,
-         *           "format_config": {
-         *             "version_policy": "release",
-         *             "layout_policy": "strict"
-         *           },
          *           "created_at": "2026-10-20T07:02:11Z",
          *           "updated_at": "2026-10-24T09:15:30Z",
-         *           "blob_store": {
-         *             "id": "0192f6c4-5a1e-7000-8000-000000000029",
-         *             "name": "default",
-         *             "kind": "local"
-         *           },
          *           "url": "https://repo.example.org/repository/maven-releases/",
-         *           "cleanup_policies": [
-         *             {
-         *               "id": "0192f6c4-5a1e-7000-8000-00000000006f",
-         *               "name": "maven-old-snapshots"
-         *             }
-         *           ],
-         *           "routing_rule": null,
          *           "stats": {
          *             "component_count": 1240,
          *             "asset_count": 5310,
@@ -7390,7 +7399,7 @@ export interface components {
             };
         };
         /**
-         * @description An asset with detail data.
+         * @description An asset with detail data. The example shows what a caller who is no administrator gets.
          * @example {
          *       "id": "0192f6c4-5a1e-7000-8000-00000000005b",
          *       "repository_id": "0192f6c4-5a1e-7000-8000-00000000001f",
@@ -7414,7 +7423,6 @@ export interface components {
          *       "uploader": null,
          *       "blob": {
          *         "id": "0192f6c4-5a1e-7000-8000-00000000005c",
-         *         "blob_store": "default",
          *         "key": null
          *       },
          *       "blob_state": "unknown"
@@ -7435,8 +7443,9 @@ export interface components {
             blob: {
                 /** Format: uuid */
                 id: string;
-                blob_store: string;
-                /** @description Opaque store key, shown to administrators only. */
+                /** @description Name of the blob store. Present only for an administrator. */
+                blob_store?: string;
+                /** @description Opaque store key, shown to administrators only. Null for any other caller. */
                 key: string | null;
             };
             /**
@@ -7480,7 +7489,7 @@ export interface components {
              * @description Direct children of a folder, when known.
              */
             child_count: number | null;
-            /** @description For group repositories: the member that serves the item. */
+            /** @description For group repositories: the member that serves the item, always one the caller may browse. Null for a folder and for the other repository types. */
             source_repository: string | null;
         };
         /**
@@ -7787,7 +7796,7 @@ export interface components {
              * @enum {string}
              */
             variant: "anonymous" | "authenticated";
-            /** @description For group repositories: the hosted member to publish to (clients resolve through the group, publish to the hosted repository). */
+            /** @description For group repositories: the first hosted member the caller may browse, to publish to (clients resolve through the group, publish to the hosted repository). Null for the other types and when the group has no such member. */
             publish_target: {
                 repository: components["schemas"]["RepoName"];
                 reason: string;
@@ -8945,7 +8954,7 @@ export interface components {
             }[];
         };
         /**
-         * @description Everything the home page shows, filtered by privilege. A widget the caller may not see is null, not an error.
+         * @description Everything the home page shows, filtered by privilege. A widget the caller may not see is null, not an error. So is a widget that failed; `degraded` tells the two apart.
          * @example {
          *       "public_only": false,
          *       "repositories": {
@@ -8997,7 +9006,7 @@ export interface components {
          *           "link": "/me/tokens"
          *         }
          *       ],
-         *       "degraded": true
+         *       "degraded": false
          *     }
          */
         DashboardSummary: {
@@ -9016,7 +9025,7 @@ export interface components {
                     [key: string]: number;
                 };
             };
-            /** @description Administrators only; null otherwise. */
+            /** @description Administrators only; null otherwise and when a blob store could not be read. */
             storage: {
                 blob_store: string;
                 /** Format: int64 */
@@ -9026,18 +9035,18 @@ export interface components {
                 /** @enum {string} */
                 health: "ok" | "degraded" | "unreachable" | "unknown";
             }[] | null;
-            /** @description Administrators only; the 10 newest events. */
+            /** @description Administrators only; the 10 newest events. Null otherwise and when the audit log could not be read. */
             recent_activity: components["schemas"]["AuditEvent"][] | null;
             /** @description Administrators only; recent failed runs. */
             failed_tasks: components["schemas"]["TaskRun"][] | null;
-            /** @description Administrators only; shown while something is open. */
+            /** @description Administrators only; shown while something is open. Null otherwise and when it could not be read. */
             setup_checklist: {
                 /** @enum {string} */
                 id: "create_blob_store" | "create_repository" | "set_base_url" | "create_token";
                 done: boolean;
                 link: string;
             }[] | null;
-            /** @description Administrators only: any status check is not ok. */
+            /** @description Administrators only: true when a widget of this summary failed, false when none did. Null for everyone else, so a null widget next to a boolean is one that failed. */
             degraded: boolean | null;
         };
         /**
@@ -14601,7 +14610,7 @@ export interface operations {
                 repo_type?: components["schemas"]["RepoType"];
                 /** @description Online status. */
                 online?: boolean;
-                /** @description Blob store name. */
+                /** @description Blob store name. Only for an administrator, any other caller is refused (401 or 403) whether the store exists or not. A name no store has gives an empty page. */
                 blob_store?: string;
                 /** @description Repository flag. */
                 allow_anonymous?: boolean;
@@ -15402,6 +15411,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];

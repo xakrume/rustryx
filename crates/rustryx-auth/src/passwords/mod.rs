@@ -43,7 +43,7 @@ use std::time::Instant;
 /// Longest password (in bytes) the service hashes or verifies. Bounds the work one
 /// request can ask for; it is also the policy limit for new passwords.
 pub const MAX_PASSWORD_BYTES: usize = 1024;
-/// Shortest password accepted when a new one is set (SEC-09).
+/// Shortest password accepted when a new one is set.
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
 /// argon2id version 0x13, the only version this crate writes.
@@ -83,9 +83,6 @@ pub enum PasswordPolicyError {
 /// The `ryx_` prefix is refused because a Basic credential whose password starts
 /// with it is routed to the API token authenticator and never reaches the local
 /// password check: such a password would silently stop working.
-///
-/// The offline list of compromised passwords from SEC-09 is not part of this
-/// crate; the API layer applies it before calling here.
 pub fn validate_new_password(password: &str) -> Result<(), PasswordPolicyError> {
     if !is_usable_password(password) {
         return Err(PasswordPolicyError::Blank);

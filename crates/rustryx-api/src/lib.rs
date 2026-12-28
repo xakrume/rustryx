@@ -11,7 +11,8 @@
 //! - an authenticated (or anonymous) [`Principal`](rustryx_core::identity::Principal)
 //!   in the request extensions, or a 401/503 before the handler runs;
 //! - limits (body size, idle time, response time, concurrency, request rate per
-//!   client) with 413, 408, 504, 503 and 429 plus `Retry-After` as the answers;
+//!   client, failed credential checks per client address) with 413, 408, 504, 503 and 429
+//!   plus `Retry-After` as the answers;
 //! - security headers, panic recovery (the node survives a panicking handler) and
 //!   metrics labelled by route template.
 //!
@@ -43,6 +44,7 @@ mod health;
 mod https;
 mod layers;
 mod native;
+mod password;
 mod ports;
 mod rate_limit;
 mod read_only;
@@ -62,21 +64,26 @@ pub(crate) use test_support::resource as resource_for_tests;
 mod test_support;
 
 pub use auth::{
-    AuthenticatedPrincipal, RequestClientIp, RequestPrincipal, credentials_from_headers,
+    AuthenticatedPrincipal, RejectedBearer, RequestClientIp, RequestPrincipal,
+    credentials_from_headers,
 };
 pub use authz::{
     AdminGrant, AppGrant, AuthenticatedGrant, Authorized, InteractiveGrant, ProjectGrant,
     RepoGrant, Requires,
 };
 pub use client_ip::{ClientIp, resolve_client_ip};
-pub use error::{ApiError, Challenge, DEFAULT_RETRY_AFTER, Dependent, ErrorDetails, FieldError};
+pub use error::{
+    ApiError, Challenge, CompileIssue, DEFAULT_RETRY_AFTER, Dependent, ErrorDetails, FieldError,
+};
 pub use extract::{ApiJson, ApiPath, ApiQuery};
 pub use https::OriginPolicy;
 pub use layers::record_repo;
 pub use native::{AuthApiDeps, AuthApiSettings, NativeAuthModule, TokenPolicy};
+pub use password::{BodyPasswordRefusal, verify_body_password};
 pub use ports::{
-    GroupSnapshot, IssuedSession, OidcCallback, OidcCompletion, OidcLogin, OidcLoginPort,
-    OidcStart, SessionIssuer, SessionRequest, SsoRefreshRequest, SsoRefreshed, SsoSessionRefresher,
+    AccountSecurity, GroupSnapshot, IssuedSession, OidcCallback, OidcCompletion, OidcLogin,
+    OidcLoginPort, OidcStart, PasswordRefusal, SessionIssuer, SessionRequest, SsoRefreshRequest,
+    SsoRefreshed, SsoSessionRefresher,
 };
 pub use rate_limit::{ClientKey, RateLimiter};
 pub use read_only::{READ_ONLY_KEY, read_only_state};
@@ -91,7 +98,7 @@ pub use session::{
     SESSION_COOKIE, SSO_COOKIE, SessionManager, SessionSettings,
 };
 pub use state::{
-    ApiSettings, AppState, ChallengeSelector, Lifecycle, MetricsAccess, RateLimitSettings,
-    RegistryBearerTokens,
+    ApiSettings, AppState, BodySignIn, ChallengeSelector, Lifecycle, MetricsAccess,
+    RateLimitSettings, RegistryBearerTokens,
 };
 pub use ui::WebUi;

@@ -30,7 +30,9 @@ use crate::metrics::{self, DecisionKind};
 use crate::path::selector_path;
 use crate::projects::Member;
 use crate::scope::TokenScopes;
-use crate::selector::{RestrictedEngine, SelectorCompileError, SelectorEngine, SelectorInput};
+use crate::selector::{
+    RestrictedEngine, SelectorCompileError, SelectorEngine, SelectorInput, SelectorScope,
+};
 use crate::state::{Builtin, State};
 
 /// Every action, for "can the principal do anything here" questions.
@@ -48,6 +50,14 @@ struct Target<'a> {
     allow_anonymous: bool,
     /// The project the repository belongs to, if any (design 3.e rule 6).
     project: Option<&'a ProjectRef>,
+}
+
+/// Whether a privilege with a content selector counts in a decision. Only such a privilege
+/// depends on the path, so a decision without them holds for every path of the repository.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selectors {
+    Count,
+    Skip,
 }
 
 impl<'a> From<&'a ResourceRef> for Target<'a> {
@@ -289,7 +299,8 @@ impl<E: SelectorEngine> Rbac<E> {
             };
             let decision = metrics::decision(
                 DecisionKind::Content,
-                self.decide(&subject, action, target).await,
+                self.decide(&subject, action, target, Selectors::Count)
+                    .await,
             )?;
             if decision == Decision::Allow {
                 visible.push(member);
@@ -378,6 +389,7 @@ impl<E: SelectorEngine> Rbac<E> {
         subject: &Subject<'_>,
         action: Action,
         target: Target<'_>,
+        selectors: Selectors,
     ) -> Result<Decision, AuthError> {
         if self.statically_denied(subject.anonymous, &subject.scopes, action, &target) {
             return Ok(Decision::Deny);
@@ -401,13 +413,16 @@ impl<E: SelectorEngine> Rbac<E> {
                 PrivilegeGrant::RepositoryContentSelector {
                     repository,
                     selector_id,
-                } if repository_matches(repository, target.repository) => {
+                } if selectors == Selectors::Count
+                    && repository_matches(repository, target.repository) =>
+                {
                     let path = canonical_path
                         .get_or_insert_with(|| selector_path(target.path))
                         .as_deref();
                     self.selector_matches(*selector_id, target, path).await?
                 }
-                // A selector grant for another repository, `PrivilegeGrant::Application` (it
+                // A selector grant for another repository or one that is not counted,
+                // `PrivilegeGrant::Application` (it
                 // administers an area and never grants content, design 3.e rule 5) and a grant
                 // this build does not know cannot be evaluated: all allow nothing here. An
                 // unknown value is never an allow.
@@ -488,16 +503,43 @@ impl<E: SelectorEngine> Rbac<E> {
         }
     }
 
+    /// Whether a selector may match something in the repository. A missing or broken selector
+    /// and an evaluation error mean it does not; only a store failure is an error.
+    async fn selector_may_match(
+        &self,
+        id: ContentSelectorId,
+        repository: &str,
+        format: RepoFormat,
+    ) -> Result<bool, AuthError> {
+        let Some(selector) = self.state.selector(id).await? else {
+            return Ok(false);
+        };
+        let Some(program) = selector.program.as_deref() else {
+            return Ok(false);
+        };
+        let scope = SelectorScope { format, repository };
+        match self.state.engine.may_match(program, &scope) {
+            Ok(possible) => Ok(possible),
+            Err(error) => {
+                tracing::debug!(selector_id = %id, %error, "selector could not be evaluated for the repository, it does not count");
+                Ok(false)
+            }
+        }
+    }
+
+    /// `only` narrows the question to one action; `None` asks for any.
     async fn is_visible(
         &self,
         subject: &Subject<'_>,
         repository: &str,
         format: RepoFormat,
+        only: Option<Action>,
     ) -> Result<bool, AuthError> {
         // An anonymous caller sees a repository only through what it may read. (The global
         // switch was checked by the caller before the subject was loaded.)
         let counts = |action: Action| {
-            (!subject.anonymous || matches!(action, Action::Browse | Action::Read))
+            only.is_none_or(|one| one == action)
+                && (!subject.anonymous || matches!(action, Action::Browse | Action::Read))
                 && subject.scopes.allows(action, repository)
         };
         if subject.admin {
@@ -513,19 +555,17 @@ impl<E: SelectorEngine> Rbac<E> {
                     format: grant_format,
                     repository: grant_repository,
                 } => view_covers(*grant_format, grant_repository, repository, format),
-                // A selector that is gone or broken matches nothing, so it
-                // cannot make the repository visible. Which paths it matches is
-                // not evaluated: visibility is about the repository.
+                // Evaluated with the format and the name alone. A selector that is gone,
+                // broken or false whatever the path cannot make the repository visible;
+                // what depends on the path or the coordinate counts as a match.
                 PrivilegeGrant::RepositoryContentSelector {
                     repository: grant_repository,
                     selector_id,
                 } => {
                     repository_matches(grant_repository, repository)
                         && self
-                            .state
-                            .selector(*selector_id)
+                            .selector_may_match(*selector_id, repository, format)
                             .await?
-                            .is_some_and(|s| s.program.is_some())
                 }
                 // Application grants name no repository and an unknown grant cannot be
                 // evaluated: neither makes a repository visible.
@@ -556,7 +596,10 @@ impl<E: SelectorEngine> RbacChecker for Rbac<E> {
             return metrics::decision(DecisionKind::Content, Ok(Decision::Deny));
         }
         let outcome = match self.subject(principal).await {
-            Ok(subject) => self.decide(&subject, action, target).await,
+            Ok(subject) => {
+                self.decide(&subject, action, target, Selectors::Count)
+                    .await
+            }
             Err(error) => Err(error),
         };
         metrics::decision(DecisionKind::Content, outcome)
@@ -580,7 +623,7 @@ impl<E: SelectorEngine> RbacChecker for Rbac<E> {
             return Ok(false);
         }
         let subject = self.subject(principal).await?;
-        self.is_visible(&subject, repository, format).await
+        self.is_visible(&subject, repository, format, None).await
     }
 
     /// Cancel safe. True when the principal is not anonymous, holds the role that the store
@@ -638,6 +681,48 @@ impl<E: SelectorEngine> RbacChecker for Rbac<E> {
         action: Action,
     ) -> Result<bool, AuthError> {
         self.whole_repository(principal, repository, action).await
+    }
+
+    /// Cancel safe. The decision of `check` with the content selectors left out: what is left
+    /// does not look at the path, so the answer holds for every path. The gates of `check`
+    /// apply as they are: token scopes, both anonymous conditions, the project.
+    async fn holds_every_path_of_repository(
+        &self,
+        principal: &Principal,
+        repository: &Repository,
+        action: Action,
+    ) -> Result<bool, AuthError> {
+        let subject = self.subject(principal).await?;
+        let target = Target {
+            repository: repository.name.as_str(),
+            format: repository.format,
+            path: "",
+            coordinate: None,
+            allow_anonymous: repository.allow_anonymous,
+            project: repository.project.as_ref(),
+        };
+        let decision = self
+            .decide(&subject, action, target, Selectors::Skip)
+            .await?;
+        Ok(decision == Decision::Allow)
+    }
+
+    /// Cancel safe. `can_see_repository` narrowed to one action. The anonymous flag of the
+    /// repository is applied here, because the repository is known.
+    async fn holds_some_of_repository(
+        &self,
+        principal: &Principal,
+        repository: &Repository,
+        action: Action,
+    ) -> Result<bool, AuthError> {
+        if principal.is_anonymous() && !(repository.allow_anonymous && self.state.anonymous.is_on())
+        {
+            return Ok(false);
+        }
+        let subject = self.subject(principal).await?;
+        let name = repository.name.as_str();
+        self.is_visible(&subject, name, repository.format, Some(action))
+            .await
     }
 
     /// Cancel safe. See `docs/rbac.md`, "Projects": the role shown to the caller comes from the

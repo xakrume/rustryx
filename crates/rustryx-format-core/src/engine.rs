@@ -169,6 +169,13 @@ impl FormatEngine {
         &self.shared.registry
     }
 
+    /// The ports the engine works with, for a caller that must record next to it (the same
+    /// audit log, the same clock).
+    #[must_use]
+    pub fn ports(&self) -> &Ports {
+        &self.shared.ports
+    }
+
     /// The tracker of the engine's background tasks, for work that must end with the engine (the
     /// download counter flusher): [`FormatEngine::drain`] waits for what runs on it.
     #[must_use]
@@ -242,7 +249,7 @@ impl FormatEngine {
             let mut response = error.to_generic_response(head.client.request_id.as_deref());
             RequestLabels::default().attach(&mut response);
             self.audit(
-                &Attempt::raw(&repository, &head),
+                &Attempt::raw(&repository, &head, &head.path),
                 &Caller::of(&head),
                 &repository,
                 Ending::failed(&error, response.status()),
@@ -326,7 +333,11 @@ impl FormatEngine {
         attempt: &mut Option<Attempt>,
     ) -> Result<Response<Body>, FormatError> {
         // Replaced by the classified attempt below; until then a failure is named by its raw path.
-        *attempt = Some(Attempt::raw(repository, head));
+        *attempt = Some(Attempt::raw(
+            repository,
+            head,
+            &handler.audit_path(&head.path),
+        ));
         if !repository.online {
             return Err(FormatError::Unavailable {
                 reason: "the repository is offline",
@@ -336,7 +347,11 @@ impl FormatEngine {
         let request = handler.classify(repository, head)?;
         let (action, kind) = (request.action, request.kind);
         *class = class_of(action, kind);
-        let audit = attempt.insert(Attempt::of(repository, &request));
+        let audit = attempt.insert(Attempt::of(
+            repository,
+            &request,
+            &handler.audit_path(request.path.as_str()),
+        ));
         let writes = matches!(request.action, Action::Write | Action::Delete);
         if writes && repository.repo_type != RepoType::Hosted {
             // Refused before authorization and before the body is read: nothing about

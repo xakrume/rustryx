@@ -27,6 +27,7 @@
 //! the background, LDAP binds on the first login), and it never migrates: `rustryx migrate` is a
 //! separate command and the readiness probe says when the schema is there.
 
+mod account_security;
 mod artifacts;
 mod assets;
 mod audit_guard;
@@ -40,6 +41,7 @@ mod bus;
 mod catalog;
 mod client_setup;
 mod compat;
+mod component_listing;
 mod component_upload;
 mod dashboard;
 mod database;
@@ -52,6 +54,7 @@ mod if_match;
 pub mod maintenance;
 mod mutation_audit;
 mod node_status;
+mod npm_tokens;
 mod ops;
 mod project_view;
 mod projects;
@@ -64,9 +67,12 @@ mod scheduler;
 mod settings;
 mod sso;
 mod store;
+mod token_revocation;
 mod upload_schema;
 mod visibility;
 
+#[cfg(test)]
+mod account_tests;
 #[cfg(test)]
 mod catalog_search_tests;
 #[cfg(test)]
@@ -77,6 +83,8 @@ mod client_url_tests;
 mod contract_tests;
 #[cfg(test)]
 mod projects_tests;
+#[cfg(test)]
+mod search_tests;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -100,6 +108,7 @@ use rustryx_observability::{
 use rustryx_rbac::Rbac;
 use url::Url;
 
+use self::account_security::{CachedPrincipals, StoredAccounts};
 use self::artifacts::ArtifactModule;
 use self::bootstrap::{AdminSeed, Bootstrap};
 use self::bus::SharedBus;
@@ -204,13 +213,21 @@ fn native_auth_module(
     config: &AppConfig,
     identity: &identity::Identity,
     repos: &Repos,
+    bus: Arc<dyn InvalidationBus>,
 ) -> Arc<dyn RouteModule> {
+    let accounts = StoredAccounts::new(
+        Arc::clone(&identity.passwords),
+        Arc::clone(&repos.users),
+        Arc::clone(&repos.clock),
+        CachedPrincipals::new(Arc::clone(&identity.service), bus),
+    );
     let mut deps = AuthApiDeps::new(
         Arc::clone(&repos.users),
         Arc::clone(&repos.roles),
         Arc::clone(&repos.tokens),
         Arc::clone(&repos.audit),
         Arc::clone(&repos.clock),
+        Arc::new(accounts),
     );
     deps.oidc = identity
         .keycloak
@@ -272,6 +289,8 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
     let registry_bearer = Arc::new(registry_login::RegistryLogin::new(
         tokens.clone(),
         Arc::clone(&repos.users),
+        Arc::clone(&repos.tokens),
+        Arc::clone(&repos.clock),
     ));
     let formats = formats::build(
         config,
@@ -346,7 +365,9 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
     ];
     background.extend(identity.background.iter().cloned());
 
-    let mut modules = route_modules(
+    let shared_bus = Arc::new(bus.clone());
+    let mut modules = vec![native_auth_module(config, &identity, &repos, shared_bus)];
+    modules.extend(route_modules(
         config,
         &identity,
         &repos,
@@ -354,7 +375,7 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         base_url.clone(),
         tokens,
         catalog,
-    );
+    ));
     modules.extend(management_modules(
         config,
         &repos,
@@ -489,6 +510,8 @@ fn management_modules(
             repositories: Arc::clone(&repos.repositories),
             routing_rules: Arc::clone(&repos.routing_rules),
             components: Arc::clone(&repos.components),
+            assets: Arc::clone(&repos.assets),
+            formats: Arc::new(formats::registry()?),
             clock: Arc::clone(&repos.clock),
             audit: Arc::clone(&repos.audit),
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
@@ -558,6 +581,7 @@ fn compat_module(
         repositories: Arc::clone(&repos.repositories),
         blob_stores: Arc::clone(&repos.blob_stores),
         components: Arc::clone(&repos.components),
+        assets: Arc::clone(&repos.assets),
         rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
         clock: Arc::clone(&repos.clock),
         base_url,
@@ -576,7 +600,6 @@ fn route_modules(
     catalog: rustryx_format_oci::CatalogService,
 ) -> Vec<Arc<dyn RouteModule>> {
     vec![
-        native_auth_module(config, identity, repos),
         Arc::new(ArtifactModule::new(
             formats.engine.clone(),
             Arc::clone(&repos.repositories),
@@ -678,7 +701,10 @@ pub fn app_state(
 ) -> AppState {
     let mut state = AppState::new(components.readiness.clone())
         .with_settings(api_settings(config))
-        .with_lifecycle(lifecycle);
+        .with_lifecycle(lifecycle)
+        // Which request signs in with a password in its body is the knowledge of the artifact
+        // routes. Without this hook a token that is no longer valid blocks `npm login`.
+        .with_body_sign_in(artifacts::body_sign_in());
     if config.observability.metrics_enabled {
         state = state.with_metrics(metrics);
     }

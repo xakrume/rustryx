@@ -13,7 +13,7 @@ use rustryx_core::identity::{
 };
 use rustryx_core::model::{NewComponent, RepoFormat, RepoType};
 use rustryx_core::ports::{
-    Authenticator, ComponentRepo, RepositoryRepo, SystemConfigRepo, UserRepo,
+    AuditSink, Authenticator, ComponentRepo, RepositoryRepo, SystemConfigRepo, UserRepo,
 };
 use rustryx_testkit::MemStore;
 use rustryx_testkit::fixtures::{principal_with_roles, repository, user};
@@ -22,6 +22,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tower::ServiceExt;
 
+use crate::wiring::catalog::CatalogModule;
 use crate::wiring::catalog_search_tests::module;
 
 mod anonymous_access;
@@ -72,6 +73,21 @@ struct Node {
 /// The built-in roles, the default blob store and the local account `alice`.
 async fn node() -> Node {
     let store = MemStore::with_builtin_roles().with_default_blob_store();
+    let audit = Arc::new(store.audit_sink());
+    node_over(store, audit).await
+}
+
+/// [`node`] over a store and an audit sink of the test.
+async fn node_over(store: MemStore, audit: Arc<dyn AuditSink>) -> Node {
+    node_of(store, audit, module).await
+}
+
+/// [`node_over`] with the module the test builds over the store.
+async fn node_of(
+    store: MemStore,
+    audit: Arc<dyn AuditSink>,
+    module_of: impl FnOnce(&MemStore, Arc<dyn AuditSink>) -> CatalogModule,
+) -> Node {
     let alice = UserRepo::create(&store, &user("alice", UserSource::Local))
         .await
         .expect("account");
@@ -82,7 +98,7 @@ async fn node() -> Node {
         .with_settings(settings)
         .with_authenticator(Arc::new(Callers(alice.clone())))
         .with_rbac(Arc::new(crate::wiring::catalog_search_tests::Gate));
-    let module = module(&store, Arc::new(store.audit_sink()));
+    let module = module_of(&store, audit);
     let (router, catalog) = RouterBuilder::new(state)
         .module(Arc::new(module))
         .build_with_catalog();
@@ -117,7 +133,7 @@ impl Node {
             .await
             .expect("response");
         let status = response.status();
-        let bytes = to_bytes(response.into_body(), 256 * 1024)
+        let bytes = to_bytes(response.into_body(), 1024 * 1024)
             .await
             .expect("body");
         let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -166,27 +182,41 @@ async fn the_module_mounts_exactly_these_routes_in_this_order() {
         .map(|route| (route.path, route.requires))
         .collect();
     let expected = [
+        ("/api/v1/content-selectors", Requires::Admin),
+        ("/api/v1/content-selectors/language", Requires::Admin),
+        ("/api/v1/content-selectors/validate", Requires::Admin),
+        ("/api/v1/content-selectors/test", Requires::Admin),
+        ("/api/v1/content-selectors/preview", Requires::Admin),
+        ("/api/v1/content-selectors/{selector_id}", Requires::Admin),
         ("/api/v1/system/info", Requires::Public),
         ("/api/v1/formats", Requires::Public),
         ("/api/v1/system/status", Requires::Admin),
         ("/api/v1/users", Requires::Admin),
         ("/api/v1/roles", Requires::Admin),
         ("/api/v1/privileges", Requires::Admin),
-        ("/api/v1/content-selectors", Requires::Admin),
         ("/api/v1/routing-rules", Requires::Admin),
         ("/api/v1/anonymous-access", Requires::Admin),
         ("/api/v1/auth/providers/details", Requires::Admin),
         ("/api/v1/idp-group-mappings", Requires::Admin),
         ("/api/v1/search/components", Requires::Public),
         ("/api/v1/me/tokens", Requires::Interactive),
+        (
+            "/api/v1/me/tokens/{token_id}/actions/revoke",
+            Requires::Interactive,
+        ),
+        ("/api/v1/api-tokens", Requires::Admin),
+        ("/api/v1/api-tokens/{token_id}", Requires::Admin),
+        (
+            "/api/v1/api-tokens/{token_id}/actions/revoke",
+            Requires::Admin,
+        ),
     ]
     .map(|(path, requires)| (path.to_owned(), requires));
     assert_eq!(mounted, expected);
 }
 
-#[tokio::test]
-async fn every_path_answers_exactly_these_methods() {
-    let node = node().await;
+/// `METHOD path` for every method a path of the module does not answer with 405.
+async fn answered_methods(node: &Node) -> Vec<String> {
     let mut answered = Vec::new();
     for route in &node.catalog.api {
         for method in [
@@ -204,16 +234,29 @@ async fn every_path_answers_exactly_these_methods() {
             }
         }
     }
+    answered
+}
+
+#[tokio::test]
+async fn every_path_answers_exactly_these_methods() {
     assert_eq!(
-        answered,
+        answered_methods(&node().await).await,
         [
+            "GET /api/v1/content-selectors",
+            "POST /api/v1/content-selectors",
+            "GET /api/v1/content-selectors/language",
+            "POST /api/v1/content-selectors/validate",
+            "POST /api/v1/content-selectors/test",
+            "POST /api/v1/content-selectors/preview",
+            "GET /api/v1/content-selectors/{selector_id}",
+            "PUT /api/v1/content-selectors/{selector_id}",
+            "DELETE /api/v1/content-selectors/{selector_id}",
             "GET /api/v1/system/info",
             "GET /api/v1/formats",
             "GET /api/v1/system/status",
             "GET /api/v1/users",
             "GET /api/v1/roles",
             "GET /api/v1/privileges",
-            "GET /api/v1/content-selectors",
             "GET /api/v1/routing-rules",
             "GET /api/v1/anonymous-access",
             "GET /api/v1/auth/providers/details",
@@ -221,6 +264,10 @@ async fn every_path_answers_exactly_these_methods() {
             "GET /api/v1/search/components",
             "GET /api/v1/me/tokens",
             "POST /api/v1/me/tokens",
+            "POST /api/v1/me/tokens/{token_id}/actions/revoke",
+            "GET /api/v1/api-tokens",
+            "GET /api/v1/api-tokens/{token_id}",
+            "POST /api/v1/api-tokens/{token_id}/actions/revoke",
         ]
     );
 }
@@ -240,12 +287,14 @@ async fn every_read_is_open_to_exactly_these_callers() {
         ("/api/v1/roles", ADMIN),
         ("/api/v1/privileges", ADMIN),
         ("/api/v1/content-selectors", ADMIN),
+        ("/api/v1/content-selectors/language", ADMIN),
         ("/api/v1/routing-rules", ADMIN),
         ("/api/v1/anonymous-access", ADMIN),
         ("/api/v1/auth/providers/details", ADMIN),
         ("/api/v1/idp-group-mappings", ADMIN),
         ("/api/v1/search/components", PUBLIC),
         ("/api/v1/me/tokens", [401, 403, 403, 200]),
+        ("/api/v1/api-tokens", ADMIN),
     ] {
         let mut answered = Vec::new();
         for who in [None, Some("reader"), Some("admin"), Some("alice")] {

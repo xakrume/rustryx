@@ -246,11 +246,15 @@ struct AcceptRegistry;
 
 #[async_trait::async_trait]
 impl crate::RegistryBearerTokens for AcceptRegistry {
-    async fn accept(&self, token: &str) -> Result<Principal, AuthError> {
+    async fn accept(&self, token: &str) -> Result<Option<Principal>, AuthError> {
         if token == "registry.token" {
-            Ok(principal("docker", AuthMethod::ApiToken, "nx-developer"))
+            Ok(Some(principal(
+                "docker",
+                AuthMethod::ApiToken,
+                "nx-developer",
+            )))
         } else {
-            Err(AuthError::InvalidToken("registry token was rejected"))
+            Ok(None)
         }
     }
 }

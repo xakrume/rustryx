@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-const KID: &str = "k1";
+pub(super) const KID: &str = "k1";
 const TTL: Duration = Duration::from_secs(600);
 
 fn seed(byte: u8) -> [u8; 32] {
@@ -37,7 +37,7 @@ fn encoding_key(seed_byte: u8) -> EncodingKey {
 }
 
 /// Signs arbitrary claims with the `EdDSA` key made from `seed_byte`.
-fn sign(seed_byte: u8, kid: Option<&str>, claims: &Value) -> String {
+pub(super) fn sign(seed_byte: u8, kid: Option<&str>, claims: &Value) -> String {
     let mut header = Header::new(Algorithm::EdDSA);
     header.kid = kid.map(str::to_owned);
     encode(&header, claims, &encoding_key(seed_byte)).unwrap()
@@ -47,13 +47,13 @@ fn segment(value: &Value) -> String {
     URL_SAFE_NO_PAD.encode(serde_json::to_vec(value).unwrap())
 }
 
-struct Env {
-    store: MemStore,
-    clock: FixedClock,
-    revoked: Arc<MemRevokedTokens>,
-    service: Arc<InternalJwtService>,
-    auth: InternalJwtAuthenticator,
-    user: User,
+pub(super) struct Env {
+    pub(super) store: MemStore,
+    pub(super) clock: FixedClock,
+    pub(super) revoked: Arc<MemRevokedTokens>,
+    pub(super) service: Arc<InternalJwtService>,
+    pub(super) auth: InternalJwtAuthenticator,
+    pub(super) user: User,
 }
 
 async fn env_with(key_ring: KeyRing) -> Env {
@@ -81,7 +81,7 @@ async fn env_with(key_ring: KeyRing) -> Env {
     }
 }
 
-async fn env() -> Env {
+pub(super) async fn env() -> Env {
     env_with(ring(KID, 1, &[])).await
 }
 
@@ -93,7 +93,7 @@ fn request(env: &Env) -> IssueRequest {
     }
 }
 
-fn issue(env: &Env) -> IssuedJwt {
+pub(super) fn issue(env: &Env) -> IssuedJwt {
     env.service.issue(&request(env)).unwrap()
 }
 
@@ -104,7 +104,7 @@ fn now_seconds(env: &Env) -> i64 {
 /// A well formed `tid` that this service never issued.
 const FORGED_TID: &str = "0197f2c2-0000-7000-8000-000000000001";
 
-fn claims_for(env: &Env) -> Value {
+pub(super) fn claims_for(env: &Env) -> Value {
     let now = now_seconds(env);
     json!({
         "iss": DEFAULT_ISSUER,
@@ -119,7 +119,7 @@ fn bearer(token: &str) -> Credentials {
     Credentials::Bearer(Secret::new(token))
 }
 
-async fn authenticate(env: &Env, token: &str) -> Result<Option<Principal>, AuthError> {
+pub(super) async fn authenticate(env: &Env, token: &str) -> Result<Option<Principal>, AuthError> {
     env.auth
         .authenticate(&bearer(token), &AuthContext::default())
         .await

@@ -404,6 +404,17 @@ mod tests {
                 .set_password_hash_if(id, old_hash, new_hash)
                 .await
         }
+        async fn change_password_if(
+            &self,
+            id: UserId,
+            old_hash: &str,
+            new_hash: &str,
+            valid_after: OffsetDateTime,
+        ) -> Result<bool, StoreError> {
+            self.inner
+                .change_password_if(id, old_hash, new_hash, valid_after)
+                .await
+        }
         async fn set_enabled(&self, id: UserId, e: bool) -> Result<(), StoreError> {
             self.inner.set_enabled(id, e).await
         }

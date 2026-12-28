@@ -1,4 +1,5 @@
 use proptest::prelude::*;
+use rustryx_core::ids::ApiTokenId;
 use time::Duration;
 
 use super::*;
@@ -23,6 +24,7 @@ fn claims() -> RegistryTokenClaims {
         not_before: at(0),
         expires_at: at(300),
         token_id: "jti-1".into(),
+        api_token_id: Some(ApiTokenId::generate()),
         access: vec![
             AccessGrant {
                 resource: GrantResource::Repository("docker-hosted/team/app".into()),
@@ -214,6 +216,21 @@ fn a_signed_payload_of_the_wrong_shape_is_malformed() {
         },
         {
             let mut p = payload();
+            p["api_token"] = json!("not-a-uuid");
+            p
+        },
+        {
+            let mut p = payload();
+            p["api_token"] = json!("");
+            p
+        },
+        {
+            let mut p = payload();
+            p["api_token"] = json!(7);
+            p
+        },
+        {
+            let mut p = payload();
             p["exp"] = json!(i64::MAX);
             p
         },
@@ -260,7 +277,107 @@ fn the_subject_id_is_optional() {
     assert_eq!(codec().verify(&token, at(1)).unwrap().subject_id, None);
 }
 
+/// A bearer of a login with a password has no such claim, and neither has one that was issued
+/// before the claim existed.
+#[test]
+fn the_api_token_is_optional_and_is_not_the_id_of_the_bearer() {
+    let before = codec().verify(&resign(&payload()), at(1)).unwrap();
+    assert_eq!(before.api_token_id, None);
+    assert_eq!(before.token_id, "x");
+
+    let mut by_password = claims();
+    by_password.api_token_id = None;
+    let token = codec().issue(&by_password).unwrap();
+    let encoded = token.split('.').nth(1).unwrap();
+    let written: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
+    assert!(written.get("api_token").is_none(), "{written}");
+    assert_eq!(codec().verify(&token, at(1)).unwrap(), by_password);
+}
+
+/// Header and payload as given, with the signature `signature`.
+fn unsigned(header: &str, payload: &str, signature: &str) -> String {
+    let encode = |text: &str| URL_SAFE_NO_PAD.encode(text);
+    format!("{}.{}.{signature}", encode(header), encode(payload))
+}
+
+/// A token that is refused is recognized all the same: nobody else may be asked about it.
+#[test]
+fn every_token_of_the_registry_is_recognized_whether_it_verifies_or_not() {
+    let issued = codec().issue(&claims()).unwrap();
+    assert!(codec().recognizes(&issued));
+    let end = issued.rfind('.').unwrap();
+    assert!(codec().recognizes(&format!("{}.", &issued[..end])));
+    assert!(codec().recognizes(&format!("{}.?", &issued[..end])));
+
+    let other_key = HmacTokenCodec::new(&[9; 32], "rustryx", "registry").unwrap();
+    assert!(codec().recognizes(&other_key.issue(&claims()).unwrap()));
+    for (claim, value) in [
+        ("aud", json!("another-service")),
+        ("exp", json!(1)),
+        ("nbf", json!("soon")),
+        ("access", json!(null)),
+    ] {
+        let mut payload = payload();
+        payload[claim] = value;
+        let token = resign(&payload);
+        assert!(codec().recognizes(&token), "{claim}");
+        assert!(codec().verify(&token, at(1)).is_err(), "{claim}");
+    }
+}
+
+#[test]
+fn must_not_recognize_a_token_of_anyone_else() {
+    let header = r#"{"alg":"HS256"}"#;
+    let payload = r#"{"iss":"rustryx"}"#;
+    assert!(codec().recognizes(&unsigned(header, payload, "c2ln")));
+
+    for alg in [
+        r#"{"alg":"EdDSA"}"#,
+        r#"{"alg":"RS256"}"#,
+        r#"{"alg":"none"}"#,
+        r#"{"alg":"hs256"}"#,
+        r#"{"alg":1}"#,
+        r"{}",
+        "HS256",
+    ] {
+        assert!(
+            !codec().recognizes(&unsigned(alg, payload, "c2ln")),
+            "{alg}"
+        );
+    }
+    for claims in [
+        r#"{"iss":"rustryx "}"#,
+        r#"{"iss":"https://idp.example/realms/r"}"#,
+        r#"{"iss":["rustryx"]}"#,
+        r#"{"sub":"rustryx"}"#,
+        "rustryx",
+    ] {
+        let token = unsigned(header, claims, "c2ln");
+        assert!(!codec().recognizes(&token), "{claims}");
+    }
+    let whole = unsigned(header, payload, "c2ln");
+    let two_parts = &whole[..whole.rfind('.').unwrap()];
+    for text in ["", "..", "ryx_abcdef", "a.b.c", two_parts] {
+        assert!(!codec().recognizes(text), "{text}");
+    }
+    assert!(!codec().recognizes(&format!("{whole}.c2ln")));
+}
+
+#[test]
+fn a_token_over_the_size_limit_is_not_even_looked_at() {
+    let whole = unsigned(r#"{"alg":"HS256"}"#, r#"{"iss":"rustryx"}"#, "");
+    let fits = format!("{whole}{}", "A".repeat(MAX_TOKEN_LEN - whole.len()));
+    assert!(codec().recognizes(&fits));
+    assert!(!codec().recognizes(&format!("{fits}A")));
+}
+
 proptest! {
+    #[test]
+    fn recognizing_never_panics(a in ".{0,60}", b in ".{0,60}") {
+        let _ = codec().recognizes(&a);
+        let _ = codec().recognizes(&unsigned(&a, &b, &a));
+    }
+
     #[test]
     fn verify_never_panics(token in ".{0,300}") {
         let _ = codec().verify(&token, at(1));

@@ -1,8 +1,15 @@
-//! How a repository is shown to one caller: the `RepositoryView` of the contract and the rule
-//! that decides whether a list holds the repository at all.
+//! How a repository is shown to one caller: the `RepositoryView` of the contract.
 //!
 //! The list of all repositories and the list of one project use the same [`RepositoryViews`],
-//! so a repository reads the same in both and is hidden in both.
+//! so a repository reads the same in both. Whether it is shown at all is decided before, by
+//! [`sight`](crate::wiring::visibility::sight).
+//!
+//! The numbers of a repository count every file in it. A caller who may browse only a part does
+//! not get them, because they would tell of the files that are hidden from this caller.
+//!
+//! Only an administrator sees how a repository is configured ([`Settings`]): the upstream of a
+//! proxy, the members of a group, the storage, the policies. For any other caller these keys are
+//! absent, because their values name hosts, accounts and repositories the caller may not know.
 
 use std::sync::Arc;
 
@@ -21,13 +28,14 @@ use time::OffsetDateTime;
 use url::Url;
 
 use crate::wiring::public_url;
+use crate::wiring::visibility::Sight;
 
-/// Renders repositories and decides which of them a caller may browse.
+/// Renders repositories for a caller.
 #[derive(Clone)]
 pub struct RepositoryViews {
     /// Names and kinds of the blob stores.
     pub blob_stores: Arc<dyn BlobStoreRepo>,
-    /// Decisions behind `permissions` and the visibility.
+    /// Decisions behind `permissions`, and behind the visibility the lists ask for.
     pub rbac: Arc<dyn RbacChecker>,
     /// Wall clock, for `stats.as_of`.
     pub clock: Arc<dyn Clock>,
@@ -48,77 +56,72 @@ impl RepositoryViews {
         public_url::origin(self.base_url.as_ref(), self.fallback_scheme, headers)
     }
 
-    /// Whether a list may show the repository to the principal. Roles in its project count.
-    pub(in crate::wiring) async fn may_browse(
-        &self,
-        principal: &Principal,
-        repository: &Repository,
-    ) -> Result<bool, ApiError> {
-        if self.admin_of(principal).await? {
-            return Ok(true);
-        }
-        self.allow(principal, repository, Action::Browse).await
-    }
-
-    /// The repository as this principal sees it. `with_stats` fills `stats` and `health` from
-    /// the values given.
+    /// The repository as this principal sees it: the settings only for an administrator.
+    /// `numbers` fills `stats` and `health`, and only for a caller who sees the whole repository.
     pub(in crate::wiring) async fn view(
         &self,
         principal: &Principal,
         repository: &Repository,
+        sight: Sight,
         origin: &str,
-        with_stats: bool,
-        health: Option<&RepositoryHealth>,
-        content: ContentStats,
+        numbers: Option<Numbers>,
     ) -> Result<RepositoryView, ApiError> {
-        let store = self
-            .blob_stores
-            .get(repository.blob_store_id)
-            .await?
-            .ok_or_else(|| ApiError::internal("repository blob store is missing"))?;
+        let numbers = numbers.filter(|_| sight == Sight::Whole);
         let admin = self.admin_of(principal).await?;
+        let settings = if admin {
+            Some(self.settings_of(repository).await?)
+        } else {
+            None
+        };
         let permissions = self.permissions_of(principal, repository, admin).await?;
         Ok(RepositoryView {
             id: repository.id,
             name: repository.name.clone(),
             format: repository.format,
             repo_type: repository.repo_type,
-            blob_store_id: repository.blob_store_id,
             write_policy: repository.write_policy,
             allow_anonymous: repository.allow_anonymous,
             online: repository.online,
+            created_at: repository.created_at,
+            updated_at: repository.updated_at,
+            url: format!("{origin}/repository/{}/", repository.name),
+            settings,
+            stats: numbers.as_ref().map(|shown| Stats {
+                component_count: shown.content.components,
+                asset_count: shown.content.assets,
+                size_bytes: shown.content.size_bytes,
+                as_of: self.clock.now(),
+            }),
+            health: numbers.as_ref().map(|shown| health_view(&shown.health)),
+            permissions,
+            upstream: None,
+            anonymous_effective: repository.allow_anonymous && self.anonymous_enabled,
+        })
+    }
+
+    /// The configuration of the repository. The caller has checked that the principal is an
+    /// administrator.
+    async fn settings_of(&self, repository: &Repository) -> Result<Settings, ApiError> {
+        let store = self
+            .blob_stores
+            .get(repository.blob_store_id)
+            .await?
+            .ok_or_else(|| ApiError::internal("repository blob store is missing"))?;
+        Ok(Settings {
+            blob_store_id: repository.blob_store_id,
             quota_bytes: repository.quota_bytes,
             cleanup_policy_ids: repository.cleanup_policy_ids.clone(),
             routing_rule_id: repository.routing_rule_id,
             proxy: repository.proxy.as_ref().map(proxy_view),
             group: repository.group.clone(),
             format_config: repository.format_config.clone(),
-            created_at: repository.created_at,
-            updated_at: repository.updated_at,
             blob_store: StoreRef {
                 id: store.id,
                 name: store.name,
                 kind: store.kind,
             },
-            url: format!("{origin}/repository/{}/", repository.name),
             cleanup_policies: Vec::new(),
             routing_rule: None,
-            stats: with_stats.then(|| Stats {
-                component_count: content.components,
-                asset_count: content.assets,
-                size_bytes: content.size_bytes,
-                as_of: self.clock.now(),
-            }),
-            health: with_stats.then(|| {
-                health_view(
-                    &health
-                        .cloned()
-                        .unwrap_or_else(|| RepositoryHealth::unscanned(repository.id)),
-                )
-            }),
-            permissions,
-            upstream: None,
-            anonymous_effective: repository.allow_anonymous && self.anonymous_enabled,
         })
     }
 
@@ -138,7 +141,9 @@ impl RepositoryViews {
             });
         }
         Ok(Permissions {
-            browse: self.allow(principal, repository, Action::Browse).await?,
+            // A repository of which the caller may browse nothing is never shown. The root says
+            // less: a selector on one directory does not match it.
+            browse: true,
             read: self.allow(principal, repository, Action::Read).await?,
             write: self.allow(principal, repository, Action::Write).await?,
             delete: self.allow(principal, repository, Action::Delete).await?,
@@ -165,6 +170,12 @@ impl RepositoryViews {
     }
 }
 
+/// What a repository holds and the health of it, counted over every file.
+pub(in crate::wiring) struct Numbers {
+    pub(in crate::wiring) content: ContentStats,
+    pub(in crate::wiring) health: RepositoryHealth,
+}
+
 /// A repository as the contract shows it.
 #[derive(Serialize)]
 pub(in crate::wiring) struct RepositoryView {
@@ -172,30 +183,40 @@ pub(in crate::wiring) struct RepositoryView {
     name: RepoName,
     format: RepoFormat,
     repo_type: RepoType,
-    blob_store_id: BlobStoreId,
     write_policy: WritePolicy,
     allow_anonymous: bool,
     online: bool,
+    #[serde(with = "rustryx_core::rfc3339")]
+    created_at: OffsetDateTime,
+    #[serde(with = "rustryx_core::rfc3339")]
+    updated_at: OffsetDateTime,
+    url: String,
+    /// Present only for an administrator. `None` writes no key at all.
+    #[serde(flatten)]
+    settings: Option<Settings>,
+    /// Present when the numbers were asked for and the caller sees the whole repository.
+    stats: Option<Stats>,
+    /// Present together with `stats`.
+    health: Option<HealthView>,
+    permissions: Permissions,
+    upstream: Option<Quiet>,
+    anonymous_effective: bool,
+}
+
+/// How a repository is configured. The keys stand next to those of [`RepositoryView`], all of
+/// them or none: within the settings `null` means "not set", never "hidden from you".
+#[derive(Serialize)]
+struct Settings {
+    blob_store_id: BlobStoreId,
     quota_bytes: Option<u64>,
     cleanup_policy_ids: Vec<rustryx_core::ids::CleanupPolicyId>,
     routing_rule_id: Option<rustryx_core::ids::RoutingRuleId>,
     proxy: Option<ProxyView>,
     group: Option<GroupConfig>,
     format_config: serde_json::Value,
-    #[serde(with = "rustryx_core::rfc3339")]
-    created_at: OffsetDateTime,
-    #[serde(with = "rustryx_core::rfc3339")]
-    updated_at: OffsetDateTime,
     blob_store: StoreRef,
-    url: String,
     cleanup_policies: Vec<Named>,
     routing_rule: Option<Named>,
-    stats: Option<Stats>,
-    /// Present when the caller asked for `include=stats`.
-    health: Option<HealthView>,
-    permissions: Permissions,
-    upstream: Option<Quiet>,
-    anonymous_effective: bool,
 }
 
 #[derive(Serialize)]

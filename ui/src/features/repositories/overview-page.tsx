@@ -12,6 +12,7 @@ import { Fact, FactList } from '@/features/components/fact-list'
 import { Meter, quotaTone } from '@/features/components/meter'
 import { t } from '@/i18n'
 import {
+  hasSettings,
   recentComponentsQuery,
   repositoryNamesQuery,
   repositoryQuery,
@@ -19,7 +20,9 @@ import {
 } from './api'
 import { OnlineBadge, RepoTypeBadge, UpstreamBadge } from './repo-meta'
 
+/** The facts of a repository. Those only an administrator gets are left out, not shown as "none". */
 function Summary({ repo }: { repo: RepositoryView }) {
+  const settings = hasSettings(repo) ? repo : null
   const anonymous = repo.anonymous_effective
     ? t('repos.overview.anonymousOn')
     : repo.allow_anonymous
@@ -38,30 +41,36 @@ function Summary({ repo }: { repo: RepositoryView }) {
               <CopyButton value={repo.url} what={t('repos.copyUrlOf', { name: repo.name })} />
             </span>
           </Fact>
-          <Fact label={t('repos.columns.blobStore')} mono>
-            {repo.blob_store.name}
-          </Fact>
+          {settings ? (
+            <Fact label={t('repos.columns.blobStore')} mono>
+              {settings.blob_store.name}
+            </Fact>
+          ) : null}
           {repo.repo_type === 'hosted' ? (
             <Fact label={t('repoForm.storage.writePolicy')}>
               {t(`repoForm.storage.policy.${repo.write_policy}`)}
             </Fact>
           ) : null}
           <Fact label={t('repos.overview.anonymous')}>{anonymous}</Fact>
-          <Fact label={t('repoForm.storage.quota')}>
-            {repo.quota_bytes === null ? (
-              t('repoForm.review.noQuota')
-            ) : (
-              <BytesText bytes={repo.quota_bytes} />
-            )}
-          </Fact>
-          <Fact label={t('repoForm.policies.cleanup')}>
-            {repo.cleanup_policies.length === 0
-              ? t('common.none')
-              : repo.cleanup_policies.map((p) => p.name).join(', ')}
-          </Fact>
-          {repo.repo_type !== 'hosted' ? (
+          {settings ? (
+            <Fact label={t('repoForm.storage.quota')}>
+              {settings.quota_bytes === null ? (
+                t('repoForm.review.noQuota')
+              ) : (
+                <BytesText bytes={settings.quota_bytes} />
+              )}
+            </Fact>
+          ) : null}
+          {settings ? (
+            <Fact label={t('repoForm.policies.cleanup')}>
+              {settings.cleanup_policies.length === 0
+                ? t('common.none')
+                : settings.cleanup_policies.map((p) => p.name).join(', ')}
+            </Fact>
+          ) : null}
+          {settings && settings.repo_type !== 'hosted' ? (
             <Fact label={t('repoForm.policies.routingRule')}>
-              {repo.routing_rule?.name ?? t('common.none')}
+              {settings.routing_rule?.name ?? t('common.none')}
             </Fact>
           ) : null}
           <Fact label={t('repos.columns.created')}>
@@ -76,10 +85,8 @@ function Summary({ repo }: { repo: RepositoryView }) {
 function Usage({ repo }: { repo: RepositoryView }) {
   const stats = repo.stats
   const used = stats?.size_bytes ?? 0
-  const percent =
-    repo.quota_bytes !== null && repo.quota_bytes > 0
-      ? Math.min(100, Math.round((used / repo.quota_bytes) * 100))
-      : null
+  const quota = repo.quota_bytes ?? 0
+  const percent = quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : null
   return (
     <Card>
       <CardHeader>
@@ -121,9 +128,11 @@ function Usage({ repo }: { repo: RepositoryView }) {
   )
 }
 
+/** State of the upstream, for everyone who gets it; its address and credentials only with the settings. */
 function Upstream({ repo }: { repo: RepositoryView }) {
-  if (repo.proxy === null) return null
+  const proxy = repo.proxy ?? null
   const upstream = repo.upstream
+  if (proxy === null && upstream === null) return null
   return (
     <Card className="lg:col-span-3">
       <CardHeader>
@@ -131,9 +140,11 @@ function Upstream({ repo }: { repo: RepositoryView }) {
       </CardHeader>
       <CardContent className="space-y-3">
         <FactList>
-          <Fact label={t('repoForm.proxy.remoteUrl')} mono>
-            {repo.proxy.remote_url}
-          </Fact>
+          {proxy ? (
+            <Fact label={t('repoForm.proxy.remoteUrl')} mono>
+              {proxy.remote_url}
+            </Fact>
+          ) : null}
           <Fact label={t('repos.columns.status')}>
             {upstream ? <UpstreamBadge state={upstream.state} /> : t('common.unknown')}
           </Fact>
@@ -147,11 +158,13 @@ function Upstream({ repo }: { repo: RepositoryView }) {
               <RelativeTime value={upstream.last_checked_at} />
             </Fact>
           ) : null}
-          <Fact label={t('repoForm.proxy.credentials')}>
-            {repo.proxy.auth
-              ? t('repos.overview.credentialsAs', { username: repo.proxy.auth.username })
-              : t('repoForm.review.noCredentials')}
-          </Fact>
+          {proxy ? (
+            <Fact label={t('repoForm.proxy.credentials')}>
+              {proxy.auth
+                ? t('repos.overview.credentialsAs', { username: proxy.auth.username })
+                : t('repoForm.review.noCredentials')}
+            </Fact>
+          ) : null}
         </FactList>
         {upstream && upstream.state !== 'ok' ? (
           <Alert variant="warning">{t('repos.overview.serveStale')}</Alert>
@@ -163,9 +176,10 @@ function Upstream({ repo }: { repo: RepositoryView }) {
 
 function Members({ repo }: { repo: RepositoryView }) {
   const names = useQuery(repositoryNamesQuery)
-  if (repo.group === null) return null
+  const group = repo.group ?? null
+  if (group === null) return null
   const known = new Map((names.data?.items ?? []).map((r) => [r.name, r]))
-  const offline = repo.group.members.filter((m) => known.get(m)?.online === false)
+  const offline = group.members.filter((m) => known.get(m)?.online === false)
   return (
     <Card className="lg:col-span-3">
       <CardHeader>
@@ -174,7 +188,7 @@ function Members({ repo }: { repo: RepositoryView }) {
       <CardContent className="space-y-3">
         <p className="text-sm text-muted-foreground">{t('repos.overview.membersBody')}</p>
         <ol className="m-0 list-none divide-y divide-border p-0 text-sm">
-          {repo.group.members.map((member, index) => {
+          {group.members.map((member, index) => {
             const info = known.get(member)
             return (
               <li key={member} className="flex flex-wrap items-center gap-2 py-1.5">

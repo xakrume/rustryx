@@ -1,4 +1,5 @@
 import { delay, http, HttpResponse, type HttpHandler } from 'msw'
+import type { RepositoryWithSettings } from '@/api/repository-settings'
 import type { components } from '@/api/schema'
 import { ownComponents } from '@/features/components/mock-content'
 import { requireSession } from '@/mocks/auth-guard'
@@ -119,7 +120,7 @@ function reaches(start: string, target: string, seen = new Set<string>()): boole
   return (repo?.group?.members ?? []).some((member) => reaches(member, target, seen))
 }
 
-function buildView(body: RepositoryCreate): RepositoryView {
+function buildView(body: RepositoryCreate): RepositoryWithSettings {
   created += 1
   const format = MOCK_FORMATS.find((f) => f.format === body.format)
   const id = `0192f6c4-5a1e-7000-8000-${(0x100 + 1000 + created).toString(16).padStart(12, '0')}`
@@ -185,8 +186,8 @@ function buildView(body: RepositoryCreate): RepositoryView {
   }
 }
 
-function applyPatch(repo: RepositoryView, patch: RepositoryPatch): RepositoryView {
-  const next: RepositoryView = { ...repo, updated_at: nowIso() }
+function applyPatch(repo: RepositoryWithSettings, patch: RepositoryPatch): RepositoryWithSettings {
+  const next: RepositoryWithSettings = { ...repo, updated_at: nowIso() }
   if (patch.write_policy !== undefined) next.write_policy = patch.write_policy
   if (patch.allow_anonymous !== undefined) {
     next.allow_anonymous = patch.allow_anonymous
@@ -502,7 +503,7 @@ export const handlers: HttpHandler[] = [
       return problem(409, 'conflict', 'Only proxy repositories have an upstream')
     }
     const body = await readBody<{ blocked: boolean }>(request)
-    const next: RepositoryView = {
+    const next: RepositoryWithSettings = {
       ...repo,
       upstream: {
         ...repo.upstream,

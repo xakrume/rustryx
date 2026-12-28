@@ -142,6 +142,7 @@ pub(super) async fn callback(
                 success: false,
                 actor_name: "unknown",
                 actor_id: None,
+                target: None,
                 client_ip: client_ip(&parts),
                 detail: serde_json::json!({"code": error.code()}),
             })
@@ -213,6 +214,7 @@ async fn complete(
         success: true,
         actor_name: &principal.username,
         actor_id: principal.user_id,
+        target: None,
         client_ip: client_ip(parts),
         detail: serde_json::json!({"method": "oidc"}),
     })

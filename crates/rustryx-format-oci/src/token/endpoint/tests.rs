@@ -148,6 +148,21 @@ async fn refusals_have_the_registry_error_shape() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
+#[tokio::test]
+async fn an_expired_credential_is_a_401_that_asks_to_sign_in_again() {
+    let mut principal = Principal::new("alice", UserSource::Oidc, AuthMethod::OidcBearer);
+    principal.expires_at = Some(OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap());
+    let response = token_response(&service(), &principal, &TokenRequest::default(), false).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        response.headers()[header::WWW_AUTHENTICATE],
+        "Basic realm=\"rustryx\""
+    );
+    let body = json_of(response).await;
+    assert_eq!(body["errors"][0]["code"], "UNAUTHORIZED");
+    assert!(body.get("token").is_none());
+}
+
 #[test]
 fn the_request_reads_repeated_scopes_and_the_first_service() {
     let request = TokenRequest::from_urlencoded(

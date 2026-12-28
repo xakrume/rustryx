@@ -6,11 +6,12 @@
 //! [`crate::grouped`]; the routes that concern the caller and not the content (`ping`, `whoami`,
 //! login, audit) are answered the same on every repository type.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum_core::body::Body;
-use http::Response;
+use http::{Method, Response};
 use rustryx_core::model::{RepoFormat, RepoType, Repository};
 use rustryx_format_core::{
     ArtifactRequest, ErrorInfo, FormatContext, FormatError, FormatHandler, GroupIndexMerger,
@@ -110,6 +111,34 @@ fn path_rules() -> PathRules {
     }
 }
 
+/// The user a login request names in its URL, `None` for every other request.
+///
+/// `raw_path` is the path below the repository as [`RequestHead::path`] carries it. The
+/// composition root recognises the request whose body holds a password with this, through the same
+/// parser `classify` uses, so the two cannot disagree about what a login is.
+#[must_use]
+pub fn login_user(method: &Method, raw_path: &str) -> Option<String> {
+    if *method != Method::PUT {
+        return None;
+    }
+    let path = NormalizedPath::parse_with(raw_path, &path_rules()).ok()?;
+    match Route::parse(method, &path) {
+        Ok(Route::Login { user }) => Some(user),
+        _ => None,
+    }
+}
+
+/// What an audit record names in place of a logout path, which holds the token itself.
+const LOGOUT_AUDIT_PATH: &str = "-/user/token/[redacted]";
+
+fn names_a_token<'a>(segments: impl Iterator<Item = &'a str>) -> bool {
+    let segments: Vec<&str> = segments.filter(|segment| !segment.is_empty()).collect();
+    segments.first() == Some(&"-")
+        && segments
+            .windows(3)
+            .any(|window| matches!(window, ["user", "token", _]))
+}
+
 #[async_trait]
 impl FormatHandler for NpmHandler {
     fn formats(&self) -> &'static [RepoFormat] {
@@ -155,6 +184,23 @@ impl FormatHandler for NpmHandler {
         }
     }
 
+    /// Whatever the method: a mistyped logout holds the token as well. The raw text is looked at
+    /// next to the decoded one, because a path that does not decode is recorded too.
+    fn audit_path<'a>(&self, path: &'a str) -> Cow<'a, str> {
+        // No package name starts with either character, so ordinary requests stop here.
+        if !path.trim_start_matches('/').starts_with(['-', '%']) {
+            return Cow::Borrowed(path);
+        }
+        let holds_token = names_a_token(path.split('/'))
+            || NormalizedPath::parse_with(path, &path_rules())
+                .is_ok_and(|path| names_a_token(path.segments()));
+        if holds_token {
+            Cow::Borrowed(LOGOUT_AUDIT_PATH)
+        } else {
+            Cow::Borrowed(path)
+        }
+    }
+
     fn group_merge(&self) -> Option<&dyn GroupIndexMerger> {
         Some(&self.merger)
     }
@@ -165,5 +211,76 @@ impl FormatHandler for NpmHandler {
 
     fn render_error(&self, error: &FormatError, info: &ErrorInfo<'_>) -> Response<Body> {
         respond::render_error(error, info)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "ryx_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
+
+    #[test]
+    fn a_login_is_recognised_by_method_and_path() {
+        for path in [
+            "-/user/org.couchdb.user:alice",
+            "-/user/org.couchdb.user%3Aalice",
+            "/-/user/org.couchdb.user:alice",
+        ] {
+            assert_eq!(
+                login_user(&Method::PUT, path).as_deref(),
+                Some("alice"),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn must_not_take_another_request_for_a_login() {
+        assert_eq!(
+            login_user(&Method::GET, "-/user/org.couchdb.user:alice"),
+            None
+        );
+        for path in [
+            "",
+            "demo",
+            "-/user/alice",
+            "-/user/org.couchdb.user:",
+            "-/user/org.couchdb.user:alice/more",
+            "-/user/token/abc",
+            "../-/user/org.couchdb.user:alice",
+        ] {
+            assert_eq!(login_user(&Method::PUT, path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn must_not_let_an_audit_record_name_the_token_of_a_logout() {
+        let handler = NpmHandler::new();
+        for path in [
+            format!("-/user/token/{TOKEN}"),
+            format!("/-/user/token/{TOKEN}"),
+            format!("-//user//token/{TOKEN}"),
+            format!("-/user/token/{TOKEN}/more"),
+            format!("%2d/us%65r/token/{TOKEN}"),
+            format!("-/user%2ftoken%2f{TOKEN}"),
+            format!("-/user/token/{TOKEN}%00"),
+        ] {
+            assert_eq!(handler.audit_path(&path), LOGOUT_AUDIT_PATH, "{path}");
+        }
+    }
+
+    #[test]
+    fn an_audit_record_names_every_other_path_as_it_is() {
+        let handler = NpmHandler::new();
+        for path in [
+            "demo/-/demo-1.0.0.tgz",
+            "@scope%2fname",
+            "-/whoami",
+            "-/user/org.couchdb.user:alice",
+            "user/token",
+        ] {
+            assert_eq!(handler.audit_path(path), path);
+        }
     }
 }

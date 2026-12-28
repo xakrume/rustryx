@@ -24,8 +24,8 @@ use tower::ServiceExt;
 
 use super::{DashboardDeps, DashboardModule};
 
-const ADMIN: &str = "Basic YWRtaW46eA==";
-const READER: &str = "Basic cmVhZGVyOng=";
+pub(super) const ADMIN: &str = "Basic YWRtaW46eA==";
+pub(super) const READER: &str = "Basic cmVhZGVyOng=";
 
 /// The time of every request.
 const NOW: OffsetDateTime = datetime!(2026-12-06 06:00 UTC);
@@ -122,8 +122,17 @@ async fn app() -> axum::Router {
     app_with(Node::default()).await
 }
 
-/// One raw repository that holds a 100 byte file, one audit event, and the tokens of `node`.
 async fn app_with(node: Node) -> axum::Router {
+    let store = stocked(&node.tokens).await;
+    let deps = DashboardDeps {
+        base_url_configured: node.base_url_configured,
+        ..deps(&store)
+    };
+    serve(deps, node.admin_id)
+}
+
+/// One raw repository that holds a 100 byte file, one audit event, and `tokens`.
+pub(super) async fn stocked(tokens: &[ApiToken]) -> MemStore {
     let store = MemStore::with_builtin_roles().with_default_blob_store();
     let repo = repository("raw-hosted", RepoFormat::Raw, RepoType::Hosted);
     RepositoryRepo::create(&store, &repo).await.expect("repo");
@@ -140,32 +149,43 @@ async fn app_with(node: Node) -> axum::Router {
     )
     .await
     .expect("audit");
-    for token in &node.tokens {
+    for token in tokens {
         TokenRepo::create(&store, token).await.expect("token");
     }
-    let gate = Arc::new(Gate);
-    let module = DashboardModule::new(DashboardDeps {
-        repositories: Arc::new(store.clone()),
-        blob_stores: Arc::new(store.clone()),
-        blobs: Arc::new(store.clone()),
-        audit: Arc::new(store.clone()),
-        tokens: Arc::new(store),
-        rbac: gate.clone(),
+    store
+}
+
+/// Every port of the summary over `store`.
+pub(super) fn deps(store: &MemStore) -> DashboardDeps {
+    let shared = || Arc::new(store.clone());
+    DashboardDeps {
+        repositories: shared(),
+        blob_stores: shared(),
+        blobs: shared(),
+        audit: shared(),
+        tokens: shared(),
+        rbac: Arc::new(Gate),
         clock: Arc::new(FixedClock::new(NOW)),
-        base_url_configured: node.base_url_configured,
-    });
+        base_url_configured: false,
+    }
+}
+
+/// The summary route over `deps`. The administrator has the account `admin_id`.
+pub(super) fn serve(deps: DashboardDeps, admin_id: Option<UserId>) -> axum::Router {
     let mut settings = ApiSettings::default();
     settings.require_https = false;
     let state = AppState::unwired()
         .with_settings(settings)
-        .with_authenticator(Arc::new(TwoAccounts {
-            admin_id: node.admin_id,
-        }))
-        .with_rbac(gate);
+        .with_authenticator(Arc::new(TwoAccounts { admin_id }))
+        .with_rbac(deps.rbac.clone());
+    let module = DashboardModule::new(deps);
     RouterBuilder::new(state).module(Arc::new(module)).build()
 }
 
-async fn summary(router: &axum::Router, authorization: Option<&str>) -> (StatusCode, Value) {
+pub(super) async fn summary(
+    router: &axum::Router,
+    authorization: Option<&str>,
+) -> (StatusCode, Value) {
     let mut request = http::Request::builder().uri("/api/v1/dashboard/summary");
     if let Some(value) = authorization {
         request = request.header("authorization", value);

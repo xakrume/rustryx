@@ -2,7 +2,27 @@ import { configure, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
+import type { components } from '@/api/schema'
+import { repositories } from '@/mocks/store'
 import { renderApp } from '@/test/utils'
+
+type Summary = components['schemas']['DashboardSummary']
+
+const UNAVAILABLE = 'This part could not be loaded. The server log names the cause.'
+
+/** The summary of an administrator on a node where every widget was read. */
+const HEALTHY: Summary = {
+  public_only: false,
+  repositories: { total: 2, offline: 0, by_format: { npm: 2 }, by_type: { hosted: 2 } },
+  storage: [{ blob_store: 'fast', used_bytes: 1, quota_bytes: null, health: 'ok' }],
+  recent_activity: [],
+  failed_tasks: [],
+  setup_checklist: [{ id: 'create_token', done: false, link: '/me/tokens' }],
+  degraded: false,
+}
+
+const answer = (summary: Partial<Summary>) =>
+  http.get('/api/v1/dashboard/summary', () => HttpResponse.json({ ...HEALTHY, ...summary }))
 
 // The first renders of a file are slow when many test files run at once.
 configure({ asyncUtilTimeout: 10_000 })
@@ -15,6 +35,14 @@ describe('dashboard', () => {
     expect(await main.findByRole('heading', { name: 'Repositories' })).toBeInTheDocument()
     expect(main.queryByRole('heading', { name: 'Storage' })).not.toBeInTheDocument()
     expect(main.queryByRole('heading', { name: 'Recent activity' })).not.toBeInTheDocument()
+  })
+
+  it('must_not_count_a_repository_closed_to_anonymous_callers_for_an_anonymous_visitor', async () => {
+    const open = repositories.filter((r) => r.allow_anonymous).length
+    expect(open).toBeLessThan(repositories.length)
+    renderApp('/')
+    const main = within(await screen.findByRole('main'))
+    expect(await main.findByRole('link', { name: `${open} repositories` })).toBeInTheDocument()
   })
 
   it('shows an administrator storage, setup steps and recent activity', async () => {
@@ -132,7 +160,9 @@ describe('dashboard', () => {
       ],
     })
     const main = within(await screen.findByRole('main'))
-    expect(await main.findByText('Some system checks are not healthy.')).toBeInTheDocument()
+    expect(
+      await main.findByText('Some parts of this page could not be loaded.'),
+    ).toBeInTheDocument()
     expect(main.getByRole('link', { name: 'View status' })).toHaveAttribute(
       'href',
       '/admin/system/status',
@@ -144,5 +174,52 @@ describe('dashboard', () => {
       '95',
     )
     expect(main.getByText(/\(95%\)/)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['Storage', { storage: null }],
+    ['Setup checklist', { setup_checklist: null }],
+    ['Recent activity', { recent_activity: null }],
+  ] as const)('says that %s could not be loaded and keeps the other cards', async (name, lost) => {
+    renderApp('/', { user: 'admin', overrides: [answer({ ...lost, degraded: true })] })
+    const main = within(await screen.findByRole('main'))
+    expect(
+      await main.findByText('Some parts of this page could not be loaded.'),
+    ).toBeInTheDocument()
+    expect(main.getAllByText(UNAVAILABLE)).toHaveLength(1)
+    expect(main.queryByText('No recent activity.') === null).toBe(name === 'Recent activity')
+    expect(main.getByRole('link', { name: '2 repositories' })).toBeInTheDocument()
+    // One heading each: the failed card carries its own title, not that of a neighbour.
+    for (const other of ['Storage', 'Setup checklist', 'Recent activity']) {
+      expect(main.getByRole('heading', { name: other })).toBeInTheDocument()
+    }
+  })
+
+  it('must_not_call_a_card_the_caller_may_not_see_failed', async () => {
+    renderApp('/', {
+      user: 'alice',
+      overrides: [
+        answer({
+          storage: null,
+          recent_activity: null,
+          failed_tasks: null,
+          setup_checklist: null,
+          degraded: null,
+        }),
+      ],
+    })
+    const main = within(await screen.findByRole('main'))
+    expect(await main.findByRole('link', { name: '2 repositories' })).toBeInTheDocument()
+    expect(main.queryByText(UNAVAILABLE)).not.toBeInTheDocument()
+    expect(main.queryByRole('heading', { name: 'Storage' })).not.toBeInTheDocument()
+    expect(main.queryByRole('heading', { name: 'Recent activity' })).not.toBeInTheDocument()
+  })
+
+  it('must_not_show_a_finished_checklist_as_failed', async () => {
+    renderApp('/', { user: 'admin', overrides: [answer({ setup_checklist: [] })] })
+    const main = within(await screen.findByRole('main'))
+    expect(await main.findByRole('heading', { name: 'Storage' })).toBeInTheDocument()
+    expect(main.queryByRole('heading', { name: 'Setup checklist' })).not.toBeInTheDocument()
+    expect(main.queryByText(UNAVAILABLE)).not.toBeInTheDocument()
   })
 })

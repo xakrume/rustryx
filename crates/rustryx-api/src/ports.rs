@@ -1,4 +1,4 @@
-//! Ports of the cookie session and the SSO login.
+//! Ports of the cookie session, the SSO login and the credentials of an account.
 //!
 //! `rustryx-api` depends on `rustryx-core` only. Everything that needs the token service or
 //! the Keycloak client of `rustryx-auth` is a trait here, implemented by an adapter in the
@@ -6,10 +6,10 @@
 //! build, and it is also the seam where the missing pieces of the SSO session (the refresh
 //! token) plug in later without touching the HTTP layer.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use rustryx_core::error::AuthError;
+use rustryx_core::error::{AuthError, DomainError};
 use rustryx_core::ids::UserId;
 use rustryx_core::secret::Secret;
 use time::OffsetDateTime;
@@ -62,7 +62,7 @@ pub struct IssuedSession {
     pub token: Secret,
     /// The token id (`tid`), needed to revoke this one session.
     pub tid: String,
-    /// `iat`.
+    /// When it was issued, in whole microseconds. The `iat` of the token is its second.
     pub issued_at: OffsetDateTime,
     /// `exp`.
     pub expires_at: OffsetDateTime,
@@ -107,6 +107,83 @@ pub trait SessionIssuer: Send + Sync {
         tid: &str,
         until: OffsetDateTime,
     ) -> Result<(), AuthError>;
+
+    /// Whether what was good for `user_id` at `good_at` is good still: the account exists and is
+    /// enabled, its sessions were not ended after `good_at`, and the token `tid` was not revoked.
+    /// Cancel safe.
+    ///
+    /// `good_at` is a time at which the credential behind the question was good, in whole
+    /// microseconds: the issue time of a token that is to be renewed, or the time before the
+    /// password of a login was checked. Sessions that were ended at `good_at` itself do not count,
+    /// as they do not for a token issued at that time.
+    ///
+    /// Read from the store, never from a cache: the caller asks because the sessions may have been
+    /// ended while its request was running.
+    ///
+    /// # Errors
+    /// The store could not be read. Nothing is known then.
+    async fn is_live(
+        &self,
+        user_id: UserId,
+        tid: &str,
+        good_at: OffsetDateTime,
+    ) -> Result<bool, AuthError>;
+}
+
+/// Why a new password breaks the policy: a field error without the password in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PasswordRefusal {
+    /// Stable code of the field error.
+    pub code: &'static str,
+    /// Text for the user.
+    pub message: &'static str,
+}
+
+impl PasswordRefusal {
+    /// Builds the answer of [`AccountSecurity::check_new_password`].
+    #[must_use]
+    pub const fn new(code: &'static str, message: &'static str) -> Self {
+        Self { code, message }
+    }
+}
+
+/// Changes the password of a local account and ends the sessions of any account.
+///
+/// Verifying the current password is not part of it: that goes through the authentication chain
+/// ([`verify_body_password`](crate::verify_body_password)), which counts failures.
+#[async_trait]
+pub trait AccountSecurity: Send + Sync {
+    /// The policy for a new password. Cheap: nothing is hashed.
+    ///
+    /// # Errors
+    /// The rule the password breaks.
+    fn check_new_password(&self, password: &Secret) -> Result<(), PasswordRefusal>;
+
+    /// Hashes `new_password` and stores it, and ends every session of the account in the same
+    /// step, while the stored hash is still `verified_hash`: the one that was read BEFORE the
+    /// current password was verified. `false` means that it was replaced in between, and nothing
+    /// was changed. `deadline` bounds the wait for a hashing permit.
+    ///
+    /// Every node must refuse the old password and the old sessions from its next request on, so
+    /// an implementation also drops the cached principals of the account (see
+    /// [`SessionIssuer::revoke`]). A session issued after this call returned is accepted.
+    ///
+    /// # Errors
+    /// Nothing was changed: the store or the hashing failed, or the account does not exist.
+    async fn change_password(
+        &self,
+        user_id: UserId,
+        verified_hash: &Secret,
+        new_password: &Secret,
+        deadline: Instant,
+    ) -> Result<bool, DomainError>;
+
+    /// Ends every session of the account on every node. API tokens are not sessions and stay.
+    ///
+    /// # Errors
+    /// The store failed.
+    async fn end_sessions(&self, user_id: UserId) -> Result<(), DomainError>;
 }
 
 /// Why a login redirect could not start, or the pieces to send.

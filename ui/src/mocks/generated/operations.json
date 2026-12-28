@@ -1337,36 +1337,12 @@
       "name": "maven-releases",
       "format": "maven2",
       "repo_type": "hosted",
-      "blob_store_id": "0192f6c4-5a1e-7000-8000-000000000029",
       "write_policy": "allow_once",
       "allow_anonymous": false,
       "online": true,
-      "quota_bytes": null,
-      "cleanup_policy_ids": [
-       "0192f6c4-5a1e-7000-8000-00000000006f"
-      ],
-      "routing_rule_id": null,
-      "proxy": null,
-      "group": null,
-      "format_config": {
-       "version_policy": "release",
-       "layout_policy": "strict"
-      },
       "created_at": "2026-10-20T07:02:11Z",
       "updated_at": "2026-10-24T09:15:30Z",
-      "blob_store": {
-       "id": "0192f6c4-5a1e-7000-8000-000000000029",
-       "name": "default",
-       "kind": "local"
-      },
       "url": "https://repo.example.org/repository/maven-releases/",
-      "cleanup_policies": [
-       {
-        "id": "0192f6c4-5a1e-7000-8000-00000000006f",
-        "name": "maven-old-snapshots"
-       }
-      ],
-      "routing_rule": null,
       "stats": {
        "component_count": 1240,
        "asset_count": 5310,
@@ -1466,8 +1442,8 @@
      "browse": true,
      "read": true,
      "write": true,
-     "delete": false,
-     "admin": false
+     "delete": true,
+     "admin": true
     },
     "upstream": null,
     "anonymous_effective": false
@@ -1538,8 +1514,8 @@
      "browse": true,
      "read": true,
      "write": true,
-     "delete": false,
-     "admin": false
+     "delete": true,
+     "admin": true
     },
     "upstream": null,
     "anonymous_effective": false
@@ -1611,8 +1587,8 @@
      "browse": true,
      "read": true,
      "write": true,
-     "delete": false,
-     "admin": false
+     "delete": true,
+     "admin": true
     },
     "upstream": null,
     "anonymous_effective": false
@@ -1701,8 +1677,8 @@
      "browse": true,
      "read": true,
      "write": true,
-     "delete": false,
-     "admin": false
+     "delete": true,
+     "admin": true
     },
     "upstream": null,
     "anonymous_effective": false
@@ -2267,7 +2243,6 @@
     "uploader": null,
     "blob": {
      "id": "0192f6c4-5a1e-7000-8000-00000000005c",
-     "blob_store": "default",
      "key": null
     },
     "blob_state": "unknown"
@@ -3370,7 +3345,7 @@
       "link": "/me/tokens"
      }
     ],
-    "degraded": true
+    "degraded": false
    }
   },
   {
@@ -3604,36 +3579,12 @@
       "name": "maven-releases",
       "format": "maven2",
       "repo_type": "hosted",
-      "blob_store_id": "0192f6c4-5a1e-7000-8000-000000000029",
       "write_policy": "allow_once",
       "allow_anonymous": false,
       "online": true,
-      "quota_bytes": null,
-      "cleanup_policy_ids": [
-       "0192f6c4-5a1e-7000-8000-00000000006f"
-      ],
-      "routing_rule_id": null,
-      "proxy": null,
-      "group": null,
-      "format_config": {
-       "version_policy": "release",
-       "layout_policy": "strict"
-      },
       "created_at": "2026-10-20T07:02:11Z",
       "updated_at": "2026-10-24T09:15:30Z",
-      "blob_store": {
-       "id": "0192f6c4-5a1e-7000-8000-000000000029",
-       "name": "default",
-       "kind": "local"
-      },
       "url": "https://repo.example.org/repository/maven-releases/",
-      "cleanup_policies": [
-       {
-        "id": "0192f6c4-5a1e-7000-8000-00000000006f",
-        "name": "maven-old-snapshots"
-       }
-      ],
-      "routing_rule": null,
       "stats": {
        "component_count": 1240,
        "asset_count": 5310,
@@ -6636,6 +6587,16 @@
    "path": "/api/v1/me"
   },
   {
+   "operationId": "changeMyPassword",
+   "method": "put",
+   "path": "/api/v1/me/password"
+  },
+  {
+   "operationId": "signOutEverywhere",
+   "method": "post",
+   "path": "/api/v1/me/actions/sign-out-everywhere"
+  },
+  {
    "operationId": "listMyTokens",
    "method": "get",
    "path": "/api/v1/me/tokens"
@@ -6646,9 +6607,29 @@
    "path": "/api/v1/me/tokens"
   },
   {
+   "operationId": "revokeMyToken",
+   "method": "post",
+   "path": "/api/v1/me/tokens/{token_id}/actions/revoke"
+  },
+  {
+   "operationId": "listApiTokens",
+   "method": "get",
+   "path": "/api/v1/api-tokens"
+  },
+  {
    "operationId": "createRobotToken",
    "method": "post",
    "path": "/api/v1/api-tokens"
+  },
+  {
+   "operationId": "getApiToken",
+   "method": "get",
+   "path": "/api/v1/api-tokens/{token_id}"
+  },
+  {
+   "operationId": "revokeApiToken",
+   "method": "post",
+   "path": "/api/v1/api-tokens/{token_id}/actions/revoke"
   },
   {
    "operationId": "listUsers",
@@ -6669,6 +6650,46 @@
    "operationId": "listContentSelectors",
    "method": "get",
    "path": "/api/v1/content-selectors"
+  },
+  {
+   "operationId": "createContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors"
+  },
+  {
+   "operationId": "validateContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors/validate"
+  },
+  {
+   "operationId": "testContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors/test"
+  },
+  {
+   "operationId": "previewContentSelector",
+   "method": "post",
+   "path": "/api/v1/content-selectors/preview"
+  },
+  {
+   "operationId": "getSelectorLanguage",
+   "method": "get",
+   "path": "/api/v1/content-selectors/language"
+  },
+  {
+   "operationId": "getContentSelector",
+   "method": "get",
+   "path": "/api/v1/content-selectors/{selector_id}"
+  },
+  {
+   "operationId": "updateContentSelector",
+   "method": "put",
+   "path": "/api/v1/content-selectors/{selector_id}"
+  },
+  {
+   "operationId": "deleteContentSelector",
+   "method": "delete",
+   "path": "/api/v1/content-selectors/{selector_id}"
   },
   {
    "operationId": "listIdpGroupMappings",
@@ -7018,42 +7039,6 @@
  ],
  "deferred": [
   {
-   "operationId": "changeMyPassword",
-   "method": "put",
-   "path": "/api/v1/me/password",
-   "issue": 61
-  },
-  {
-   "operationId": "signOutEverywhere",
-   "method": "post",
-   "path": "/api/v1/me/actions/sign-out-everywhere",
-   "issue": 61
-  },
-  {
-   "operationId": "revokeMyToken",
-   "method": "post",
-   "path": "/api/v1/me/tokens/{token_id}/actions/revoke",
-   "issue": 61
-  },
-  {
-   "operationId": "listApiTokens",
-   "method": "get",
-   "path": "/api/v1/api-tokens",
-   "issue": 61
-  },
-  {
-   "operationId": "getApiToken",
-   "method": "get",
-   "path": "/api/v1/api-tokens/{token_id}",
-   "issue": 61
-  },
-  {
-   "operationId": "revokeApiToken",
-   "method": "post",
-   "path": "/api/v1/api-tokens/{token_id}/actions/revoke",
-   "issue": 61
-  },
-  {
    "operationId": "createUser",
    "method": "post",
    "path": "/api/v1/users",
@@ -7148,54 +7133,6 @@
    "method": "get",
    "path": "/api/v1/roles/{role_id}/effective-privileges",
    "issue": 60
-  },
-  {
-   "operationId": "createContentSelector",
-   "method": "post",
-   "path": "/api/v1/content-selectors",
-   "issue": 63
-  },
-  {
-   "operationId": "validateContentSelector",
-   "method": "post",
-   "path": "/api/v1/content-selectors/validate",
-   "issue": 63
-  },
-  {
-   "operationId": "testContentSelector",
-   "method": "post",
-   "path": "/api/v1/content-selectors/test",
-   "issue": 63
-  },
-  {
-   "operationId": "previewContentSelector",
-   "method": "post",
-   "path": "/api/v1/content-selectors/preview",
-   "issue": 63
-  },
-  {
-   "operationId": "getSelectorLanguage",
-   "method": "get",
-   "path": "/api/v1/content-selectors/language",
-   "issue": 63
-  },
-  {
-   "operationId": "getContentSelector",
-   "method": "get",
-   "path": "/api/v1/content-selectors/{selector_id}",
-   "issue": 63
-  },
-  {
-   "operationId": "updateContentSelector",
-   "method": "put",
-   "path": "/api/v1/content-selectors/{selector_id}",
-   "issue": 63
-  },
-  {
-   "operationId": "deleteContentSelector",
-   "method": "delete",
-   "path": "/api/v1/content-selectors/{selector_id}",
-   "issue": 63
   },
   {
    "operationId": "createIdpGroupMapping",

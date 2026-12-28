@@ -1,8 +1,10 @@
 import { http, HttpResponse, type HttpHandler } from 'msw'
 import type { TokenRecord } from '@/features/roles/mock-seed'
 import {
+  etagOf,
   handle,
   invalidInput,
+  jsonWithEtag,
   MockProblem,
   pageResponse,
   readJson,
@@ -35,38 +37,64 @@ function mockSecret(): string {
   return `ryx_${out}`
 }
 
+const OWN_LIST_PARAMETERS = ['limit', 'after', 'state']
+
 function listTokens(request: Request, owner: string | null): Response {
   const url = new URL(request.url)
+  // The own list has no owner to choose, so a filter of the administrators' list is refused.
+  if (
+    owner !== null &&
+    [...url.searchParams.keys()].some((k) => !OWN_LIST_PARAMETERS.includes(k))
+  ) {
+    throw new MockProblem(400, 'invalid_query', 'The query has an unknown parameter')
+  }
   const state = url.searchParams.get('state')
   const kind = url.searchParams.get('kind')
   const neverUsed = url.searchParams.get('never_used')
   const expiringBefore = url.searchParams.get('expiring_before')
+  const projectId = url.searchParams.get('project_id')
   const ownerId = owner ?? url.searchParams.get('owner_id')
   const items = identity()
     .tokens.filter((t) => ownerId === null || t.user_id === ownerId)
     .filter((t) => state === null || tokenState(t) === state)
     .filter((t) => kind === null || t.kind === kind)
+    // Personal tokens belong to no project.
+    .filter(() => projectId === null)
     .filter((t) => neverUsed !== 'true' || t.last_used_at === null)
     .filter(
       (t) =>
         expiringBefore === null ||
         (t.expires_at !== null && Date.parse(t.expires_at) < Date.parse(expiringBefore)),
     )
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
     .map(tokenView)
   return pageResponse(slice(items, url, { defaultLimit: 100 }))
 }
 
-function revoke(tokenId: string, owner: string | null): TokenRecord {
+function findToken(tokenId: string, owner: string | null): TokenRecord {
   const token = identity().tokens.find(
     (t) => t.id === tokenId && (owner === null || t.user_id === owner),
   )
   if (!token) throw new MockProblem(404, 'api_token_not_found', 'The token does not exist')
-  // Idempotent: revoking a revoked token answers 200 again with the same record.
-  const next = token.revoked_at === null ? { ...token, revoked_at: isoNow() } : token
-  commit({ tokens: identity().tokens.map((t) => (t.id === token.id ? next : t)) })
-  return next
+  return token
 }
+
+/** Idempotent: revoking a revoked token answers 200 again with the same record, unaudited. */
+function revoke(caller: Parameters<typeof audit>[0], token: TokenRecord): Response {
+  if (token.revoked_at !== null) return HttpResponse.json(tokenView(token))
+  const next = { ...token, revoked_at: isoNow() }
+  commit({ tokens: identity().tokens.map((t) => (t.id === token.id ? next : t)) })
+  audit(caller, {
+    kind: 'token_change',
+    action: 'token.revoke',
+    target: token.id,
+    detail: { name: token.name },
+  })
+  return HttpResponse.json(tokenView(next))
+}
+
+const etagOfToken = (t: TokenRecord): string =>
+  etagOf([t.name, t.scopes, t.expires_at, t.revoked_at])
 
 /** Stateful mock of personal and administrator token endpoints. The secret is returned once. */
 export const handlers: HttpHandler[] = [
@@ -133,22 +161,25 @@ export const handlers: HttpHandler[] = [
   ),
 
   http.post('/api/v1/me/tokens/:tokenId/actions/revoke', ({ request, params }) =>
-    handle(request, { feature: 'tokens', admin: false }, (caller) => {
-      const token = revoke(String(params.tokenId), caller.userId ?? 'none')
-      audit(caller, { kind: 'token_change', action: 'token.revoke', target: token.name })
-      return HttpResponse.json(tokenView(token))
-    }),
+    handle(request, { feature: 'tokens', admin: false }, (caller) =>
+      revoke(caller, findToken(String(params.tokenId), caller.userId ?? 'none')),
+    ),
   ),
 
   http.get('/api/v1/api-tokens', ({ request }) =>
     handle(request, { feature: 'tokens' }, () => listTokens(request, null)),
   ),
 
-  http.post('/api/v1/api-tokens/:tokenId/actions/revoke', ({ request, params }) =>
-    handle(request, { feature: 'tokens' }, (caller) => {
-      const token = revoke(String(params.tokenId), null)
-      audit(caller, { kind: 'token_change', action: 'token.revoke', target: token.name })
-      return HttpResponse.json(tokenView(token))
+  http.get('/api/v1/api-tokens/:tokenId', ({ request, params }) =>
+    handle(request, { feature: 'tokens' }, () => {
+      const token = findToken(String(params.tokenId), null)
+      return jsonWithEtag(tokenView(token), etagOfToken(token))
     }),
+  ),
+
+  http.post('/api/v1/api-tokens/:tokenId/actions/revoke', ({ request, params }) =>
+    handle(request, { feature: 'tokens' }, (caller) =>
+      revoke(caller, findToken(String(params.tokenId), null)),
+    ),
   ),
 ]

@@ -214,6 +214,15 @@ impl SessionIssuer for Hanging {
     async fn revoke(&self, _: UserId, _: &str, _: OffsetDateTime) -> Result<(), AuthError> {
         std::future::pending().await
     }
+
+    async fn is_live(
+        &self,
+        user_id: UserId,
+        tid: &str,
+        issued_at: OffsetDateTime,
+    ) -> Result<bool, AuthError> {
+        self.0.is_live(user_id, tid, issued_at).await
+    }
 }
 
 #[tokio::test(start_paused = true)]

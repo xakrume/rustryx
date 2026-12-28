@@ -187,10 +187,7 @@ pub(super) async fn node(anonymous: bool) -> Node {
         rbac,
         OciConfig::default(),
     );
-    let login = Arc::new(RegistryLogin::new(
-        registry_tokens.clone(),
-        Arc::new(store.clone()),
-    ));
+    let login = Arc::new(RegistryLogin::in_memory(&registry_tokens, &store));
     let artifacts = ArtifactModule::new(
         engine,
         Arc::new(store.clone()),

@@ -1,10 +1,9 @@
 //! `/api/v1/repositories` and `GET /api/v1/blob-stores`.
 //!
-//! The list omits a repository the caller may not browse. Creating one needs
+//! The list omits a repository of which the caller may browse nothing. Creating one needs
 //! `nx-admin`. A taken name is `409 already_exists`. An unknown blob store, a
 //! missing member or a member of another format is `400`, never `404`.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::Json;
@@ -25,19 +24,21 @@ use rustryx_core::model::{
 };
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AuditSink, BlobRepo, BlobStoreRepo, Clock, ComponentRepo, ContentStats, RbacChecker,
-    RepositoryRepo, ScanRepo,
+    AuditSink, BlobRepo, BlobStoreRepo, Clock, ComponentRepo, RbacChecker, RepositoryRepo, ScanRepo,
 };
-use rustryx_core::scan::RepositoryHealth;
 use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::mutation_audit::{AuditedCaller, Change};
+use super::visibility::{Sight, sight};
 
+mod listing;
+mod numbers;
 mod stores;
 mod view;
 
+use numbers::Counted;
 pub(super) use view::{RepositoryView, RepositoryViews};
 
 /// Public URL and upstream rules the repository routes need.
@@ -179,6 +180,8 @@ struct ListQuery {
     include: Option<String>,
     #[serde(default)]
     kind: Option<String>,
+    #[serde(default)]
+    blob_store: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -238,25 +241,20 @@ async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Page<RepositoryView>>, ApiError> {
     let origin = api.views.public_origin(&headers)?;
-    let (rows, next) = visible(&api, &principal, &query).await?;
-    let with_stats = wants_stats(&query);
-    let health = if with_stats {
-        health_by_id(&api).await?
+    let (rows, next) = listing::visible(&api, &principal, &query).await?;
+    let counted = if wants_stats(&query) {
+        Some(Counted::of(&api, &rows).await?)
     } else {
-        HashMap::new()
-    };
-    let content = if with_stats {
-        content_by_id(&api, &rows).await?
-    } else {
-        HashMap::new()
+        None
     };
     let mut items = Vec::with_capacity(rows.len());
-    for repository in &rows {
-        let row = health.get(&repository.id);
-        let counted = content.get(&repository.id).copied().unwrap_or_default();
+    for (repository, sight) in &rows {
+        let numbers = counted
+            .as_ref()
+            .map(|counted| counted.numbers(repository.id));
         items.push(
             api.views
-                .view(&principal, repository, &origin, with_stats, row, counted)
+                .view(&principal, repository, *sight, &origin, numbers)
                 .await?,
         );
     }
@@ -275,19 +273,13 @@ async fn get_one(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let origin = api.views.public_origin(&headers)?;
-    let repository = load_visible(&api, &principal, &path.name).await?;
-    let health = health_by_id(&api).await?;
-    let content = content_by_id(&api, std::slice::from_ref(&repository)).await?;
+    let row = load_visible(&api, &principal, &path.name).await?;
+    let counted = Counted::of(&api, std::slice::from_ref(&row)).await?;
+    let (repository, sight) = row;
+    let numbers = Some(counted.numbers(repository.id));
     let body = api
         .views
-        .view(
-            &principal,
-            &repository,
-            &origin,
-            true,
-            health.get(&repository.id),
-            content.get(&repository.id).copied().unwrap_or_default(),
-        )
+        .view(&principal, &repository, sight, &origin, numbers)
         .await?;
     let mut response = Json(body).into_response();
     let etag = format!("\"{}\"", repository.updated_at.unix_timestamp());
@@ -322,16 +314,11 @@ async fn create(
     caller
         .record(api.audit.as_ref(), api.clock.now(), change)
         .await?;
+    // Only an administrator gets here.
+    let principal = caller.principal();
     let body = api
         .views
-        .view(
-            caller.principal(),
-            &repository,
-            &origin,
-            false,
-            None,
-            ContentStats::default(),
-        )
+        .view(principal, &repository, Sight::Whole, &origin, None)
         .await?;
     let mut response = (http::StatusCode::CREATED, Json(body)).into_response();
     let location = format!("/api/v1/repositories/{}", repository.name);
@@ -348,87 +335,15 @@ fn wants_stats(query: &ListQuery) -> bool {
         .is_some_and(|value| value.split(',').any(|part| part.trim() == "stats"))
 }
 
-async fn visible(
-    api: &RepoApi,
-    principal: &Principal,
-    query: &ListQuery,
-) -> Result<(Vec<Repository>, Option<String>), ApiError> {
-    let mut rows = api.repositories.list().await?;
-    rows.retain(|repository| matches_query(repository, query));
-    let mut kept = Vec::new();
-    for repository in rows {
-        if api.views.may_browse(principal, &repository).await? {
-            kept.push(repository);
-        }
-    }
-    sort_rows(&mut kept, query.sort.as_deref())?;
-    page(kept, query)
-}
-
-fn matches_query(repository: &Repository, query: &ListQuery) -> bool {
-    if query
-        .format
-        .is_some_and(|format| repository.format != format)
-        || query
-            .repo_type
-            .is_some_and(|kind| repository.repo_type != kind)
-        || query
-            .online
-            .is_some_and(|online| repository.online != online)
-    {
-        return false;
-    }
-    query.q.as_ref().is_none_or(|needle| {
-        repository
-            .name
-            .as_str()
-            .to_ascii_lowercase()
-            .contains(&needle.to_ascii_lowercase())
-    })
-}
-
-fn sort_rows(rows: &mut [Repository], sort: Option<&str>) -> Result<(), ApiError> {
-    match sort.unwrap_or("name") {
-        "name" => rows.sort_by(|left, right| left.name.cmp(&right.name)),
-        "-name" => rows.sort_by(|left, right| right.name.cmp(&left.name)),
-        "created_at" => rows.sort_by_key(|repository| repository.created_at),
-        "-created_at" => rows.sort_by_key(|repository| std::cmp::Reverse(repository.created_at)),
-        _ => {
-            return Err(ApiError::bad_request(
-                "invalid_query",
-                "sort must be name, -name, created_at or -created_at",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn page(
-    mut rows: Vec<Repository>,
-    query: &ListQuery,
-) -> Result<(Vec<Repository>, Option<String>), ApiError> {
-    let limit = usize::try_from(query.limit.unwrap_or(50).clamp(1, 1000)).unwrap_or(usize::MAX);
-    if let Some(after) = query.after.as_deref() {
-        let Some(position) = rows
-            .iter()
-            .position(|repository| repository.name.as_str() == after)
-        else {
-            return Err(invalid_page_token());
-        };
-        rows = rows.split_off(position.saturating_add(1));
-    }
-    Ok(first_page(rows, limit))
-}
-
 /// The first `limit` rows and the token of the page after them: the name of the last row.
 pub(super) fn first_page(
-    mut rows: Vec<Repository>,
+    mut rows: Vec<(Repository, Sight)>,
     limit: usize,
-) -> (Vec<Repository>, Option<String>) {
+) -> (Vec<(Repository, Sight)>, Option<String>) {
     let more = rows.len() > limit;
     rows.truncate(limit);
     let next = more
-        .then(|| rows.last().map(|repository| repository.name.to_string()))
+        .then(|| rows.last().map(|(last, _)| last.name.to_string()))
         .flatten();
     (rows, next)
 }
@@ -441,19 +356,20 @@ pub(super) fn invalid_page_token() -> ApiError {
     )
 }
 
+/// The repository and how much of it the caller may browse. One of which nothing can be shown
+/// answers 404, like one that does not exist.
 async fn load_visible(
     api: &RepoApi,
     principal: &Principal,
     name: &RepoName,
-) -> Result<Repository, ApiError> {
+) -> Result<(Repository, Sight), ApiError> {
     let Some(repository) = api.repositories.get_by_name(name).await? else {
         return Err(ApiError::route_not_found());
     };
-    if api.views.may_browse(principal, &repository).await? {
-        Ok(repository)
-    } else {
-        Err(ApiError::route_not_found())
-    }
+    let Some(sight) = sight(api.views.rbac.as_ref(), principal, &repository).await? else {
+        return Err(ApiError::route_not_found());
+    };
+    Ok((repository, sight))
 }
 
 async fn build(api: &RepoApi, body: CreateBody) -> Result<Repository, ApiError> {
@@ -586,70 +502,6 @@ async fn group_of(
     Ok(())
 }
 
-async fn health_by_id(api: &RepoApi) -> Result<HashMap<RepositoryId, RepositoryHealth>, ApiError> {
-    let Some(scans) = &api.scans else {
-        return Ok(HashMap::new());
-    };
-    let repos = api.repositories.list().await?;
-    let ids: Vec<RepositoryId> = repos.iter().map(|repository| repository.id).collect();
-    let direct = scans.repository_health(&ids).await?;
-    let by_id: HashMap<RepositoryId, RepositoryHealth> = direct
-        .into_iter()
-        .map(|health| (health.repository_id, health))
-        .collect();
-    let mut rolled = HashMap::with_capacity(repos.len());
-    for repository in &repos {
-        rolled.insert(
-            repository.id,
-            rollup(&repos, repository.id, &by_id, &mut HashSet::new()),
-        );
-    }
-    Ok(rolled)
-}
-
-fn rollup(
-    repos: &[Repository],
-    id: RepositoryId,
-    direct: &HashMap<RepositoryId, RepositoryHealth>,
-    seen: &mut HashSet<RepositoryId>,
-) -> RepositoryHealth {
-    if !seen.insert(id) {
-        return RepositoryHealth::unscanned(id);
-    }
-    let rolled = match repos.iter().find(|repository| repository.id == id) {
-        Some(repository) if repository.repo_type == RepoType::Group => {
-            let parts: Vec<RepositoryHealth> = repository
-                .group
-                .as_ref()
-                .map(|group| &group.members)
-                .into_iter()
-                .flatten()
-                .filter_map(|name| repos.iter().find(|member| &member.name == name))
-                .map(|member| rollup(repos, member.id, direct, seen))
-                .collect();
-            RepositoryHealth::sum(id, &parts)
-        }
-        _ => direct
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| RepositoryHealth::unscanned(id)),
-    };
-    seen.remove(&id);
-    rolled
-}
-
-/// Counters of the listed repositories, read in one pass.
-async fn content_by_id(
-    api: &RepoApi,
-    rows: &[Repository],
-) -> Result<HashMap<RepositoryId, ContentStats>, ApiError> {
-    let Some(components) = api.components.as_ref() else {
-        return Ok(HashMap::new());
-    };
-    let ids: Vec<RepositoryId> = rows.iter().map(|repository| repository.id).collect();
-    Ok(components.repository_stats(&ids).await?)
-}
-
 fn invalid(message: &str) -> ApiError {
     ApiError::bad_request("invalid_input", message)
 }
@@ -662,6 +514,12 @@ fn rejected() -> ApiError {
 mod audit_tests;
 #[cfg(test)]
 mod if_match_tests;
+#[cfg(test)]
+mod sight_tests;
+#[cfg(test)]
+mod store_filter_tests;
+#[cfg(test)]
+mod view_tests;
 #[cfg(test)]
 pub(super) mod tests {
     use std::sync::Arc;

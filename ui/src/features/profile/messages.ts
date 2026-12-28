@@ -94,8 +94,7 @@ export const profileMessages = {
       current: 'Current password',
       new: 'New password',
       confirm: 'Repeat the new password',
-      rules:
-        'At least 12 characters, not blank, not starting with ryx_ and not on a list of known compromised passwords.',
+      rules: 'At least 12 characters, not blank and not starting with ryx_.',
       currentRequired: 'Enter your current password.',
       tooShort: 'The new password needs at least 12 characters.',
       prefix: 'A password must not start with ryx_.',

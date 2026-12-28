@@ -9,11 +9,16 @@
 //! The invariant this buys: a selector matches only when it is true for every
 //! value the missing data could have had. `!(coordinate.groupId == "evil")`
 //! therefore never grants access to a path whose group is not known.
+//!
+//! The same logic answers a second question, [`may_match`]: with the path unknown too, only
+//! a false result says something about every path.
 
-use super::SelectorInput;
-use super::SelectorLimits;
+use rustryx_core::model::RepoFormat;
+use rustryx_core::ports::auth::Coordinate;
+
 use super::ast::{BoolExpr, CoordField, StrExpr, Var};
 use super::error::SelectorEvalError;
+use super::{SelectorInput, SelectorLimits, SelectorScope};
 
 /// Result of a boolean node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +58,10 @@ pub(super) fn evaluate(
 ) -> Result<bool, SelectorEvalError> {
     check_input_sizes(limits, input)?;
     let mut evaluator = Evaluator {
-        input,
+        format: input.format,
+        path: StrVal::Known(input.path),
+        repository: input.repository,
+        coordinate: input.coordinate,
         steps: 0,
         max_steps: limits.max_eval_steps,
     };
@@ -62,6 +70,29 @@ pub(super) fn evaluate(
         Tri::False => Ok(false),
         Tri::Unknown(name) => Err(SelectorEvalError::MissingInput(name)),
     }
+}
+
+/// Whether some path of the repository could make `root` true.
+///
+/// The tree is evaluated with the path and the whole coordinate unknown. The logic is
+/// monotone: filling in an unknown value never changes a result that was already true or
+/// false. An expression that is false here is therefore false for every path and coordinate,
+/// and anything else, unknown included, may match.
+pub(super) fn may_match(
+    root: &BoolExpr,
+    limits: &SelectorLimits,
+    scope: &SelectorScope<'_>,
+) -> Result<bool, SelectorEvalError> {
+    check_size(limits, "repository", scope.repository)?;
+    let mut evaluator = Evaluator {
+        format: scope.format,
+        path: StrVal::Missing("path"),
+        repository: scope.repository,
+        coordinate: None,
+        steps: 0,
+        max_steps: limits.max_eval_steps,
+    };
+    Ok(evaluator.bool_expr(root)? != Tri::False)
 }
 
 /// Rejects oversized inputs before any regex runs on them. Matching cost is
@@ -97,20 +128,33 @@ fn check_input_sizes(
         ),
     ];
     for (field, value) in fields {
-        let len = value.map_or(0, str::len);
-        if len > limits.max_input_bytes {
-            return Err(SelectorEvalError::InputTooLarge {
-                field,
-                len,
-                max: limits.max_input_bytes,
-            });
-        }
+        check_size(limits, field, value.unwrap_or_default())?;
+    }
+    Ok(())
+}
+
+fn check_size(
+    limits: &SelectorLimits,
+    field: &'static str,
+    value: &str,
+) -> Result<(), SelectorEvalError> {
+    let len = value.len();
+    if len > limits.max_input_bytes {
+        return Err(SelectorEvalError::InputTooLarge {
+            field,
+            len,
+            max: limits.max_input_bytes,
+        });
     }
     Ok(())
 }
 
 struct Evaluator<'a> {
-    input: &'a SelectorInput<'a>,
+    format: RepoFormat,
+    /// Missing when the question is about every path of the repository.
+    path: StrVal<'a>,
+    repository: &'a str,
+    coordinate: Option<&'a Coordinate>,
     steps: u32,
     max_steps: u32,
 }
@@ -133,15 +177,15 @@ impl<'a> Evaluator<'a> {
         self.tick()?;
         Ok(match expr {
             StrExpr::Lit(text) => StrVal::Known(text),
-            StrExpr::Var(Var::Format) => StrVal::Known(self.input.format.as_str()),
-            StrExpr::Var(Var::Path) => StrVal::Known(self.input.path),
-            StrExpr::Var(Var::Repository) => StrVal::Known(self.input.repository),
+            StrExpr::Var(Var::Format) => StrVal::Known(self.format.as_str()),
+            StrExpr::Var(Var::Path) => self.path,
+            StrExpr::Var(Var::Repository) => StrVal::Known(self.repository),
             StrExpr::Coord(field) => self.coordinate_field(*field),
         })
     }
 
     fn coordinate_field(&self, field: CoordField) -> StrVal<'a> {
-        let Some(coordinate) = self.input.coordinate else {
+        let Some(coordinate) = self.coordinate else {
             return StrVal::Missing("coordinate");
         };
         let (value, name) = match field {

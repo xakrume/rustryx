@@ -143,6 +143,7 @@ async fn node(base_url: Option<&str>) -> axum::Router {
         repositories: Arc::new(store.clone()),
         blob_stores: Arc::new(store.clone()),
         components: Arc::new(store.clone()),
+        assets: Arc::new(store.clone()),
         rbac: Arc::clone(&checker),
         clock: Arc::new(SystemClock),
         base_url: base_url.clone(),
@@ -270,7 +271,7 @@ async fn described_url(router: &axum::Router, host: &str, name: &str) -> String 
     native
 }
 
-fn npm_publish_body() -> Vec<u8> {
+pub(super) fn npm_publish_body() -> Vec<u8> {
     format!(
         r#"{{"_id":"left-pad","name":"left-pad","dist-tags":{{"latest":"1.0.0"}},"versions":{{"1.0.0":{{"name":"left-pad","version":"1.0.0","_id":"left-pad@1.0.0","dist":{{"shasum":"{NPM_SHASUM}","integrity":"{NPM_INTEGRITY}","tarball":"http://elsewhere.invalid/left-pad/-/left-pad-1.0.0.tgz"}}}}}},"_attachments":{{"left-pad-1.0.0.tgz":{{"content_type":"application/octet-stream","data":"{NPM_TARBALL_BASE64}","length":17}}}}}}"#
     )

@@ -1,4 +1,5 @@
 import { HttpResponse, type JsonBodyType } from 'msw'
+import { REPOSITORY_SETTINGS, type RepositoryWithSettings } from '@/api/repository-settings'
 import type { components } from '@/api/schema'
 import { buildRepositories } from './data'
 import { readSession, userOf } from './session'
@@ -22,8 +23,16 @@ export const json = (body: JsonBodyType, init?: ResponseInit): Response =>
   HttpResponse.json(body, init)
 
 /** Anonymous callers see only repositories that are public (both anonymous switches on). */
-export function visibleRepositories(): RepositoryView[] {
+export function visibleRepositories(): RepositoryWithSettings[] {
   return userOf(readSession()) === null
     ? repositories.filter((r) => r.allow_anonymous)
     : repositories
+}
+
+/** The repository as the server sends it to the current caller: the settings only to an administrator. */
+export function forCaller(repo: RepositoryWithSettings): RepositoryView {
+  const view: RepositoryView = { ...repo }
+  if (userOf(readSession())?.admin === true) return view
+  for (const key of REPOSITORY_SETTINGS) delete view[key]
+  return view
 }

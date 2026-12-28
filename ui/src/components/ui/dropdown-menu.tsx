@@ -20,8 +20,11 @@ export const DropdownMenuTrigger = MenuPrimitive.Trigger
 export const DropdownMenuGroup = MenuPrimitive.Group
 export const DropdownMenuRadioGroup = MenuPrimitive.RadioGroup
 
+// The item under the pointer or the keys gets the secondary fill (a token, so secondary text on
+// it keeps 4.5:1 in both themes). The menu moves real focus to it, so a keyboard user also sees
+// the focus ring, drawn inside the item.
 const itemBase =
-  'relative flex min-h-(--control-h) cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-accent data-[highlighted]:text-on-accent data-[highlighted]:**:text-on-accent [&_svg]:size-4 [&_svg]:shrink-0'
+  'focus-inset relative flex min-h-(--control-h) cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-secondary [&_svg]:size-4 [&_svg]:shrink-0'
 
 export function DropdownMenuContent({
   className,

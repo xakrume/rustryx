@@ -2,7 +2,9 @@
 //! subset. See ADR-RBAC-1 in `docs/rbac.md` for why it is not the `cel` crate.
 
 use super::error::{SelectorCompileError, SelectorEvalError};
-use super::{SelectorEngine, SelectorInput, SelectorLimits, ast::BoolExpr, eval, parser};
+use super::{
+    SelectorEngine, SelectorInput, SelectorLimits, SelectorScope, ast::BoolExpr, eval, parser,
+};
 
 /// A compiled selector expression. Immutable, so it is shared between tasks
 /// behind an `Arc` without any locking.
@@ -52,5 +54,13 @@ impl SelectorEngine for RestrictedEngine {
         input: &SelectorInput<'_>,
     ) -> Result<bool, SelectorEvalError> {
         eval::evaluate(&program.root, &program.limits, input)
+    }
+
+    fn may_match(
+        &self,
+        program: &Program,
+        scope: &SelectorScope<'_>,
+    ) -> Result<bool, SelectorEvalError> {
+        eval::may_match(&program.root, &program.limits, scope)
     }
 }

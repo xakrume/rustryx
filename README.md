@@ -4,7 +4,7 @@ A self-hosted artifact manager for teams that want their packages, images and
 charts on infrastructure they run. One Rust service stores the bytes, answers
 the package clients you already use, and keeps the metadata in PostgreSQL.
 
-![Dashboard](docs/images/dashboard.png)
+![Home](docs/images/screens/home-light.png)
 
 Hosted, proxy and group repositories for maven2, Helm, raw files and Pub (Dart
 and Flutter). npm, PyPI, Docker and OCI, RPM, APT and APK are served in part:
@@ -31,7 +31,7 @@ that table. Known gaps are in [docs/core-gaps.md](docs/core-gaps.md).
 | Formats | State |
 |---|---|
 | Maven, Helm (classic index), raw, Pub | hosted, proxy and group work |
-| npm | hosted works; proxy and group have unit tests only; `npm login` answers 501 |
+| npm | hosted works; proxy and group have unit tests only; `npm login` works with a local or LDAP password |
 | PyPI | implemented, but no test uploads, downloads or proxies a file |
 | Docker and OCI | pull, single-request push and chunked push work on local and S3 stores; proxy and group are untested |
 | RPM, APT, APK | served by `rustryx-format-raw` as plain file trees, with an administrator action that syncs a proxy; no index generation, signing or metadata merge, and no end to end test |
@@ -52,7 +52,7 @@ the API. A browser session after a Keycloak login ends after five minutes.
 * Call a part of the compat v1 REST API: status, repositories (list, read, create,
   delete), component list and search. Upload, assets and security are not there.
 
-![Repositories](docs/images/repositories.png)
+![Repositories with the storage map](docs/images/screens/repositories-light.png)
 
 ## Try the interface
 
@@ -68,10 +68,49 @@ Open <http://127.0.0.1:5173/login>. The mock password for every fixture account
 is `mock-password` (for example user `admin` or `alice`). That password exists
 only in the browser mock. It is not a credential of a running server.
 
-![Sign in](docs/images/login.png)
+![Sign in](docs/images/screens/login-light.png)
 
 A production build of the same UI is embedded in the `rustryx` binary. The
 `ui` job in CI typechecks, lints and tests it.
+
+## Screens
+
+The pictures in this file come from the mock mode, so the data in them is made up.
+
+![Repositories in the dark theme](docs/images/screens/repositories-dark.png)
+
+![Repository overview](docs/images/screens/repository-overview-light.png)
+
+<details>
+<summary>All screens in the light and the dark theme</summary>
+
+| Screen | Light | Dark |
+| --- | --- | --- |
+| Home | ![Home, light theme](docs/images/screens/home-light.png) | ![Home, dark theme](docs/images/screens/home-dark.png) |
+| Home on a phone | ![Home on a phone, light theme](docs/images/screens/home-mobile-light.png) | ![Home on a phone, dark theme](docs/images/screens/home-mobile-dark.png) |
+| Navigation drawer on a phone | ![Navigation drawer on a phone, light theme](docs/images/screens/drawer-light.png) | ![Navigation drawer on a phone, dark theme](docs/images/screens/drawer-dark.png) |
+| Collapsed sidebar | ![Collapsed sidebar, light theme](docs/images/screens/sidebar-collapsed-light.png) | ![Collapsed sidebar, dark theme](docs/images/screens/sidebar-collapsed-dark.png) |
+| Command palette | ![Command palette, light theme](docs/images/screens/palette-light.png) | ![Command palette, dark theme](docs/images/screens/palette-dark.png) |
+| User menu | ![User menu, light theme](docs/images/screens/user-menu-light.png) | ![User menu, dark theme](docs/images/screens/user-menu-dark.png) |
+| Sign in | ![Sign in, light theme](docs/images/screens/login-light.png) | ![Sign in, dark theme](docs/images/screens/login-dark.png) |
+| Repositories | ![Repositories, light theme](docs/images/screens/repositories-light.png) | ![Repositories, dark theme](docs/images/screens/repositories-dark.png) |
+| Row menu of a repository | ![Row menu of a repository, light theme](docs/images/screens/row-menu-light.png) | ![Row menu of a repository, dark theme](docs/images/screens/row-menu-dark.png) |
+| Repository overview | ![Repository overview, light theme](docs/images/screens/repository-overview-light.png) | ![Repository overview, dark theme](docs/images/screens/repository-overview-dark.png) |
+| Repository components | ![Repository components, light theme](docs/images/screens/repository-components-light.png) | ![Repository components, dark theme](docs/images/screens/repository-components-dark.png) |
+| Repository settings | ![Repository settings, light theme](docs/images/screens/repository-settings-light.png) | ![Repository settings, dark theme](docs/images/screens/repository-settings-dark.png) |
+| Create repository | ![Create repository, light theme](docs/images/screens/repository-new-light.png) | ![Create repository, dark theme](docs/images/screens/repository-new-dark.png) |
+| Search | ![Search, light theme](docs/images/screens/search-light.png) | ![Search, dark theme](docs/images/screens/search-dark.png) |
+| Upload | ![Upload, light theme](docs/images/screens/upload-light.png) | ![Upload, dark theme](docs/images/screens/upload-dark.png) |
+| Users | ![Users, light theme](docs/images/screens/users-light.png) | ![Users, dark theme](docs/images/screens/users-dark.png) |
+| Roles | ![Roles, light theme](docs/images/screens/roles-light.png) | ![Roles, dark theme](docs/images/screens/roles-dark.png) |
+| API tokens | ![API tokens, light theme](docs/images/screens/tokens-light.png) | ![API tokens, dark theme](docs/images/screens/tokens-dark.png) |
+| Blob stores | ![Blob stores, light theme](docs/images/screens/blob-stores-light.png) | ![Blob stores, dark theme](docs/images/screens/blob-stores-dark.png) |
+| Tasks | ![Tasks, light theme](docs/images/screens/tasks-light.png) | ![Tasks, dark theme](docs/images/screens/tasks-dark.png) |
+| Audit log | ![Audit log, light theme](docs/images/screens/audit-light.png) | ![Audit log, dark theme](docs/images/screens/audit-dark.png) |
+| System status | ![System status, light theme](docs/images/screens/status-light.png) | ![System status, dark theme](docs/images/screens/status-dark.png) |
+| Settings | ![Settings, light theme](docs/images/screens/settings-light.png) | ![Settings, dark theme](docs/images/screens/settings-dark.png) |
+
+</details>
 
 ## Run the services
 

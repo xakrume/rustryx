@@ -42,6 +42,7 @@ use crate::model::{
     PublishOutcome, Repository, WriteOptions,
 };
 use crate::names::RepoName;
+use crate::ports::api_tokens::{OwnedToken, Revocation, TokenFilter};
 use crate::ports::asset_search::{AssetFilter, AssetOrder};
 
 /// Keyset pagination request. `after` is the opaque `next` of the previous page.
@@ -455,9 +456,25 @@ pub trait UserRepo: Send + Sync {
         old_hash: &str,
         new_hash: &str,
     ) -> Result<bool, StoreError>;
+    /// A password change: stores the new hash and moves `tokens_valid_after` to `valid_after` in
+    /// ONE statement, only while the stored hash is still `old_hash`. A new password with old
+    /// sessions that go on living can therefore not exist. `true` when stored, `false` when the
+    /// hash was changed first (then nothing is written). `NotFound` when the user is absent.
+    ///
+    /// The cut never moves back: when the stored one is later than `valid_after`, it stays.
+    /// `valid_after` has whole microseconds, the precision every store keeps.
+    async fn change_password_if(
+        &self,
+        id: UserId,
+        old_hash: &str,
+        new_hash: &str,
+        valid_after: OffsetDateTime,
+    ) -> Result<bool, StoreError>;
     /// Enables or disables the account.
     async fn set_enabled(&self, id: UserId, enabled: bool) -> Result<(), StoreError>;
-    /// Sets `tokens_valid_after` to `at`, revoking internal JWTs issued earlier.
+    /// Moves `tokens_valid_after` forward to `at`, revoking internal JWTs issued earlier. It never
+    /// moves back: when the stored one is later than `at`, it stays, and what it revoked stays
+    /// revoked. That is a success too.
     async fn set_tokens_valid_after(
         &self,
         id: UserId,
@@ -524,6 +541,29 @@ pub trait SelectorRepo: Send + Sync {
     async fn update(&self, selector: &ContentSelector) -> Result<(), StoreError>;
     /// Deletes. `Conflict` while a privilege references it.
     async fn delete(&self, id: ContentSelectorId) -> Result<(), StoreError>;
+    /// Replaces as [`Self::update`], only while the stored change time is `seen`. `false`, and
+    /// nothing written, when the selector changed since. The comparison is part of the write:
+    /// of two callers that read the same state one gets `false`.
+    async fn update_seen(
+        &self,
+        _selector: &ContentSelector,
+        _seen: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        Err(StoreError::Invalid(
+            "update_seen is not supported by this store".to_owned(),
+        ))
+    }
+    /// Deletes as [`Self::delete`], only while the stored change time is `seen`. `false`, and
+    /// nothing deleted, when the selector changed since.
+    async fn delete_seen(
+        &self,
+        _id: ContentSelectorId,
+        _seen: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        Err(StoreError::Invalid(
+            "delete_seen is not supported by this store".to_owned(),
+        ))
+    }
 }
 
 /// API tokens.
@@ -535,8 +575,18 @@ pub trait TokenRepo: Send + Sync {
     async fn find_by_hash(&self, token_hash: &str) -> Result<Option<ApiToken>, StoreError>;
     /// Tokens of a user.
     async fn list_for_user(&self, user_id: UserId) -> Result<Vec<ApiToken>, StoreError>;
-    /// Marks revoked.
-    async fn revoke(&self, id: ApiTokenId, at: OffsetDateTime) -> Result<(), StoreError>;
+    /// Finds by id, whatever the state and whoever the owner is.
+    async fn get_owned(&self, id: ApiTokenId) -> Result<Option<OwnedToken>, StoreError>;
+    /// Lists the tokens `filter` selects at `now`, newest first (by creation time, then id), with
+    /// keyset pagination.
+    async fn list_owned(
+        &self,
+        filter: &TokenFilter,
+        now: OffsetDateTime,
+        page: &PageRequest,
+    ) -> Result<Page<OwnedToken>, StoreError>;
+    /// Marks revoked. A token that is revoked already keeps its first time.
+    async fn revoke(&self, id: ApiTokenId, at: OffsetDateTime) -> Result<Revocation, StoreError>;
     /// Updates `last_used_at` (implementations may coalesce writes).
     async fn touch_last_used(&self, id: ApiTokenId, at: OffsetDateTime) -> Result<(), StoreError>;
     /// Tokens that expire within `within` of `now` and have no expiry notice yet, for the

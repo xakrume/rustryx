@@ -2,7 +2,8 @@
 //!
 //! Two rules apply, one after the other. The project must be visible, by the rule of
 //! `GET /api/v1/projects/{project_id}`: otherwise the answer is that of an unknown project. Then
-//! each repository must be one the caller may browse, by the rule of `GET /api/v1/repositories`.
+//! the caller must be able to browse something in a repository, by the rule of
+//! `GET /api/v1/repositories`.
 //! A role in the project covers every repository in it, but a token restricted to some
 //! repositories sees only those.
 
@@ -16,11 +17,11 @@ use rustryx_core::identity::Principal;
 use rustryx_core::ids::ProjectId;
 use rustryx_core::model::Repository;
 use rustryx_core::names::RepoName;
-use rustryx_core::ports::ContentStats;
 use serde::Deserialize;
 
 use super::{ProjectPath, ProjectsApi, load_visible};
 use crate::wiring::repositories::{Page, RepositoryView, first_page, invalid_page_token};
+use crate::wiring::visibility::{Sight, sights};
 
 /// Page size when the caller gives none (`docs/api-conventions.md`, section 6).
 const DEFAULT_LIMIT: u64 = 100;
@@ -73,48 +74,32 @@ pub(super) async fn list(
     let rows = browsable(&api, &principal, project.project.id, after.as_ref()).await?;
     let (rows, next) = first_page(rows, limit);
     let mut items = Vec::with_capacity(rows.len());
-    for repository in &rows {
+    for (repository, sight) in &rows {
         let item = views
-            .view(
-                &principal,
-                repository,
-                &origin,
-                false,
-                None,
-                ContentStats::default(),
-            )
+            .view(&principal, repository, *sight, &origin, None)
             .await?;
         items.push(item);
     }
     Ok(Json(Page { items, next }))
 }
 
-/// The repositories of the project after the given name that the principal may browse, by name.
+/// The repositories of the project after the given name of which the principal may browse
+/// something, by name.
 async fn browsable(
     api: &ProjectsApi,
     principal: &Principal,
     project: ProjectId,
     after: Option<&RepoName>,
-) -> Result<Vec<Repository>, ApiError> {
-    let mut kept = Vec::new();
-    for repository in api.0.repositories.list().await? {
+) -> Result<Vec<(Repository, Sight)>, ApiError> {
+    let mut rows = api.0.repositories.list().await?;
+    rows.retain(|repository| {
         let attached = repository
             .project
             .as_ref()
             .is_some_and(|attached| attached.id == project);
-        let follows = after.is_none_or(|after| repository.name.cmp(after) == Ordering::Greater);
-        if attached
-            && follows
-            && api
-                .0
-                .repository_views
-                .may_browse(principal, &repository)
-                .await?
-        {
-            kept.push(repository);
-        }
-    }
+        attached && after.is_none_or(|after| repository.name.cmp(after) == Ordering::Greater)
+    });
     // Byte order, the order `after` is compared in. The store sorts by its own collation.
-    kept.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(kept)
+    rows.sort_by(|left, right| left.name.cmp(&right.name));
+    sights(api.0.repository_views.rbac.as_ref(), principal, rows).await
 }

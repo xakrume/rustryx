@@ -213,8 +213,10 @@ pub trait RbacChecker: Send + Sync {
         resource: &ResourceRef,
     ) -> Result<Decision, AuthError>;
 
-    /// Cancel safe. True when the principal may browse at least something in
-    /// the repository. Used to hide repositories (404 instead of 403).
+    /// Cancel safe. True when some privilege that applies to the repository allows any action
+    /// on at least something in it. A content selector counts unless it is false for the format
+    /// and the name of the repository whatever the path. Used to hide repositories (404 instead
+    /// of 403).
     async fn can_see_repository(
         &self,
         principal: &Principal,
@@ -255,6 +257,39 @@ pub trait RbacChecker: Send + Sync {
     /// cannot exceed its creator, and a selector only privilege cannot be delegated). Cancel
     /// safe. Default `Ok(false)`.
     async fn holds_whole_repository(
+        &self,
+        _principal: &Principal,
+        _repository: &Repository,
+        _action: Action,
+    ) -> Result<bool, AuthError> {
+        Ok(false)
+    }
+
+    /// True when some privilege that applies to the repository allows `action` on at least
+    /// something in it, within the token scopes. A content selector counts unless it is false for
+    /// the format and the name of the repository whatever the path; what depends on the path or
+    /// the coordinate counts as a match. `can_see_repository` asks this for any action at once;
+    /// this question tells a caller who may browse a part of the repository from one who may
+    /// only read or write there. A role in the project of the repository is not looked at:
+    /// `check` decides it. Cancel safe. Default `Ok(false)`.
+    async fn holds_some_of_repository(
+        &self,
+        _principal: &Principal,
+        _repository: &Repository,
+        _action: Action,
+    ) -> Result<bool, AuthError> {
+        Ok(false)
+    }
+
+    /// True when `action` is allowed on every path of the repository: `check` would allow it
+    /// whatever the path, because what allows it is not a content selector. That is an
+    /// administrator, a privilege on the repository as a whole, a role in the project of the
+    /// repository or a public project, within the token scopes and the anonymous rules. A
+    /// content selector never counts, however wide its expression. This is wider than
+    /// `holds_whole_repository`, which answers what may be handed to a robot and so leaves out
+    /// the project and the anonymous caller. Nothing of the repository is hidden from a caller
+    /// for whom this is true. Cancel safe. Default `Ok(false)`.
+    async fn holds_every_path_of_repository(
         &self,
         _principal: &Principal,
         _repository: &Repository,
@@ -413,6 +448,18 @@ mod tests {
                 assert!(
                     !checker
                         .holds_whole_repository(&principal, &repo, action)
+                        .await
+                        .expect("ok")
+                );
+                assert!(
+                    !checker
+                        .holds_some_of_repository(&principal, &repo, action)
+                        .await
+                        .expect("ok")
+                );
+                assert!(
+                    !checker
+                        .holds_every_path_of_repository(&principal, &repo, action)
                         .await
                         .expect("ok")
                 );

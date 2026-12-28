@@ -48,7 +48,7 @@ pub(crate) const fn source_label(source: UserSource) -> &'static str {
     }
 }
 
-fn parse_source(label: &str) -> Result<UserSource, StoreError> {
+pub(crate) fn parse_source(label: &str) -> Result<UserSource, StoreError> {
     match label {
         "local" => Ok(UserSource::Local),
         "ldap" => Ok(UserSource::Ldap),
@@ -137,6 +137,36 @@ async fn update_one(
     }
     notify(&mut tx, &InvalidationEvent::User(id.as_uuid())).await?;
     tx.commit().await.map_err(|e| map_err(context, e))
+}
+
+/// Runs an `UPDATE` that compares the stored password hash, then announces the change. `false`
+/// when the comparison failed: nothing was written and nothing is announced.
+async fn compare_and_set(
+    pool: &PgPool,
+    statement: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    id: UserId,
+    context: &'static str,
+) -> Result<bool, StoreError> {
+    let mut tx = pool.begin().await.map_err(|e| map_err(context, e))?;
+    let result = statement
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| map_err(context, e))?;
+    if result.rows_affected() == 1 {
+        notify(&mut tx, &InvalidationEvent::User(id.as_uuid())).await?;
+        tx.commit().await.map_err(|e| map_err(context, e))?;
+        return Ok(true);
+    }
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
+        .bind(id.as_uuid())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| map_err(context, e))?;
+    if exists {
+        Ok(false)
+    } else {
+        Err(StoreError::NotFound("user".to_owned()))
+    }
 }
 
 #[async_trait]
@@ -258,36 +288,43 @@ impl UserRepo for PgUserRepo {
         old_hash: &str,
         new_hash: &str,
     ) -> Result<bool, StoreError> {
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| map_err("compare and set password hash", e))?;
-        let result =
+        compare_and_set(
+            &self.pool,
             sqlx::query("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2")
                 .bind(id.as_uuid())
                 .bind(old_hash)
-                .bind(new_hash)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| map_err("compare and set password hash", e))?;
-        if result.rows_affected() == 1 {
-            notify(&mut tx, &InvalidationEvent::User(id.as_uuid())).await?;
-            tx.commit()
-                .await
-                .map_err(|e| map_err("compare and set password hash", e))?;
-            return Ok(true);
-        }
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
+                .bind(new_hash),
+            id,
+            "compare and set password hash",
+        )
+        .await
+    }
+
+    /// The comparison of `set_password_hash_if`, and the hash and the cut in the same statement.
+    /// `GREATEST` ignores a NULL, so the first cut of an account is stored as it is, and a later
+    /// one that another node has already stored is not moved back.
+    async fn change_password_if(
+        &self,
+        id: UserId,
+        old_hash: &str,
+        new_hash: &str,
+        valid_after: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        compare_and_set(
+            &self.pool,
+            sqlx::query(
+                "UPDATE users SET password_hash = $3, \
+                 tokens_valid_after = GREATEST(tokens_valid_after, $4) \
+                 WHERE id = $1 AND password_hash = $2",
+            )
             .bind(id.as_uuid())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| map_err("compare and set password hash", e))?;
-        if exists {
-            Ok(false)
-        } else {
-            Err(StoreError::NotFound("user".to_owned()))
-        }
+            .bind(old_hash)
+            .bind(new_hash)
+            .bind(valid_after),
+            id,
+            "change password",
+        )
+        .await
     }
 
     async fn set_enabled(&self, id: UserId, enabled: bool) -> Result<(), StoreError> {
@@ -309,9 +346,12 @@ impl UserRepo for PgUserRepo {
     ) -> Result<(), StoreError> {
         update_one(
             &self.pool,
-            sqlx::query("UPDATE users SET tokens_valid_after = $2 WHERE id = $1")
-                .bind(id.as_uuid())
-                .bind(at),
+            sqlx::query(
+                "UPDATE users SET tokens_valid_after = GREATEST(tokens_valid_after, $2) \
+                 WHERE id = $1",
+            )
+            .bind(id.as_uuid())
+            .bind(at),
             id,
             "set tokens valid after",
         )

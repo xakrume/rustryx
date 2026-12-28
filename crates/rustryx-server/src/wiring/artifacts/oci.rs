@@ -17,6 +17,7 @@ use rustryx_core::identity::{AuthContext, Credentials, Principal};
 use rustryx_core::names::RepoName;
 use rustryx_format_core::{ClientInfo, RequestHead, RequestLabels as FormatLabels};
 use rustryx_format_oci::parse::scope::Action;
+use rustryx_format_oci::token::sign_in_again;
 use rustryx_format_oci::{
     OciError, OciErrorCode, TokenRequest, bearer_challenge, catalog_response, challenge_scope,
     ping_challenge, ping_ok, token_response,
@@ -58,6 +59,11 @@ pub(super) async fn token(
     let (parts, body) = request.into_parts();
     if post {
         return token_post(state, body).await;
+    }
+    // The bearer verified, but it carries less than the rights of its user, an image or the catalog
+    // left out. A token issued to its holder could carry the rest.
+    if bearer(&parts.headers).is_some_and(|token| state.tokens.recognizes(token)) {
+        return sign_in_again(state.tokens.service());
     }
     let request = parts
         .uri

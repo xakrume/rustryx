@@ -7,7 +7,7 @@
 use proptest::prelude::*;
 use rustryx_core::model::RepoFormat;
 use rustryx_core::ports::auth::Coordinate;
-use rustryx_rbac::{RestrictedEngine, SelectorEngine, SelectorInput, selector_path};
+use rustryx_rbac::{RestrictedEngine, SelectorEngine, SelectorInput, SelectorScope, selector_path};
 
 fn arbitrary_format() -> impl Strategy<Value = RepoFormat> {
     prop::sample::select(RepoFormat::ALL)
@@ -402,6 +402,11 @@ proptest! {
         match expected {
             Some(value) => prop_assert_eq!(got, Ok(value), "{}", source),
             None => prop_assert!(got.is_err(), "{source}: expected unknown, got {got:?}"),
+        }
+        // What matches a path must not be ruled out for its repository.
+        if expected == Some(true) {
+            let scope = SelectorScope { format, repository };
+            prop_assert_eq!(engine.may_match(&program, &scope), Ok(true), "{}", source);
         }
     }
 }

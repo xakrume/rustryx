@@ -17,20 +17,23 @@ use rustryx_api::{
     RouteModule, RouteSet,
 };
 use rustryx_core::error::StoreError;
-use rustryx_core::identity::{Action, Principal};
+use rustryx_core::identity::Principal;
 use rustryx_core::ids::RepositoryId;
 use rustryx_core::model::{
-    GroupConfig, ProxyConfig, RepoFormat, RepoType, Repository, WritePolicy,
+    Component, GroupConfig, ProxyConfig, RepoFormat, RepoType, Repository, WritePolicy,
 };
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, Decision, PageRequest, RbacChecker,
-    RepositoryRepo, ResourceRef,
+    AssetRepo, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, PageRequest, RbacChecker,
+    RepositoryRepo,
 };
 use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
+
+use super::component_listing::{ComponentBudget, ComponentListing, Scope, Unlisted};
+use super::visibility::{Sight, sight, sights};
 
 /// What the compatibility routes need besides the HTTP settings.
 pub struct CompatDeps {
@@ -40,6 +43,8 @@ pub struct CompatDeps {
     pub blob_stores: Arc<dyn BlobStoreRepo>,
     /// Components for search and the components listing.
     pub components: Arc<dyn ComponentRepo>,
+    /// Stored files, for a search caller who may browse a part of a repository.
+    pub assets: Arc<dyn AssetRepo>,
     /// Authorization.
     pub rbac: Arc<dyn RbacChecker>,
     /// Clock for new rows.
@@ -66,11 +71,24 @@ impl CompatModule {
                 repositories: deps.repositories,
                 blob_stores: deps.blob_stores,
                 components: deps.components,
+                assets: deps.assets,
                 rbac: deps.rbac,
                 clock: deps.clock,
                 base_url: deps.base_url,
                 fallback_scheme: super::public_url::fallback_scheme(deps.require_https),
                 upstream: deps.upstream,
+                search_budget: ComponentBudget::default(),
+            },
+        }
+    }
+
+    /// The module with another search budget, so a few components show what happens at its end.
+    #[cfg(test)]
+    pub(super) fn with_search_budget(self, search_budget: ComponentBudget) -> Self {
+        Self {
+            state: CompatApi {
+                search_budget,
+                ..self.state
             },
         }
     }
@@ -127,11 +145,13 @@ struct CompatApi {
     repositories: Arc<dyn RepositoryRepo>,
     blob_stores: Arc<dyn BlobStoreRepo>,
     components: Arc<dyn ComponentRepo>,
+    assets: Arc<dyn AssetRepo>,
     rbac: Arc<dyn RbacChecker>,
     clock: Arc<dyn Clock>,
     base_url: Option<Url>,
     fallback_scheme: &'static str,
     upstream: UpstreamUrlPolicy,
+    search_budget: ComponentBudget,
 }
 
 #[derive(Debug, Deserialize)]
@@ -217,12 +237,13 @@ async fn list_repositories(
     headers: HeaderMap,
 ) -> Result<Json<Vec<Value>>, ApiError> {
     let origin = origin_of(&api, &headers)?;
-    let mut items = Vec::new();
-    for repository in api.repositories.list().await? {
-        if may_browse(&api, &principal, &repository).await? {
-            items.push(summary(&repository, &origin));
-        }
-    }
+    let admin = is_admin(&api, &principal).await?;
+    let repositories = api.repositories.list().await?;
+    let seen = sights(api.rbac.as_ref(), &principal, repositories).await?;
+    let mut items: Vec<Value> = seen
+        .iter()
+        .map(|(repository, _)| summary(repository, &origin, admin))
+        .collect();
     items.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
     Ok(Json(items))
 }
@@ -234,8 +255,11 @@ async fn get_repository(
     headers: HeaderMap,
 ) -> Result<Json<Value>, CompatFail> {
     let origin = origin_of(&api, &headers).map_err(|error| CompatFail::Stored(Box::new(error)))?;
-    let repository = visible(&api, &principal, &path.name).await?;
-    Ok(Json(summary(&repository, &origin)))
+    let (repository, _) = visible(&api, &principal, &path.name).await?;
+    let admin = is_admin(&api, &principal)
+        .await
+        .map_err(|error| CompatFail::Stored(Box::new(error)))?;
+    Ok(Json(summary(&repository, &origin, admin)))
 }
 
 async fn delete_repository(
@@ -299,11 +323,15 @@ async fn find_components(
     if require_visible && query.repository.is_none() {
         return Err(fail(StatusCode::BAD_REQUEST, "repository is required"));
     }
-    let repos = match &query.repository {
-        Some(name) => vec![visible(api, principal, name).await?],
-        None => browsable(api, principal).await?,
+    let seen = searched(api, principal, query.repository.as_deref()).await?;
+    let listing = ComponentListing {
+        components: api.components.as_ref(),
+        assets: api.assets.as_ref(),
+        rbac: api.rbac.as_ref(),
+        principal,
+        scope: Scope::Several(&seen),
+        budget: api.search_budget,
     };
-    let within: Vec<RepositoryId> = repos.iter().map(|repository| repository.id).collect();
     let filter = ComponentFilter {
         repository_id: None,
         group_id: query.group.clone(),
@@ -311,57 +339,52 @@ async fn find_components(
         version: query.version.clone(),
         query: query.query.clone(),
     };
-    // The restriction to what the caller may browse is part of the query: a page is full, and
-    // neither its length nor its token tells how many components of other repositories match.
-    let page = api
-        .components
-        .list_within(
-            &within,
-            &filter,
-            &PageRequest {
-                limit: 100,
-                after: query.continuation_token.clone(),
-            },
-        )
-        .await
-        .map_err(store)?;
-    let items = page
+    let request = PageRequest {
+        limit: 100,
+        after: query.continuation_token.clone(),
+    };
+    let page = listing.page(&filter, &request).await?;
+    let items: Vec<Value> = page
         .items
         .iter()
-        .filter_map(|component| {
-            let repository = repos
-                .iter()
-                .find(|repository| repository.id == component.repository_id)?;
-            Some(json!({
-                "id": component.id.to_string(),
-                "repository": repository.name.as_str(),
-                "format": component.format.as_str(),
-                "group": component.group_id,
-                "name": component.name,
-                "version": component.version,
-                "assets": [],
-            }))
-        })
-        .collect::<Vec<_>>();
+        .filter_map(|(component, _)| component_item(&seen, component))
+        .collect();
     Ok(json!({
         "items": items,
         "continuationToken": page.next,
     }))
 }
 
-/// The repositories the caller may browse. A search that names no repository covers these and
-/// no other: without the restriction it listed the components of every repository.
-async fn browsable(api: &CompatApi, principal: &Principal) -> Result<Vec<Repository>, CompatFail> {
-    let mut allowed = Vec::new();
-    for repository in api.repositories.list().await.map_err(store)? {
-        if may_browse(api, principal, &repository)
-            .await
-            .map_err(|error| CompatFail::Stored(Box::new(error)))?
-        {
-            allowed.push(repository);
-        }
+fn component_item(seen: &[(Repository, Sight)], component: &Component) -> Option<Value> {
+    let (repository, _) = seen
+        .iter()
+        .find(|(repository, _)| repository.id == component.repository_id)?;
+    Some(json!({
+        "id": component.id.to_string(),
+        "repository": repository.name.as_str(),
+        "format": component.format.as_str(),
+        "group": component.group_id,
+        "name": component.name,
+        "version": component.version,
+        "assets": [],
+    }))
+}
+
+/// The repositories a search covers, with how much of each the caller sees: the named one, or
+/// every one of which something can be shown. A named one of which nothing can be shown answers
+/// like one that does not exist.
+async fn searched(
+    api: &CompatApi,
+    principal: &Principal,
+    named: Option<&str>,
+) -> Result<Vec<(Repository, Sight)>, CompatFail> {
+    if let Some(raw) = named {
+        return Ok(vec![visible(api, principal, raw).await?]);
     }
-    Ok(allowed)
+    let repositories = api.repositories.list().await.map_err(store)?;
+    sights(api.rbac.as_ref(), principal, repositories)
+        .await
+        .map_err(|error| CompatFail::Stored(Box::new(error)))
 }
 
 async fn build(
@@ -476,15 +499,14 @@ async fn group_into(
     Ok(())
 }
 
-fn summary(repository: &Repository, origin: &str) -> Value {
-    let mut attributes = serde_json::Map::new();
-    if let Some(proxy) = &repository.proxy {
-        attributes.insert("proxy".to_owned(), json!({ "remoteUrl": proxy.remote_url }));
-    }
-    if let Some(group) = &repository.group {
-        let names: Vec<&str> = group.members.iter().map(RepoName::as_str).collect();
-        attributes.insert("group".to_owned(), json!({ "memberNames": names }));
-    }
+/// One repository in the compat shape. `attributes` is empty unless the caller is an
+/// administrator, the same rule as for the settings in the native API.
+fn summary(repository: &Repository, origin: &str, admin: bool) -> Value {
+    let attributes = if admin {
+        attributes_of(repository)
+    } else {
+        serde_json::Map::new()
+    };
     json!({
         "name": repository.name.as_str(),
         "format": repository.format.as_str(),
@@ -493,6 +515,19 @@ fn summary(repository: &Repository, origin: &str) -> Value {
         "size": 0,
         "attributes": attributes,
     })
+}
+
+/// The upstream of a proxy or the members of a group.
+fn attributes_of(repository: &Repository) -> serde_json::Map<String, Value> {
+    let mut attributes = serde_json::Map::new();
+    if let Some(proxy) = &repository.proxy {
+        attributes.insert("proxy".to_owned(), json!({ "remoteUrl": proxy.remote_url }));
+    }
+    if let Some(group) = &repository.group {
+        let names: Vec<&str> = group.members.iter().map(RepoName::as_str).collect();
+        attributes.insert("group".to_owned(), json!({ "memberNames": names }));
+    }
+    attributes
 }
 
 fn maven_config(maven: &MavenBody) -> Value {
@@ -551,39 +586,26 @@ fn parse_name(raw: &str) -> Result<RepoName, CompatFail> {
     RepoName::parse(raw).map_err(|_| fail(StatusCode::BAD_REQUEST, "Invalid repository name"))
 }
 
+/// The named repository and how much of it the caller may browse. One of which nothing can be
+/// shown answers like one that does not exist.
 async fn visible(
     api: &CompatApi,
     principal: &Principal,
     raw: &str,
-) -> Result<Repository, CompatFail> {
+) -> Result<(Repository, Sight), CompatFail> {
     let name = parse_name(raw)?;
     let Some(repository) = api.repositories.get_by_name(&name).await.map_err(store)? else {
         return Err(missing());
     };
-    if may_browse(api, principal, &repository)
+    let sight = sight(api.rbac.as_ref(), principal, &repository)
         .await
         .map_err(|error| CompatFail::Stored(Box::new(error)))?
-    {
-        Ok(repository)
-    } else {
-        Err(missing())
-    }
+        .ok_or_else(missing)?;
+    Ok((repository, sight))
 }
 
-async fn may_browse(
-    api: &CompatApi,
-    principal: &Principal,
-    repository: &Repository,
-) -> Result<bool, ApiError> {
-    if api.rbac.is_admin(principal).await.map_err(ApiError::from)? {
-        return Ok(true);
-    }
-    let resource = ResourceRef::for_repository(repository, "");
-    match api.rbac.check(principal, Action::Browse, &resource).await {
-        Ok(Decision::Allow) => Ok(true),
-        Ok(Decision::Deny) => Ok(false),
-        Err(error) => Err(ApiError::from(error)),
-    }
+async fn is_admin(api: &CompatApi, principal: &Principal) -> Result<bool, ApiError> {
+    api.rbac.is_admin(principal).await.map_err(ApiError::from)
 }
 
 fn origin_of(api: &CompatApi, headers: &HeaderMap) -> Result<String, ApiError> {
@@ -602,6 +624,18 @@ impl IntoResponse for CompatFail {
                 (status, Json(json!({ "message": message }))).into_response()
             }
             Self::Stored(error) => error.into_response(),
+        }
+    }
+}
+
+impl From<Unlisted> for CompatFail {
+    fn from(unlisted: Unlisted) -> Self {
+        match unlisted {
+            Unlisted::TooFar => fail(
+                StatusCode::BAD_REQUEST,
+                "Too many components outside your access lie ahead; narrow the search",
+            ),
+            Unlisted::Failed(error) => Self::Stored(Box::new(error)),
         }
     }
 }

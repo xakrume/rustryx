@@ -31,6 +31,13 @@ The service never returns `Ok(None)`: anonymous credentials give
 `Principal::anonymous()`, unclaimed Basic gives `InvalidCredentials`, unclaimed
 Bearer gives `InvalidToken`.
 
+The chain does not know the bearers of `/v2/token` and never sees one on `/v2`. There the
+HTTP layer first offers a bearer to the registry hook (`RegistryBearerTokens` in
+`rustryx-api`), which claims a token by its structure: three parts, `alg` `HS256`, `iss`
+equal to the issuer of the registry. What the hook claims it decides for good, a refusal
+or an outage included. Every other bearer reaches the chain as on any other path. Outside
+`/v2` the hook is not asked, so the chain refuses a registry bearer there.
+
 Around the members the service adds:
 
 - the login guard around password Basic credentials;
@@ -98,7 +105,11 @@ roles.
 - `hash_before`, `verify_before` and `verify_dummy_before` take the request deadline
   (`AuthContext::deadline`); `hash`, `verify` and `verify_dummy` are the same without one.
 - `validate_new_password`: 12 to 1024 bytes, not blank, must not start with `ryx_`
-  (see ADR-7). The offline list of compromised passwords is applied by the API layer.
+  (see ADR-7).
+- A password change stores the new hash and the new `users.tokens_valid_after` in one statement,
+  `UserRepo::change_password_if(id, verified_hash, new_hash, valid_after)`, a compare and set on the
+  hash the current password was verified against. A new password with living old sessions cannot be
+  stored, and a password that somebody else set in between is not overwritten.
 
 ### `BlockingGate`
 
@@ -162,10 +173,10 @@ credential is ignored (`twine` sends `__token__`). The principal carries the tok
 
 ## Internal JWT (`internal_jwt`)
 
-EdDSA JWT with mandatory `kid`; claims `iss`, `sub` (user id), `tid` (a UUID), `iat`, `exp`,
+EdDSA JWT with mandatory `kid`; claims `iss`, `sub` (user id), `tid` (a UUID), `iat`, `iat_us`, `exp`,
 plus an optional group snapshot `grp` and `gat` (confirmation time). Verification
 order: algorithm, `kid`, signature, then (only for validly signed tokens) issuer,
-lifetime, expiry, account state, `iat >= users.tokens_valid_after`, revoked `tid`.
+lifetime, expiry, account state, issue time `>= users.tokens_valid_after`, revoked `tid`.
 `exp - iat` may not exceed 8 hours even for a correctly signed token. Time is read
 from the injected `Clock`, not from the JWT library. The principal carries the session `exp` as
 `expires_at`.
@@ -182,6 +193,29 @@ not a UUID is refused on both sides (`revoke` and `verify`), and the hyphenated,
 spellings of one id are one revocation. `MemRevokedTokens` is the in-process double for tests and
 single node use; it is invisible to other nodes. Revoking every session of a user moves
 `users.tokens_valid_after`.
+
+`iat` has whole seconds and `iat_us` the same instant in microseconds. The cut is compared with
+`iat_us`, so a session issued right after the cut works and one from earlier in the same second is
+refused. A token without the claim (issued before it existed) is compared by `iat`, and a token whose
+`iat_us` lies outside its `iat` second is refused. Whoever moves the cut to now stores it in whole
+microseconds (`whole_microseconds`): PostgreSQL keeps no more.
+
+`InternalJwtService::is_live(user, tid, good_at)` answers from the store, never from a cache, whether
+what was good at `good_at` still is: account state, cut and revocation list. The session layer asks it
+after it signed a token and before it hands the token out: with the issue time of the old token when it
+renews a session, with the time before the password was checked when it starts one. A login whose
+password was replaced while it was being checked is therefore refused. A login that began in the
+microsecond of the cut is accepted, as a token issued in it is.
+
+What remains: the cut is read from the clock before its statement commits, so a renewal that is signed
+and checked in between survives, and so does a password login that begins in between and reads the
+account before the commit. The callback of an SSO login does not ask, so one that is in flight during
+a sign out from every session still starts a session.
+
+The cut never moves back, in both statements that write it (`GREATEST`). It is compared with issue times
+from other nodes, so the nodes need synchronised clocks: a node whose clock is behind the cut refuses
+password logins of the account until it has passed the cut, and a session issued by a node whose clock is
+ahead of the one that wrote the cut can survive it.
 
 ## Login guard (`login_guard`)
 

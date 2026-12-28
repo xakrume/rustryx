@@ -1,12 +1,13 @@
-//! Audit rows of sign-ins and sign-outs.
+//! Audit rows of sign-ins and sign-outs and of the changes a user makes to the own account.
 
 use std::net::IpAddr;
 
+use http::StatusCode;
 use rustryx_core::audit::{ActorKind, AuditEvent, AuditKind};
 use rustryx_core::ids::UserId;
 
 use super::AuthApi;
-use crate::error::ApiError;
+use crate::error::{ApiError, DEFAULT_RETRY_AFTER};
 use crate::request_id::current_request_id;
 
 /// Longest attempted name written to the audit log: it is attacker supplied text.
@@ -19,6 +20,8 @@ pub(super) struct Entry<'a> {
     pub success: bool,
     pub actor_name: &'a str,
     pub actor_id: Option<UserId>,
+    /// What was changed. A sign-in changes nothing.
+    pub target: Option<&'a str>,
     pub client_ip: Option<IpAddr>,
     pub detail: serde_json::Value,
 }
@@ -39,11 +42,27 @@ impl AuthApi {
         let mut event = AuditEvent::new(entry.kind, clean(entry.actor_name), entry.action, outcome);
         event.at = self.clock.now();
         event.actor_id = entry.actor_id;
+        event.target = entry.target.map(clean);
         event.actor_kind = ActorKind::User;
         event.client_ip = entry.client_ip.map(|ip| ip.to_string());
         event.request_id = current_request_id().map(|id| id.as_str().to_owned());
         event.detail = entry.detail;
         self.audit.record(event).await.map_err(ApiError::from)
+    }
+
+    /// Writes the row of a change that is already stored. The change cannot be taken back, so a
+    /// failure is 503 `store_unavailable` with `stored`, the message that says what became of it
+    /// (`docs/api-conventions.md`, section 13).
+    pub(super) async fn record_change(
+        &self,
+        entry: Entry<'_>,
+        stored: &'static str,
+    ) -> Result<(), ApiError> {
+        self.record(entry).await.map_err(|error| {
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable", stored)
+                .with_retry_after(DEFAULT_RETRY_AFTER)
+                .with_source(Box::new(error))
+        })
     }
 
     /// Best effort: logs a failed write and goes on.

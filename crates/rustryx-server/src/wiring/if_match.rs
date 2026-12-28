@@ -24,11 +24,24 @@
 use http::header::IF_MATCH;
 use http::{HeaderMap, StatusCode};
 use rustryx_api::ApiError;
+use sha2::{Digest, Sha256};
 
 /// The entity tag of an object with a version counter. Its GET and its writes send this in
 /// `ETag`, and [`require_version`] compares with it.
 pub(super) fn version_tag(version: i64) -> String {
     format!("\"{version}\"")
+}
+
+/// The entity tag of an object without a version counter: a hash of its writable state, which the
+/// caller renders into `bytes`. Two states with the same content have the same tag.
+pub(super) fn content_tag(bytes: &[u8]) -> String {
+    let hex: String = Sha256::digest(bytes)
+        .iter()
+        .take(16)
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+        .collect();
+    format!("\"{hex}\"")
 }
 
 /// Requires the header to name `current`, the tag of the object as it is stored now, quotes

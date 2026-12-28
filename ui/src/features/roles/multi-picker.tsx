@@ -73,7 +73,7 @@ export function MultiPicker({
       aria-invalid={error ? true : undefined}
       disabled={disabled}
     >
-      <legend className="text-sm font-medium">{legend}</legend>
+      <legend className="text-sm font-semibold">{legend}</legend>
       <Input
         type="search"
         value={filter}

@@ -15,10 +15,14 @@
 //! }
 //! ```
 //!
-//! The runner never inherits stdin (a prompt must fail, not hang), captures stdout and stderr,
-//! kills the client on a timeout (`RUSTRYX_IT_TIMEOUT_SECS`, default 300) and keeps the
-//! user's own credentials out of reach: `docker`, `helm` and the Dart container run with
-//! configuration directories inside the working directory unless the caller sets them.
+//! The runner never inherits stdin (a prompt must fail, not hang). A caller that must answer
+//! a prompt, such as `npm login`, uses [`run_with_answers`] or [`run_program_with_answers`]:
+//! the runner writes each answer after its prompt appears. [`run_with_stdin`] writes a whole
+//! stream and closes the pipe, which suits a client that reads until EOF. Every other run
+//! still gets `/dev/null`. The runner captures stdout and stderr, kills the client on a
+//! timeout (`RUSTRYX_IT_TIMEOUT_SECS`, default 300) and keeps the user's own credentials out
+//! of reach: `docker`, `helm` and the Dart container run with configuration directories
+//! inside the working directory unless the caller sets them.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -27,6 +31,7 @@ use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::OnceCell;
 
 use crate::venv;
@@ -308,7 +313,7 @@ pub(crate) fn scrub(text: &str) -> String {
 }
 
 /// A process to run. Internal: tests use [`run`] and [`run_program`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct Command {
     program: OsString,
     args: Vec<String>,
@@ -316,6 +321,10 @@ pub(crate) struct Command {
     workdir: Option<PathBuf>,
     timeout: Duration,
     container: Option<String>,
+    /// Bytes written to the client. `None` is `/dev/null`. Never part of [`Command::display`].
+    stdin: Option<Vec<u8>>,
+    /// Answers written one by one, each after its prompt. Never part of [`Command::display`].
+    answers: Option<Vec<(String, String)>>,
 }
 
 impl Command {
@@ -327,6 +336,8 @@ impl Command {
             workdir: None,
             timeout: default_timeout(),
             container: None,
+            stdin: None,
+            answers: None,
         }
     }
 
@@ -363,6 +374,24 @@ impl Command {
         self
     }
 
+    /// Feeds `bytes` to the client and then closes its stdin. The bytes are not logged.
+    pub(crate) fn stdin(mut self, bytes: impl Into<Vec<u8>>) -> Self {
+        self.stdin = Some(bytes.into());
+        self
+    }
+
+    /// Writes each answer after its prompt appears on stdout or stderr, then closes stdin.
+    /// The answers are not logged.
+    pub(crate) fn answers(mut self, answers: &[(&str, &str)]) -> Self {
+        self.answers = Some(
+            answers
+                .iter()
+                .map(|(prompt, answer)| ((*prompt).to_owned(), (*answer).to_owned()))
+                .collect(),
+        );
+        self
+    }
+
     /// Names a container to remove if the run times out (killing the `docker run` client does
     /// not stop the container).
     pub(crate) fn container(mut self, name: String) -> Self {
@@ -376,6 +405,21 @@ impl Command {
             let _ = write!(text, " {arg}");
         }
         scrub(&text)
+    }
+}
+
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Command")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("env", &self.env)
+            .field("workdir", &self.workdir)
+            .field("timeout", &self.timeout)
+            .field("container", &self.container)
+            .field("stdin", &self.stdin.as_ref().map(|_| "[stdin]"))
+            .field("answers", &self.answers.as_ref().map(Vec::len))
+            .finish()
     }
 }
 
@@ -408,10 +452,15 @@ pub(crate) async fn run_command(command: Command) -> Output {
 
 async fn execute(command: Command) -> Output {
     let shown = command.display();
+    let piped_stdin = command.stdin.is_some() || command.answers.is_some();
     let mut process = tokio::process::Command::new(&command.program);
     process
         .args(&command.args)
-        .stdin(Stdio::null())
+        .stdin(if piped_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         // The future is dropped on a timeout; this kills the client with it.
@@ -426,12 +475,20 @@ async fn execute(command: Command) -> Output {
         Ok(child) => child,
         Err(error) => return Output::failed(shown, format!("cannot start the command: {error}")),
     };
-    match tokio::time::timeout(command.timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => Output {
+    let timeout = command.timeout;
+    let run = async {
+        if let Some(answers) = command.answers {
+            converse(child, answers).await
+        } else {
+            feed_and_wait(child, command.stdin).await
+        }
+    };
+    match tokio::time::timeout(timeout, run).await {
+        Ok(Ok((code, stdout, stderr))) => Output {
             command: shown,
-            code: output.status.code(),
-            stdout: scrub(&String::from_utf8_lossy(&output.stdout)),
-            stderr: scrub(&String::from_utf8_lossy(&output.stderr)),
+            code,
+            stdout: scrub(&String::from_utf8_lossy(&stdout)),
+            stderr: scrub(&String::from_utf8_lossy(&stderr)),
             timed_out: false,
         },
         Ok(Err(error)) => Output::failed(shown, format!("cannot wait for the command: {error}")),
@@ -439,10 +496,149 @@ async fn execute(command: Command) -> Output {
             command: shown,
             code: None,
             stdout: String::new(),
-            stderr: format!("timed out after {:?} and was killed", command.timeout),
+            stderr: format!("timed out after {timeout:?} and was killed"),
             timed_out: true,
         },
     }
+}
+
+/// Writes `stdin` if the caller gave bytes, then waits for the client. Dropping the pipe
+/// closes stdin so a client that reads until EOF can finish.
+async fn feed_and_wait(
+    mut child: tokio::process::Child,
+    stdin: Option<Vec<u8>>,
+) -> std::io::Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
+    let mut stdin_pipe = child.stdin.take();
+    let feed = async {
+        if let Some(bytes) = stdin
+            && let Some(mut pipe) = stdin_pipe.take()
+        {
+            // A client that exits before reading is not a harness failure.
+            let _ = pipe.write_all(&bytes).await;
+        }
+    };
+    let wait = child.wait_with_output();
+    let ((), waited) = tokio::join!(feed, wait);
+    let output = waited?;
+    Ok((output.status.code(), output.stdout, output.stderr))
+}
+
+/// Reads stdout and stderr as they arrive and writes each answer after its prompt.
+async fn converse(
+    mut child: tokio::process::Child,
+    answers: Vec<(String, String)>,
+) -> std::io::Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
+    let mut stdin = child.stdin.take();
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let mut feeder = PromptFeeder::new(answers);
+    let mut stdout_open = stdout.is_some();
+    let mut stderr_open = stderr.is_some();
+    if feeder.done() {
+        stdin.take();
+    }
+    while stdout_open || stderr_open {
+        tokio::select! {
+            read = read_chunk(&mut stdout), if stdout_open => {
+                match read? {
+                    Some(chunk) => out.extend_from_slice(&chunk),
+                    None => stdout_open = false,
+                }
+            }
+            read = read_chunk(&mut stderr), if stderr_open => {
+                match read? {
+                    Some(chunk) => err.extend_from_slice(&chunk),
+                    None => stderr_open = false,
+                }
+            }
+        }
+        feeder.answer_ready(&out, &err, &mut stdin).await;
+        if feeder.done() {
+            stdin.take();
+        }
+    }
+    stdin.take();
+    let status = child.wait().await?;
+    Ok((status.code(), out, err))
+}
+
+async fn read_chunk<R: AsyncRead + Unpin>(
+    pipe: &mut Option<R>,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let Some(pipe) = pipe.as_mut() else {
+        return Ok(None);
+    };
+    let mut buf = [0_u8; 512];
+    let n = pipe.read(&mut buf).await?;
+    if n == 0 {
+        Ok(None)
+    } else {
+        Ok(Some(buf[..n].to_vec()))
+    }
+}
+
+/// Writes the next answer once its prompt has been seen.
+struct PromptFeeder {
+    answers: Vec<(String, String)>,
+    next: usize,
+    stdout_from: usize,
+    stderr_from: usize,
+}
+
+impl PromptFeeder {
+    fn new(answers: Vec<(String, String)>) -> Self {
+        Self {
+            answers,
+            next: 0,
+            stdout_from: 0,
+            stderr_from: 0,
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.next >= self.answers.len()
+    }
+
+    async fn answer_ready(
+        &mut self,
+        stdout: &[u8],
+        stderr: &[u8],
+        stdin: &mut Option<tokio::process::ChildStdin>,
+    ) {
+        while let Some((prompt, answer)) = self.answers.get(self.next) {
+            let found = find_prompt(stdout, prompt, self.stdout_from)
+                .map(|end| (true, end))
+                .or_else(|| find_prompt(stderr, prompt, self.stderr_from).map(|end| (false, end)));
+            let Some((on_stdout, end)) = found else {
+                break;
+            };
+            if on_stdout {
+                self.stdout_from = end;
+            } else {
+                self.stderr_from = end;
+            }
+            if let Some(pipe) = stdin.as_mut() {
+                let mut line = answer.clone();
+                line.push('\n');
+                let _ = pipe.write_all(line.as_bytes()).await;
+                let _ = pipe.flush().await;
+            }
+            self.next += 1;
+        }
+    }
+}
+
+fn find_prompt(haystack: &[u8], prompt: &str, from: usize) -> Option<usize> {
+    let needle = prompt.as_bytes();
+    if needle.is_empty() || from > haystack.len() {
+        return None;
+    }
+    haystack[from..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|at| from + at + needle.len())
 }
 
 /// Runs any program with captured output, a timeout and the same hygiene as [`run`] (no stdin,
@@ -454,12 +650,60 @@ pub async fn run_program(
     workdir: &Path,
     timeout: Duration,
 ) -> Output {
+    run_program_with_optional_stdin(program, args, env, workdir, timeout, None).await
+}
+
+/// [`run_program`] with each answer written after its prompt. Use it when the client
+/// asks one question at a time, as `npm login` does. The answers are not logged.
+pub async fn run_program_with_answers(
+    program: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+    workdir: &Path,
+    timeout: Duration,
+    answers: &[(&str, &str)],
+) -> Output {
+    let mut command = Command::new(program)
+        .args(args)
+        .workdir(workdir)
+        .timeout(timeout)
+        .answers(answers);
+    for (key, value) in env {
+        command = command.env(key, value);
+    }
+    run_command(command).await
+}
+
+/// [`run_program`] with `stdin` written to the process. The bytes are not part of the
+/// captured command line.
+pub async fn run_program_with_stdin(
+    program: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+    workdir: &Path,
+    timeout: Duration,
+    stdin: &[u8],
+) -> Output {
+    run_program_with_optional_stdin(program, args, env, workdir, timeout, Some(stdin)).await
+}
+
+async fn run_program_with_optional_stdin(
+    program: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+    workdir: &Path,
+    timeout: Duration,
+    stdin: Option<&[u8]>,
+) -> Output {
     let mut command = Command::new(program)
         .args(args)
         .workdir(workdir)
         .timeout(timeout);
     for (key, value) in env {
         command = command.env(key, value);
+    }
+    if let Some(stdin) = stdin {
+        command = command.stdin(stdin);
     }
     run_command(command).await
 }
@@ -496,8 +740,54 @@ pub async fn run_with_timeout(
     workdir: &Path,
     timeout: Duration,
 ) -> Output {
+    run_tool(tool, args, env, workdir, timeout, None).await
+}
+
+/// [`run`] with each answer written after its prompt. Use it for `npm login` without a
+/// terminal: the client reads the next answer only after it has printed the next prompt.
+/// The answers are not logged.
+pub async fn run_with_answers(
+    tool: Tool,
+    args: &[&str],
+    env: &[(&str, &str)],
+    workdir: &Path,
+    answers: &[(&str, &str)],
+) -> Output {
     match prepare(tool, args, env, workdir).await {
-        Ok(command) => run_command(command.timeout(timeout)).await,
+        Ok(command) => run_command(command.timeout(default_timeout()).answers(answers)).await,
+        Err(message) => Output::failed(tool.name().to_owned(), message),
+    }
+}
+
+/// [`run`] with `stdin` written to the client. Use it when the client reads a stream until
+/// EOF. A client that asks one question at a time needs [`run_with_answers`]. The bytes
+/// are not logged.
+pub async fn run_with_stdin(
+    tool: Tool,
+    args: &[&str],
+    env: &[(&str, &str)],
+    workdir: &Path,
+    stdin: &[u8],
+) -> Output {
+    run_tool(tool, args, env, workdir, default_timeout(), Some(stdin)).await
+}
+
+async fn run_tool(
+    tool: Tool,
+    args: &[&str],
+    env: &[(&str, &str)],
+    workdir: &Path,
+    timeout: Duration,
+    stdin: Option<&[u8]>,
+) -> Output {
+    match prepare(tool, args, env, workdir).await {
+        Ok(mut command) => {
+            command = command.timeout(timeout);
+            if let Some(stdin) = stdin {
+                command = command.stdin(stdin);
+            }
+            run_command(command).await
+        }
         Err(message) => Output::failed(tool.name().to_owned(), message),
     }
 }
@@ -844,5 +1134,24 @@ mod tests {
         assert!(dart.container.is_some());
         #[cfg(unix)]
         assert!(args.contains("--user "), "{args}");
+    }
+
+    #[test]
+    fn must_not_print_stdin_or_answers_in_command_debug() {
+        let with_stdin = format!(
+            "{:?}",
+            Command::new("npm").stdin(b"secret-must-not-leak".as_slice())
+        );
+        assert!(!with_stdin.contains("secret-must-not-leak"), "{with_stdin}");
+        assert!(with_stdin.contains("[stdin]"), "{with_stdin}");
+        let with_answers = format!(
+            "{:?}",
+            Command::new("npm").answers(&[("Password:", "secret-must-not-leak")])
+        );
+        assert!(
+            !with_answers.contains("secret-must-not-leak"),
+            "{with_answers}"
+        );
+        assert!(with_answers.contains("answers"), "{with_answers}");
     }
 }

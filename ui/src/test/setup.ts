@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { toHaveNoViolations } from 'jest-axe'
 import { afterAll, afterEach, beforeAll, expect } from 'vitest'
 import { setCsrfToken } from '@/api/csrf'
@@ -10,6 +10,12 @@ import { installMatchMedia, resetMedia } from './media'
 import { server } from './server'
 
 expect.extend(toHaveNoViolations)
+
+// The first render of a test file loads the route modules and starts the mock server. On a busy
+// machine that takes longer than the one second `findBy` and `waitFor` wait by default, and the
+// first test of a file fails although nothing is wrong. Still well below `testTimeout`. A test
+// file that calls `configure` itself keeps its own value.
+configure({ asyncUtilTimeout: 10_000 })
 
 function memoryStorage(): Storage {
   const map = new Map<string, string>()

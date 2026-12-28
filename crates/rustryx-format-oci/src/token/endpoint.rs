@@ -83,8 +83,13 @@ pub fn ping_ok() -> Response<Body> {
 
 /// Answers a token request for an authenticated (or anonymous) principal.
 ///
+/// The principal must not come from a token of this registry: such a token carries less than the
+/// rights of its user, and a new one could carry the rest. The caller refuses it with
+/// [`sign_in_again`] (see [`OciTokenService::recognizes`]).
+///
 /// 200 with `{"token","access_token","expires_in","issued_at"}` (and `scope` for the `OAuth2`
 /// `POST`, which says what was granted); 400 for a malformed scope or an unknown service;
+/// 401 when the credential of the principal has expired;
 /// 503 with `Retry-After` when authorization is unavailable. A principal without access to
 /// what it asked for still gets a 200 and a token without it, as the specification says.
 pub async fn token_response(
@@ -112,11 +117,11 @@ pub async fn token_response(
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             response
         }
-        Err(error) => refusal(&error),
+        Err(error) => refusal(&error, service.service()),
     }
 }
 
-fn refusal(error: &TokenRequestError) -> Response<Body> {
+fn refusal(error: &TokenRequestError, service: &str) -> Response<Body> {
     let mut response = match error {
         TokenRequestError::UnknownService => {
             OciError::unsupported(StatusCode::BAD_REQUEST, "unknown service")
@@ -130,6 +135,7 @@ fn refusal(error: &TokenRequestError) -> Response<Body> {
             "authorization is temporarily unavailable",
         )
         .with_header(header::RETRY_AFTER, HeaderValue::from_static("1")),
+        TokenRequestError::Expired => return sign_in_again(service),
         TokenRequestError::Signing(_) => OciError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             OciErrorCode::Unknown,
@@ -138,6 +144,26 @@ fn refusal(error: &TokenRequestError) -> Response<Body> {
     }
     .into_response();
     stamp_version(response.headers_mut());
+    response
+}
+
+/// The 401 of the token endpoint for a caller whose credential gets no token: one that has expired,
+/// or a token of this registry, which is not a credential here. It says nothing about the request.
+/// The challenge names the scheme this endpoint takes.
+#[must_use]
+pub fn sign_in_again(service: &str) -> Response<Body> {
+    let mut response = OciError::new(
+        StatusCode::UNAUTHORIZED,
+        OciErrorCode::Unauthorized,
+        "sign in again to get a token",
+    )
+    .into_response();
+    stamp_version(response.headers_mut());
+    if let Ok(value) = HeaderValue::from_str(&format!("Basic realm=\"{}\"", quoted(service))) {
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, value);
+    }
     response
 }
 

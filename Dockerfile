@@ -80,7 +80,7 @@ COPY --from=builder /out/rustryx.debug /rustryx.debug
 # distroless/cc: glibc, libgcc, libstdc++, CA certificates, tzdata. No shell, no
 # package manager (OPS-10). The binary links glibc dynamically, which is why this
 # variant needs cc and not static.
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:08476c244888bfb425bae1ae4dd7c17f093e972aab8426883d97f3c6f280f7c1 AS runtime
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
 
 # Provided by CI, deliberately WITHOUT defaults: an image built without them gets
 # empty labels and ci/check-image-labels.sh fails (OPS-15).

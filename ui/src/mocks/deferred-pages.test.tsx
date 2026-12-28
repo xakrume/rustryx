@@ -12,14 +12,6 @@ configure({ asyncUtilTimeout: 10_000 })
  * of these pages (docs/openapi/deferred-operations.yaml) removes its test here.
  */
 describe('pages of deferred operations', () => {
-  it('must_not_list_api_tokens_the_node_cannot_list', async () => {
-    renderApp('/admin/tokens', { user: 'admin' })
-    expect(await screen.findByText('The list could not be loaded')).toBeInTheDocument()
-    // POST /api/v1/api-tokens is served (TEN-04); GET of the same path is still deferred (#61).
-    expect(screen.getByText('method_not_allowed')).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'alice' })).not.toBeInTheDocument()
-  })
-
   it('must_not_open_a_privilege_the_node_can_only_list', async () => {
     const user = userEvent.setup()
     renderApp('/admin/privileges', { user: 'admin' })

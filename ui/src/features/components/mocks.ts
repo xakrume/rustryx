@@ -1,4 +1,5 @@
 import { delay, http, HttpResponse, type HttpHandler } from 'msw'
+import type { RepositoryWithSettings } from '@/api/repository-settings'
 import type { components } from '@/api/schema'
 import { paginate } from '@/features/repositories/mock-page'
 import { findVisible, permissionsFor, sessionUser } from '@/features/repositories/mock-state'
@@ -25,7 +26,7 @@ type RepositoryView = components['schemas']['RepositoryView']
 const API = '/api/v1'
 
 /** The repository of a component or asset, or undefined when the caller may not browse it (404, never 403). */
-function repositoryOf(name: string): RepositoryView | undefined {
+function repositoryOf(name: string): RepositoryWithSettings | undefined {
   return findVisible(name)
 }
 
@@ -220,7 +221,7 @@ export const handlers: HttpHandler[] = [
             },
       blob: {
         id: `0192f6c4-5a1e-7000-8000-b${asset.id.slice(-11)}`,
-        blob_store: repo.blob_store.name,
+        ...(admin ? { blob_store: repo.blob_store.name } : {}),
         key: admin
           ? `content/${asset.sha256.slice(0, 2)}/${asset.sha256.slice(2, 4)}/${asset.sha256}`
           : null,

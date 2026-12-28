@@ -2,6 +2,7 @@
 
 use proptest::prelude::*;
 use rustryx_core::identity::UserSource;
+use rustryx_core::ports::{OwnedToken, Page, PageRequest, Revocation, TokenFilter};
 use rustryx_testkit::{FixedClock, MemStore, fixtures};
 
 use super::*;
@@ -346,41 +347,52 @@ async fn last_use_is_written_once_per_interval_not_per_request() {
     assert_eq!(later, env.clock.now());
 }
 
+/// A store that cannot write the last use.
+struct FailingTouch(MemStore);
+
+#[async_trait]
+impl TokenRepo for FailingTouch {
+    async fn create(&self, token: &ApiToken) -> Result<(), rustryx_core::StoreError> {
+        TokenRepo::create(&self.0, token).await
+    }
+    async fn find_by_hash(&self, hash: &str) -> Result<Option<ApiToken>, rustryx_core::StoreError> {
+        self.0.find_by_hash(hash).await
+    }
+    async fn list_for_user(&self, id: UserId) -> Result<Vec<ApiToken>, rustryx_core::StoreError> {
+        self.0.list_for_user(id).await
+    }
+    async fn get_owned(
+        &self,
+        id: ApiTokenId,
+    ) -> Result<Option<OwnedToken>, rustryx_core::StoreError> {
+        self.0.get_owned(id).await
+    }
+    async fn list_owned(
+        &self,
+        filter: &TokenFilter,
+        now: OffsetDateTime,
+        page: &PageRequest,
+    ) -> Result<Page<OwnedToken>, rustryx_core::StoreError> {
+        self.0.list_owned(filter, now, page).await
+    }
+    async fn revoke(
+        &self,
+        id: ApiTokenId,
+        at: OffsetDateTime,
+    ) -> Result<Revocation, rustryx_core::StoreError> {
+        TokenRepo::revoke(&self.0, id, at).await
+    }
+    async fn touch_last_used(
+        &self,
+        _id: ApiTokenId,
+        _at: OffsetDateTime,
+    ) -> Result<(), rustryx_core::StoreError> {
+        Err(rustryx_core::StoreError::Unavailable("touch".into()))
+    }
+}
+
 #[tokio::test]
 async fn a_failed_last_use_write_does_not_fail_the_request() {
-    struct FailingTouch(MemStore);
-    #[async_trait]
-    impl TokenRepo for FailingTouch {
-        async fn create(&self, token: &ApiToken) -> Result<(), rustryx_core::StoreError> {
-            TokenRepo::create(&self.0, token).await
-        }
-        async fn find_by_hash(
-            &self,
-            hash: &str,
-        ) -> Result<Option<ApiToken>, rustryx_core::StoreError> {
-            self.0.find_by_hash(hash).await
-        }
-        async fn list_for_user(
-            &self,
-            id: UserId,
-        ) -> Result<Vec<ApiToken>, rustryx_core::StoreError> {
-            self.0.list_for_user(id).await
-        }
-        async fn revoke(
-            &self,
-            id: ApiTokenId,
-            at: OffsetDateTime,
-        ) -> Result<(), rustryx_core::StoreError> {
-            TokenRepo::revoke(&self.0, id, at).await
-        }
-        async fn touch_last_used(
-            &self,
-            _id: ApiTokenId,
-            _at: OffsetDateTime,
-        ) -> Result<(), rustryx_core::StoreError> {
-            Err(rustryx_core::StoreError::Unavailable("touch".into()))
-        }
-    }
     let env = env().await;
     let issued = issue(&env, TokenSpec::new("x")).await;
     let auth = TokenAuthenticator::new(
@@ -396,42 +408,55 @@ async fn a_failed_last_use_write_does_not_fail_the_request() {
     );
 }
 
+/// A store bug that returns some other token's row for any key.
+struct WrongRow(MemStore, UserId);
+
+#[async_trait]
+impl TokenRepo for WrongRow {
+    async fn create(&self, token: &ApiToken) -> Result<(), rustryx_core::StoreError> {
+        TokenRepo::create(&self.0, token).await
+    }
+    async fn find_by_hash(
+        &self,
+        _hash: &str,
+    ) -> Result<Option<ApiToken>, rustryx_core::StoreError> {
+        Ok(self.0.list_for_user(self.1).await?.into_iter().next())
+    }
+    async fn list_for_user(&self, id: UserId) -> Result<Vec<ApiToken>, rustryx_core::StoreError> {
+        self.0.list_for_user(id).await
+    }
+    async fn get_owned(
+        &self,
+        id: ApiTokenId,
+    ) -> Result<Option<OwnedToken>, rustryx_core::StoreError> {
+        self.0.get_owned(id).await
+    }
+    async fn list_owned(
+        &self,
+        filter: &TokenFilter,
+        now: OffsetDateTime,
+        page: &PageRequest,
+    ) -> Result<Page<OwnedToken>, rustryx_core::StoreError> {
+        self.0.list_owned(filter, now, page).await
+    }
+    async fn revoke(
+        &self,
+        id: ApiTokenId,
+        at: OffsetDateTime,
+    ) -> Result<Revocation, rustryx_core::StoreError> {
+        TokenRepo::revoke(&self.0, id, at).await
+    }
+    async fn touch_last_used(
+        &self,
+        id: ApiTokenId,
+        at: OffsetDateTime,
+    ) -> Result<(), rustryx_core::StoreError> {
+        self.0.touch_last_used(id, at).await
+    }
+}
+
 #[tokio::test]
 async fn must_not_trust_a_row_whose_hash_differs_from_the_presented_one() {
-    // A store bug that returns some other token's row for any key.
-    struct WrongRow(MemStore, UserId);
-    #[async_trait]
-    impl TokenRepo for WrongRow {
-        async fn create(&self, token: &ApiToken) -> Result<(), rustryx_core::StoreError> {
-            TokenRepo::create(&self.0, token).await
-        }
-        async fn find_by_hash(
-            &self,
-            _hash: &str,
-        ) -> Result<Option<ApiToken>, rustryx_core::StoreError> {
-            Ok(self.0.list_for_user(self.1).await?.into_iter().next())
-        }
-        async fn list_for_user(
-            &self,
-            id: UserId,
-        ) -> Result<Vec<ApiToken>, rustryx_core::StoreError> {
-            self.0.list_for_user(id).await
-        }
-        async fn revoke(
-            &self,
-            id: ApiTokenId,
-            at: OffsetDateTime,
-        ) -> Result<(), rustryx_core::StoreError> {
-            TokenRepo::revoke(&self.0, id, at).await
-        }
-        async fn touch_last_used(
-            &self,
-            id: ApiTokenId,
-            at: OffsetDateTime,
-        ) -> Result<(), rustryx_core::StoreError> {
-            self.0.touch_last_used(id, at).await
-        }
-    }
     let env = env().await;
     let _real = issue(&env, TokenSpec::new("real")).await;
     let auth = TokenAuthenticator::new(

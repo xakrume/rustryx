@@ -4,19 +4,41 @@ use async_trait::async_trait;
 use rustryx_core::StoreError;
 use rustryx_core::identity::ApiToken;
 use rustryx_core::ids::{ApiTokenId, UserId};
-use rustryx_core::ports::{InvalidationEvent, TokenRepo};
+use rustryx_core::ports::{
+    InvalidationEvent, OwnedToken, Page, PageRequest, Revocation, TokenFilter, TokenOwner,
+    TokenRepo, TokenState,
+};
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::common::notify;
+use super::user::parse_source;
+use crate::cursor::{self, TimePosition};
 use crate::error::map_err;
+
+const PAGE: &str = "token";
 
 macro_rules! select {
     ($($tail:literal),*) => {
         concat!(
             "SELECT id, user_id, name, token_hash, display_prefix, scopes, expires_at, revoked_at, \
              last_used_at, created_at FROM user_tokens ",
+            $($tail),*
+        )
+    };
+}
+
+/// The columns of [`select`] and those of the owner. The names of `t` keep the row type usable for
+/// both.
+macro_rules! select_owned {
+    ($($tail:literal),*) => {
+        concat!(
+            "SELECT t.id, t.user_id, t.name, t.token_hash, t.display_prefix, t.scopes, \
+             t.expires_at, t.revoked_at, t.last_used_at, t.created_at, \
+             u.username AS owner_username, u.display_name AS owner_display_name, \
+             u.source AS owner_source \
+             FROM user_tokens t JOIN users u ON u.id = t.user_id ",
             $($tail),*
         )
     };
@@ -72,6 +94,28 @@ impl From<Row> for ApiToken {
     }
 }
 
+#[derive(Debug, FromRow)]
+struct OwnedRow {
+    #[sqlx(flatten)]
+    token: Row,
+    owner_username: String,
+    owner_display_name: Option<String>,
+    owner_source: String,
+}
+
+impl OwnedRow {
+    fn into_owned_token(self) -> Result<OwnedToken, StoreError> {
+        Ok(OwnedToken {
+            token: self.token.into(),
+            owner: TokenOwner {
+                username: self.owner_username,
+                display_name: self.owner_display_name,
+                source: parse_source(&self.owner_source)?,
+            },
+        })
+    }
+}
+
 #[async_trait]
 impl TokenRepo for PgTokenRepo {
     /// `Conflict` for a duplicate hash and for a hash that is not 64 lowercase hex
@@ -122,27 +166,100 @@ impl TokenRepo for PgTokenRepo {
         )
     }
 
+    async fn get_owned(&self, id: ApiTokenId) -> Result<Option<OwnedToken>, StoreError> {
+        sqlx::query_as::<_, OwnedRow>(select_owned!("WHERE t.id = $1"))
+            .bind(id.as_uuid())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| map_err("read token by id", e))?
+            .map(OwnedRow::into_owned_token)
+            .transpose()
+    }
+
+    /// The state is derived in the query the way [`TokenState::of`] derives it, from the `now` of
+    /// the caller and not from the clock of the database. The type keeps microseconds and cuts
+    /// the rest of `now` off, which moves no token over the boundary: a stored expiry has no such
+    /// rest either.
+    async fn list_owned(
+        &self,
+        filter: &TokenFilter,
+        now: OffsetDateTime,
+        page: &PageRequest,
+    ) -> Result<Page<OwnedToken>, StoreError> {
+        let (limit, fetch) = cursor::fetch_limit(page);
+        let after = page
+            .after
+            .as_deref()
+            .map(|token| cursor::decode(PAGE, token).and_then(|key| TimePosition::decode(&key)))
+            .transpose()?;
+        let rows = sqlx::query_as::<_, OwnedRow>(select_owned!(
+            "WHERE ($1::uuid IS NULL OR t.user_id = $1) \
+             AND ($2::text IS NULL OR $2 = CASE WHEN t.revoked_at IS NOT NULL THEN 'revoked' \
+                  WHEN t.expires_at <= $3 THEN 'expired' ELSE 'active' END) \
+             AND ($4::bool = false OR t.last_used_at IS NULL) \
+             AND ($5::timestamptz IS NULL OR t.expires_at < $5) \
+             AND ($6::timestamptz IS NULL OR (t.created_at, t.id) < ($6, $7::uuid)) \
+             ORDER BY t.created_at DESC, t.id DESC LIMIT $8"
+        ))
+        .bind(filter.owner.map(|id| id.as_uuid()))
+        .bind(filter.state.map(TokenState::as_str))
+        .bind(now)
+        .bind(filter.never_used)
+        .bind(filter.expiring_before)
+        .bind(after.map(|position| position.at))
+        .bind(after.map(|position| position.id))
+        .bind(fetch)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_err("list tokens with owners", e))?;
+        let items = rows
+            .into_iter()
+            .map(OwnedRow::into_owned_token)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(cursor::finish(items, limit, PAGE, |item| {
+            TimePosition {
+                at: item.token.created_at,
+                id: item.token.id.as_uuid(),
+            }
+            .encode()
+        }))
+    }
+
     /// Keeps the first revocation time if the token is already revoked, and announces the
     /// change so other nodes drop a principal cached for this token.
-    async fn revoke(&self, id: ApiTokenId, at: OffsetDateTime) -> Result<(), StoreError> {
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| map_err("revoke token", e))?;
-        let owner: Option<Uuid> = sqlx::query_scalar(
-            "UPDATE user_tokens SET revoked_at = COALESCE(revoked_at, $2) WHERE id = $1 RETURNING user_id",
+    ///
+    /// Of two calls at once the second waits for the row, finds it revoked and reads the time the
+    /// first one stored: only one of them reports `first`.
+    async fn revoke(&self, id: ApiTokenId, at: OffsetDateTime) -> Result<Revocation, StoreError> {
+        let context = "revoke token";
+        let mut tx = self.pool.begin().await.map_err(|e| map_err(context, e))?;
+        let revoked: Option<(Uuid, OffsetDateTime)> = sqlx::query_as(
+            "UPDATE user_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL \
+             RETURNING user_id, revoked_at",
         )
         .bind(id.as_uuid())
         .bind(at)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| map_err("revoke token", e))?;
-        let Some(owner) = owner else {
+        .map_err(|e| map_err(context, e))?;
+        let first = revoked.is_some();
+        let found = match revoked {
+            Some(row) => Some(row),
+            None => sqlx::query_as(
+                "SELECT user_id, revoked_at FROM user_tokens \
+                 WHERE id = $1 AND revoked_at IS NOT NULL",
+            )
+            .bind(id.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| map_err(context, e))?,
+        };
+        let Some((owner, revoked_at)) = found else {
             return Err(StoreError::NotFound("token".to_owned()));
         };
         notify(&mut tx, &InvalidationEvent::User(owner)).await?;
-        tx.commit().await.map_err(|e| map_err("revoke token", e))
+        tx.commit().await.map_err(|e| map_err(context, e))?;
+        Ok(Revocation { revoked_at, first })
     }
 
     /// Coalesced: no write when the stored time is within a minute of `at` (or newer). An

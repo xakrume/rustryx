@@ -3,7 +3,7 @@
 //!
 //! The repositories the caller may browse are found first and the store searches only those, so
 //! a file of a hidden repository never enters a page. Where the caller holds less than the whole
-//! repository (a content selector, a project role), every file is asked about with its own path
+//! repository (a content selector), every file is asked about with its own path
 //! and the page is filled from the rows that follow. A page token is made of the last file of
 //! the page, so it never names a row the caller may not browse, and it is offered when another
 //! file the caller may browse follows; a listing that cannot go on without the position of a
@@ -40,6 +40,7 @@ use rustryx_format_core::context::BlobStoreRegistry;
 use serde::Serialize;
 use url::Url;
 
+pub(super) use self::query::page_limit;
 use self::query::{ListQuery, Listing, SearchQuery};
 use super::browse::{AssetItem, asset_item};
 use super::visibility::{Sight, may_browse_file, sight};

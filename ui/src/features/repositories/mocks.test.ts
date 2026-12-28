@@ -1,6 +1,7 @@
 import { Blob as NodeBlob, File as NodeFile } from 'node:buffer'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { resetContent } from '@/features/components/mock-content'
+import { REPOSITORY_SETTINGS } from '@/api/repository-settings'
+import { ownComponents, resetContent } from '@/features/components/mock-content'
 import { handlers } from '@/mocks/handlers'
 import { startSession } from '@/mocks/session'
 import { repositories } from '@/mocks/store'
@@ -126,6 +127,90 @@ describe('repository list and detail', () => {
     })
     expect(await as('alice', 'maven-group')).toMatchObject({ write: false, delete: false })
     expect(await as(null, 'maven-proxy')).toMatchObject({ write: false, read: true })
+  })
+})
+
+describe('settings of a repository', () => {
+  const NAMES = ['maven-releases', 'npm-proxy', 'maven-group']
+  const keysOf = async (path: string, who: Who): Promise<string[]> => {
+    const { status, body } = await call('GET', path, undefined, who)
+    expect(status).toBe(200)
+    return Object.keys(body.items === undefined ? body : nth(body.items, 0))
+  }
+
+  it('gives an administrator every setting in the list and in the detail', async () => {
+    for (const name of NAMES) {
+      for (const path of [`/api/v1/repositories/${name}`, `/api/v1/repositories?q=${name}`]) {
+        expect(await keysOf(path, 'admin')).toEqual(
+          expect.arrayContaining([...REPOSITORY_SETTINGS]),
+        )
+      }
+    }
+  })
+
+  it('must_not_give_a_setting_to_a_developer_or_an_anonymous_caller', async () => {
+    const callers: [Who, string[]][] = [
+      ['alice', NAMES],
+      [null, ['npm-proxy', 'maven-group']],
+    ]
+    for (const [who, names] of callers) {
+      for (const name of names) {
+        for (const path of [`/api/v1/repositories/${name}`, `/api/v1/repositories?q=${name}`]) {
+          const keys = await keysOf(path, who)
+          expect(keys).toContain('write_policy')
+          expect(REPOSITORY_SETTINGS.filter((key) => keys.includes(key))).toEqual([])
+        }
+      }
+    }
+  })
+})
+
+describe('what a caller who is no administrator does not learn', () => {
+  const get = (path: string, who: Who) => call('GET', path, undefined, who)
+
+  it('must_not_filter_by_blob_store_for_a_developer_or_an_anonymous_caller', async () => {
+    for (const store of ['default', 'fast-ssd', 'no-such-store']) {
+      const path = `/api/v1/repositories?blob_store=${store}`
+      expect((await get(path, null)).status).toBe(401)
+      const developer = await get(path, 'alice')
+      expect(developer.status).toBe(403)
+      expect(developer.body.error.code).toBe('forbidden')
+    }
+  })
+
+  it('gives an administrator an empty page for a blob store that does not exist', async () => {
+    const { status, body } = await get('/api/v1/repositories?blob_store=no-such-store', 'admin')
+    expect(status).toBe(200)
+    expect(body.items).toEqual([])
+    expect(body.next).toBeNull()
+  })
+
+  it('must_not_name_the_blob_store_of_a_file', async () => {
+    const releases = repositories.find((r) => r.name === 'npm-releases')!
+    const path = `/api/v1/assets/${nth(nth(ownComponents(releases), 0).assets, 0).id}`
+    for (const who of ['alice', null] as const) {
+      expect(Object.keys((await get(path, who)).body.blob)).toEqual(['id', 'key'])
+    }
+    expect((await get(path, 'admin')).body.blob).toMatchObject({ blob_store: 'default' })
+  })
+
+  it('must_not_show_a_group_member_the_caller_may_not_browse', async () => {
+    // An anonymous caller may browse npm-releases and not maven-releases.
+    const tree = async (group: string, who: Who) =>
+      (await get(`/api/v1/repositories/${group}/tree`, who)).body.items
+    expect(await tree('maven-group', null)).toEqual([])
+    expect((await tree('npm-group', null)).length).toBeGreaterThan(0)
+    expect((await tree('maven-group', 'admin')).length).toBeGreaterThan(0)
+  })
+
+  it('must_not_name_a_publish_target_the_caller_may_not_browse', async () => {
+    const setup = async (group: string, who: Who) =>
+      (await get(`/api/v1/client-setup?repository=${group}`, who)).body
+    const hidden = await setup('maven-group', null)
+    expect(hidden.publish_target).toBeNull()
+    expect(JSON.stringify(hidden)).not.toContain('maven-releases')
+    expect((await setup('npm-group', null)).publish_target?.repository).toBe('npm-releases')
+    expect((await setup('maven-group', 'admin')).publish_target?.repository).toBe('maven-releases')
   })
 })
 

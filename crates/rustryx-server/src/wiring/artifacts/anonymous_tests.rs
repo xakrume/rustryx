@@ -160,7 +160,7 @@ async fn node(gates: Gates) -> axum::Router {
         rbac,
         OciConfig::default(),
     );
-    let login = Arc::new(RegistryLogin::new(tokens.clone(), Arc::new(store.clone())));
+    let login = Arc::new(RegistryLogin::in_memory(&tokens, &store));
     let module = ArtifactModule::new(engine, Arc::new(store), None, false, tokens, catalog, None);
     let state = AppState::unwired()
         .with_authenticator(Arc::new(AdminOnly))

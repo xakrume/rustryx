@@ -4,9 +4,9 @@
 //! upstream client, so the SSRF policy of `upstream.*` is applied here once, to every URL and
 //! every redirect hop of every proxy repository.
 //!
-//! Every format crate is registered in [`registry`]. One OCI handler serves both `docker` and
-//! `oci`. A request for a repository whose format is not in that list is still the engine's
-//! own 500.
+//! Every format crate is registered in [`serving`] and [`registry`]. One OCI handler serves both
+//! `docker` and `oci`. A request for a repository whose format is not in that list is still the
+//! engine's own 500.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +24,7 @@ use rustryx_format_core::proxy::upstream::ReqwestClientConfig;
 use rustryx_format_core::{DownloadBatcher, FormatEngine, FormatRegistry, RuleRoutingGate};
 use rustryx_format_helm::HelmHandler;
 use rustryx_format_maven::MavenHandler;
-use rustryx_format_npm::NpmHandler;
+use rustryx_format_npm::{NpmHandler, TokenIssuer};
 use rustryx_format_oci::{
     CatalogService, HmacTokenCodec, OciConfig, OciHandler, OciTokenService, TokenServiceConfig,
 };
@@ -34,6 +34,7 @@ use rustryx_format_raw::RawHandler;
 use tokio_util::sync::CancellationToken;
 
 use super::blobs::FormatStores;
+use super::npm_tokens::NpmTokens;
 use super::store::Repos;
 
 /// The engine with the handles its owner needs at shutdown.
@@ -50,13 +51,27 @@ pub const REGISTRY_ISSUER: &str = "rustryx-registry";
 /// Audience and `service` parameter of the distribution token endpoint.
 pub const REGISTRY_SERVICE: &str = "rustryx";
 
-/// The registered format handlers, one per [`RepoFormat`].
+/// The registered format handlers, one per [`RepoFormat`], for callers that only ask a format
+/// about itself. `npm login` of these handlers issues nothing: a node serves with [`serving`].
 ///
 /// # Errors
 /// Two handlers claim the same format. That is a programming error in this function.
 pub fn registry() -> anyhow::Result<FormatRegistry> {
+    register(NpmHandler::new())
+}
+
+/// The handlers the engine of a node serves with: [`registry`], and `npm login` and `npm logout`
+/// issue and revoke API tokens through `npm_tokens`.
+///
+/// # Errors
+/// As [`registry`].
+pub fn serving(npm_tokens: Arc<dyn TokenIssuer>) -> anyhow::Result<FormatRegistry> {
+    register(NpmHandler::new().with_token_issuer(npm_tokens))
+}
+
+fn register(npm: NpmHandler) -> anyhow::Result<FormatRegistry> {
     let mut registry = FormatRegistry::new();
-    for handler in handlers() {
+    for handler in handlers(npm) {
         registry
             .register(handler)
             .map_err(|error| anyhow!("format registry: {error}"))?;
@@ -64,10 +79,10 @@ pub fn registry() -> anyhow::Result<FormatRegistry> {
     Ok(registry)
 }
 
-fn handlers() -> Vec<Arc<dyn FormatHandler>> {
+fn handlers(npm: NpmHandler) -> Vec<Arc<dyn FormatHandler>> {
     vec![
         Arc::new(MavenHandler::new()),
-        Arc::new(NpmHandler::new()),
+        Arc::new(npm),
         Arc::new(PypiHandler::new()),
         Arc::new(OciHandler::new(OciConfig::default())),
         Arc::new(HelmHandler::new()),
@@ -240,7 +255,12 @@ pub fn build(
     };
     let shutdown = CancellationToken::new();
     let upstream = &config.upstream;
-    let engine = FormatEngine::builder(ports, registry()?)
+    let npm_tokens = NpmTokens::new(
+        Arc::clone(&repos.tokens),
+        Arc::clone(&repos.audit),
+        Arc::clone(&repos.clock),
+    );
+    let engine = FormatEngine::builder(ports, serving(Arc::new(npm_tokens))?)
         .limits(limits(config))
         .url_policy(url_policy(upstream)?)
         .client_config(ReqwestClientConfig {

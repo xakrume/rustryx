@@ -154,7 +154,11 @@ fn invalid_token() -> ApiError {
 }
 
 /// Above the maximum is clamped, below 1 is refused.
-fn page_limit(requested: Option<u64>, default: u32, max: u32) -> Result<u32, ApiError> {
+pub(in crate::wiring) fn page_limit(
+    requested: Option<u64>,
+    default: u32,
+    max: u32,
+) -> Result<u32, ApiError> {
     match requested {
         None => Ok(default),
         Some(0) => Err(invalid("limit must be at least 1")),

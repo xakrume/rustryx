@@ -225,6 +225,44 @@ async fn a_project_role_grants_its_content_actions_in_its_own_project() {
     }
 }
 
+/// A role in the project is no content selector: what it allows, it allows on every path.
+#[tokio::test]
+async fn a_project_role_holds_every_path_of_a_repository_of_its_project() {
+    let world = World::new();
+    let inside = repo_in("alpha-raw", Some(&world.alpha));
+    let guest = world.member(&world.alpha, ProjectRole::Guest);
+    let every_path = async |who: &Principal, target: &Repository, action: Action| {
+        world
+            .rbac
+            .holds_every_path_of_repository(who, target, action)
+            .await
+            .unwrap()
+    };
+    assert!(every_path(&guest, &inside, Action::Browse).await);
+    assert!(!every_path(&guest, &inside, Action::Write).await);
+    // Not what may be handed to a robot: that question leaves the project out.
+    assert!(
+        !world
+            .rbac
+            .holds_whole_repository(&guest, &inside, Action::Browse)
+            .await
+            .unwrap()
+    );
+    let other = repo_in("beta-raw", Some(&world.beta));
+    let loose = repo_in("loose-raw", None);
+    assert!(!every_path(&guest, &other, Action::Browse).await);
+    assert!(!every_path(&guest, &loose, Action::Browse).await);
+    // A token restricted to another repository narrows the role as it narrows `check`.
+    let scoped = with_scopes(guest.clone(), &["repo:other:browse"]);
+    assert!(!every_path(&scoped, &inside, Action::Browse).await);
+    // A public project opens browse and read to a caller without any role in it.
+    let public = project("open", ProjectVisibility::Public);
+    let shown = repo_in("open-raw", Some(&public));
+    let stranger = principal(&[]);
+    assert!(every_path(&stranger, &shown, Action::Browse).await);
+    assert!(!every_path(&stranger, &shown, Action::Write).await);
+}
+
 #[tokio::test]
 async fn must_not_apply_project_role_outside_its_project() {
     let world = World::new();

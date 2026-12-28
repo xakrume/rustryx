@@ -1,7 +1,8 @@
+import type { RepositoryWithSettings } from '@/api/repository-settings'
 import type { components } from '@/api/schema'
 import { buildRepositories, type MockUser } from '@/mocks/data'
 import { readSession, userOf } from '@/mocks/session'
-import { minutesAgo, repositories, visibleRepositories } from '@/mocks/store'
+import { forCaller, minutesAgo, repositories, visibleRepositories } from '@/mocks/store'
 
 export type RepositoryView = components['schemas']['RepositoryView']
 type RepositoryPermissions = components['schemas']['RepositoryPermissions']
@@ -38,16 +39,17 @@ export function permissionsFor(repo: RepositoryView, user: MockUser | null): Rep
   }
 }
 
-export function present(repo: RepositoryView, withStats = true): RepositoryView {
+/** The answer for the current caller: its permissions, and the settings only for an administrator. */
+export function present(repo: RepositoryWithSettings, withStats = true): RepositoryView {
   return {
-    ...repo,
+    ...forCaller(repo),
     // Statistics are "a few minutes old" by contract: the fixed seed instant would read as the future.
     stats: withStats && repo.stats ? { ...repo.stats, as_of: minutesAgo(4) } : null,
     permissions: permissionsFor(repo, sessionUser()),
   }
 }
 
-export function findVisible(name: string): RepositoryView | undefined {
+export function findVisible(name: string): RepositoryWithSettings | undefined {
   return visibleRepositories().find((r) => r.name === name)
 }
 
@@ -66,7 +68,7 @@ const BLOB_STORES: Readonly<Record<string, { name: string; kind: 'local' | 's3' 
   '0192f6c4-5a1e-7000-8000-00000000002a': { name: 'archive-s3', kind: 's3' },
 }
 
-export function blobStoreRef(id: string): RepositoryView['blob_store'] {
+export function blobStoreRef(id: string): RepositoryWithSettings['blob_store'] {
   const known = BLOB_STORES[id]
   return { id, name: known?.name ?? `store-${id.slice(-4)}`, kind: known?.kind ?? 'local' }
 }
@@ -79,7 +81,7 @@ export const ROUTING_RULE_NAMES: Readonly<Record<string, string>> = {
   '0192f6c4-5a1e-7000-8000-000000000079': 'block-snapshots',
 }
 
-export function replaceRepository(next: RepositoryView): void {
+export function replaceRepository(next: RepositoryWithSettings): void {
   const index = repositories.findIndex((r) => r.id === next.id)
   if (index >= 0) repositories.splice(index, 1, next)
 }

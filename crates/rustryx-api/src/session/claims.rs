@@ -26,7 +26,8 @@ pub(crate) struct SessionClaims {
     pub user_id: UserId,
     /// `tid`: this token's id.
     pub tid: String,
-    /// `iat`: when this token was issued (login or the last reissue).
+    /// When this token was issued (login or the last reissue): `iat_us`, or `iat` in a token
+    /// without it.
     pub issued_at: OffsetDateTime,
     /// `exp`: the absolute end of the session.
     pub expires_at: OffsetDateTime,
@@ -39,6 +40,8 @@ struct RawClaims {
     sub: String,
     tid: String,
     iat: i64,
+    #[serde(default)]
+    iat_us: Option<i64>,
     exp: i64,
     #[serde(default)]
     grp: Option<Vec<String>>,
@@ -48,6 +51,18 @@ struct RawClaims {
 
 fn at(seconds: i64) -> Option<OffsetDateTime> {
     OffsetDateTime::from_unix_timestamp(seconds).ok()
+}
+
+/// The issue time: `iat_us`, or the second of `iat` in a token without it. `None` for an `iat_us`
+/// outside that second, which the chain refuses too.
+fn issued_at(raw: &RawClaims) -> Option<OffsetDateTime> {
+    let Some(micros) = raw.iat_us else {
+        return at(raw.iat);
+    };
+    if micros.div_euclid(1_000_000) != raw.iat {
+        return None;
+    }
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1_000).ok()
 }
 
 /// Reads the payload of a compact JWT. `None` for anything that is not a three part token with
@@ -64,6 +79,7 @@ pub(crate) fn peek(token: &str) -> Option<SessionClaims> {
     };
     let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
     let raw: RawClaims = serde_json::from_slice(&bytes).ok()?;
+    let issued_at = issued_at(&raw)?;
     let groups = match (raw.grp, raw.gat) {
         (None, None) => None,
         (Some(groups), Some(confirmed)) => Some(GroupSnapshot {
@@ -79,7 +95,7 @@ pub(crate) fn peek(token: &str) -> Option<SessionClaims> {
     Some(SessionClaims {
         user_id: raw.sub.parse().ok()?,
         tid: raw.tid,
-        issued_at: at(raw.iat)?,
+        issued_at,
         expires_at: at(raw.exp)?,
         groups,
     })
@@ -116,6 +132,18 @@ mod tests {
         assert_eq!(parsed.issued_at.unix_timestamp(), 1_000);
         assert_eq!(parsed.expires_at.unix_timestamp(), 5_000);
         assert!(parsed.groups.is_none());
+    }
+
+    #[test]
+    fn the_issue_time_is_read_in_microseconds_when_the_token_has_them() {
+        let with = |iat_us: i64| peek(&forge(&claims_json(&serde_json::json!({"iat_us": iat_us}))));
+        let parsed = with(1_000_400_001).expect("parses");
+        assert_eq!(parsed.issued_at.unix_timestamp(), 1_000);
+        assert_eq!(parsed.issued_at.microsecond(), 400_001);
+        // The chain refuses a value outside the second of `iat`, so it is no session here either.
+        for outside in [999_999_999, 1_001_000_000, i64::MIN, i64::MAX] {
+            assert!(with(outside).is_none(), "{outside}");
+        }
     }
 
     #[test]

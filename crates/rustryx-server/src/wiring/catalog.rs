@@ -1,4 +1,5 @@
-//! The read routes the web UI opens from the menu, plus personal tokens.
+//! The read routes the web UI opens from the menu, plus the personal tokens of the caller and,
+//! for administrators, of every user.
 //!
 //! Lists come from the metadata store. Cleanup policies, tasks and audit events
 //! answer an empty page until those stores are mounted here: the page renders
@@ -18,18 +19,21 @@ use rustryx_api::{
     AdminGrant, ApiError, ApiQuery, Authorized, RequestPrincipal, Requires, RouteModule, RouteSet,
     read_only_state,
 };
-use rustryx_core::identity::{Action, Principal, UserSource};
-use rustryx_core::ids::RepositoryId;
-use rustryx_core::model::{RepoFormat, Repository};
+use rustryx_core::identity::UserSource;
+use rustryx_core::model::{Component, RepoFormat, Repository};
 use rustryx_core::ports::{
-    AuditSink, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, Decision, IdpMappingRepo,
-    PageRequest, PrivilegeRepo, RbacChecker, RepositoryRepo, ResourceRef, RoleRepo,
+    AssetRepo, AuditSink, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, ContentStats,
+    IdpMappingRepo, PageRequest, PrivilegeRepo, RbacChecker, RepositoryRepo, RoleRepo,
     RoutingRuleRepo, SecretView, SelectorRepo, SystemConfigRepo, TokenRepo, UserRepo,
 };
+use rustryx_format_core::FormatRegistry;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+
+use super::component_listing::{ComponentBudget, ComponentListing, Scope};
+use super::visibility::{Sight, sights};
 
 mod anonymous_access;
 mod content_selectors;
@@ -61,9 +65,14 @@ pub struct CatalogDeps {
     pub routing_rules: Arc<dyn RoutingRuleRepo>,
     /// Components for search.
     pub components: Arc<dyn ComponentRepo>,
-    /// Clock for new tokens.
+    /// Stored files, for the preview of a content selector and for a search caller who may
+    /// browse a part of a repository.
+    pub assets: Arc<dyn AssetRepo>,
+    /// The formats, which know the coordinate of a stored file.
+    pub formats: Arc<FormatRegistry>,
+    /// Clock for new, listed and revoked tokens.
     pub clock: Arc<dyn Clock>,
-    /// `token.create`.
+    /// The records of the changes made here.
     pub audit: Arc<dyn AuditSink>,
     /// Decides which repositories a search caller may browse.
     pub rbac: Arc<dyn RbacChecker>,
@@ -101,6 +110,8 @@ impl CatalogModule {
                 repositories: deps.repositories,
                 routing_rules: deps.routing_rules,
                 components: deps.components,
+                assets: deps.assets,
+                formats: deps.formats,
                 clock: deps.clock,
                 audit: deps.audit,
                 rbac: deps.rbac,
@@ -110,6 +121,18 @@ impl CatalogModule {
                 sealing_key_configured: deps.sealing_key_configured,
                 node: deps.node,
                 anonymous_enabled: deps.anonymous_enabled,
+                search_budget: ComponentBudget::default(),
+            },
+        }
+    }
+
+    /// The module with another search budget, so a few components show what happens at its end.
+    #[cfg(test)]
+    pub(super) fn with_search_budget(self, search_budget: ComponentBudget) -> Self {
+        Self {
+            state: CatalogApi {
+                search_budget,
+                ..self.state
             },
         }
     }
@@ -122,7 +145,7 @@ impl RouteModule for CatalogModule {
 
     fn mount_api(&self, routes: RouteSet) -> RouteSet {
         let state = self.state.clone();
-        routes
+        let routes = content_selectors::mount(routes, &state)
             .route(
                 "/api/v1/system/info",
                 Requires::Public,
@@ -154,11 +177,6 @@ impl RouteModule for CatalogModule {
                 get(roles::privileges).with_state(state.clone()),
             )
             .route(
-                "/api/v1/content-selectors",
-                Requires::Admin,
-                get(content_selectors::selectors).with_state(state.clone()),
-            )
-            .route(
                 "/api/v1/routing-rules",
                 Requires::Admin,
                 get(routing_rules::routing_rules).with_state(state.clone()),
@@ -182,14 +200,8 @@ impl RouteModule for CatalogModule {
                 "/api/v1/search/components",
                 Requires::Public,
                 get(search_components).with_state(state.clone()),
-            )
-            .route(
-                "/api/v1/me/tokens",
-                Requires::Interactive,
-                get(tokens::my_tokens)
-                    .post(tokens::create_token)
-                    .with_state(state),
-            )
+            );
+        tokens::mount(routes, &state)
     }
 }
 
@@ -204,6 +216,8 @@ struct CatalogApi {
     repositories: Arc<dyn RepositoryRepo>,
     routing_rules: Arc<dyn RoutingRuleRepo>,
     components: Arc<dyn ComponentRepo>,
+    assets: Arc<dyn AssetRepo>,
+    formats: Arc<FormatRegistry>,
     clock: Arc<dyn Clock>,
     audit: Arc<dyn AuditSink>,
     rbac: Arc<dyn RbacChecker>,
@@ -213,6 +227,7 @@ struct CatalogApi {
     sealing_key_configured: bool,
     node: String,
     anonymous_enabled: bool,
+    search_budget: ComponentBudget,
 }
 
 #[derive(Debug, Deserialize)]
@@ -371,85 +386,66 @@ async fn providers(_proof: Authorized<AdminGrant>) -> Json<Value> {
     }))
 }
 
-/// Ids of the repositories among `repos` that the caller may browse.
-async fn browsable_ids(
-    api: &CatalogApi,
-    principal: &Principal,
-    repos: &[Repository],
-) -> Result<Vec<RepositoryId>, ApiError> {
-    if api.rbac.is_admin(principal).await.map_err(ApiError::from)? {
-        return Ok(repos.iter().map(|repository| repository.id).collect());
-    }
-    let mut allowed = Vec::new();
-    for repository in repos {
-        let resource = ResourceRef::for_repository(repository, "");
-        let decision = api
-            .rbac
-            .check(principal, Action::Browse, &resource)
-            .await
-            .map_err(ApiError::from)?;
-        if matches!(decision, Decision::Allow) {
-            allowed.push(repository.id);
-        }
-    }
-    Ok(allowed)
-}
-
 async fn search_components(
     State(api): State<CatalogApi>,
     RequestPrincipal(principal): RequestPrincipal,
     ApiQuery(query): ApiQuery<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let repos = api.repositories.list().await?;
-    // Only repositories the caller may browse are searched. The restriction is part of the
-    // query, so a page is full and its token does not tell how many hidden components match.
-    let within = browsable_ids(&api, &principal, &repos).await?;
-    let page = api
-        .components
-        .list_within(
-            &within,
-            &ComponentFilter {
-                repository_id: None,
-                group_id: None,
-                name: None,
-                version: None,
-                query: query.q.or(query.repository),
-            },
-            &PageRequest {
-                limit: query.limit.unwrap_or(50).clamp(1, 200),
-                after: query.after,
-            },
-        )
-        .await?;
-    let visible = page.items;
-    let ids: Vec<_> = visible.iter().map(|component| component.id).collect();
-    let stats = api.components.component_stats(&ids).await?;
-    let items: Vec<Value> = visible
+    let repositories = api.repositories.list().await?;
+    // Only repositories of which the caller may browse something are searched.
+    let seen = sights(api.rbac.as_ref(), &principal, repositories).await?;
+    let listing = ComponentListing {
+        components: api.components.as_ref(),
+        assets: api.assets.as_ref(),
+        rbac: api.rbac.as_ref(),
+        principal: &principal,
+        scope: Scope::Several(&seen),
+        budget: api.search_budget,
+    };
+    let filter = ComponentFilter {
+        repository_id: None,
+        group_id: None,
+        name: None,
+        version: None,
+        query: query.q.or(query.repository),
+    };
+    let request = PageRequest {
+        limit: query.limit.unwrap_or(50).clamp(1, 200),
+        after: query.after,
+    };
+    let page = listing.counted_page(&filter, &request).await?;
+    let items: Vec<Value> = page
+        .items
         .into_iter()
-        .map(|component| {
-            let counted = stats.get(&component.id).copied().unwrap_or_default();
-            let name = repos
-                .iter()
-                .find(|repository| repository.id == component.repository_id)
-                .map(|repository| repository.name.to_string())
-                .unwrap_or_default();
-            json!({
-                "id": component.id.to_string(),
-                "repository_id": component.repository_id.to_string(),
-                "format": component.format.as_str(),
-                "group_id": component.group_id,
-                "name": component.name,
-                "version": component.version,
-                "created_at": stamp(component.created_at),
-                "updated_at": stamp(component.updated_at),
-                "repository": name,
-                "asset_count": counted.assets,
-                "size_bytes": counted.size_bytes,
-                "attributes_summary": {}
-            })
-        })
+        .map(|(component, counted)| component_hit(&seen, component, counted))
         .collect();
     Ok(Json(json!({ "items": items, "next": page.next })))
+}
+
+fn component_hit(
+    seen: &[(Repository, Sight)],
+    component: Component,
+    counted: ContentStats,
+) -> Value {
+    let name = seen
+        .iter()
+        .find(|(repository, _)| repository.id == component.repository_id)
+        .map(|(repository, _)| repository.name.to_string())
+        .unwrap_or_default();
+    json!({
+        "id": component.id.to_string(),
+        "repository_id": component.repository_id.to_string(),
+        "format": component.format.as_str(),
+        "group_id": component.group_id,
+        "name": component.name,
+        "version": component.version,
+        "created_at": stamp(component.created_at),
+        "updated_at": stamp(component.updated_at),
+        "repository": name,
+        "asset_count": counted.assets,
+        "size_bytes": counted.size_bytes,
+        "attributes_summary": {}
+    })
 }
 
 fn source_name(source: UserSource) -> &'static str {
