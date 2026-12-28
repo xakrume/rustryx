@@ -8,5 +8,7 @@ export const homeMessages = {
     failed: 'Failed',
     openTasks: 'Open the tasks',
     viewAudit: 'View audit log',
+    widgetFailed: 'This part could not be loaded. The server log names the cause.',
+    widgetsFailed: 'Some parts of this page could not be loaded.',
   },
 } as const

@@ -101,6 +101,20 @@ export function RepositoriesCard({ summary }: { summary: DashboardSummary['repos
   )
 }
 
+/** Stands in for a card whose data the server could not read: not the same as having no data. */
+export function UnavailableCard({ title, className }: { title: string; className?: string }) {
+  return (
+    <Card className={className}>
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <p className="text-sm text-muted-foreground">{t('home.widgetFailed')}</p>
+      </CardContent>
+    </Card>
+  )
+}
+
 type Storage = NonNullable<DashboardSummary['storage']>
 
 /** Usage per blob store; a store with a quota gets a meter and its percentage as text. */

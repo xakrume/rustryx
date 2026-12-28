@@ -1858,7 +1858,7 @@ export interface paths {
         };
         /**
          * Home page summary
-         * @description One call for the home page. Each widget is filtered by privilege and a failing widget does not fail the call (it is null). The repository counts (`total`, `offline`, `by_format`, `by_type`) cover only the repositories in which the caller may browse at least something; the others are omitted (their existence is not revealed). A content selector on one directory is enough, a grant only to read or only to write is not. Storage, recent activity, failed tasks, the setup checklist and `degraded` are null for anyone but an administrator.
+         * @description One call for the home page. Each widget is filtered by privilege and a failing widget does not fail the call (it is null and `degraded` is true). The repository counts (`total`, `offline`, `by_format`, `by_type`) cover only the repositories in which the caller may browse at least something; the others are omitted (their existence is not revealed). A content selector on one directory is enough, a grant only to read or only to write is not. Storage, recent activity, failed tasks, the setup checklist and `degraded` are null for anyone but an administrator.
          */
         get: operations["getDashboardSummary"];
         put?: never;
@@ -8954,7 +8954,7 @@ export interface components {
             }[];
         };
         /**
-         * @description Everything the home page shows, filtered by privilege. A widget the caller may not see is null, not an error.
+         * @description Everything the home page shows, filtered by privilege. A widget the caller may not see is null, not an error. So is a widget that failed; `degraded` tells the two apart.
          * @example {
          *       "public_only": false,
          *       "repositories": {
@@ -9006,7 +9006,7 @@ export interface components {
          *           "link": "/me/tokens"
          *         }
          *       ],
-         *       "degraded": true
+         *       "degraded": false
          *     }
          */
         DashboardSummary: {
@@ -9025,7 +9025,7 @@ export interface components {
                     [key: string]: number;
                 };
             };
-            /** @description Administrators only; null otherwise. */
+            /** @description Administrators only; null otherwise and when a blob store could not be read. */
             storage: {
                 blob_store: string;
                 /** Format: int64 */
@@ -9035,18 +9035,18 @@ export interface components {
                 /** @enum {string} */
                 health: "ok" | "degraded" | "unreachable" | "unknown";
             }[] | null;
-            /** @description Administrators only; the 10 newest events. */
+            /** @description Administrators only; the 10 newest events. Null otherwise and when the audit log could not be read. */
             recent_activity: components["schemas"]["AuditEvent"][] | null;
             /** @description Administrators only; recent failed runs. */
             failed_tasks: components["schemas"]["TaskRun"][] | null;
-            /** @description Administrators only; shown while something is open. */
+            /** @description Administrators only; shown while something is open. Null otherwise and when it could not be read. */
             setup_checklist: {
                 /** @enum {string} */
                 id: "create_blob_store" | "create_repository" | "set_base_url" | "create_token";
                 done: boolean;
                 link: string;
             }[] | null;
-            /** @description Administrators only: any status check is not ok. */
+            /** @description Administrators only: true when a widget of this summary failed, false when none did. Null for everyone else, so a null widget next to a boolean is one that failed. */
             degraded: boolean | null;
         };
         /**
