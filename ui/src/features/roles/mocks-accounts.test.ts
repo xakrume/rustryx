@@ -19,9 +19,6 @@ beforeEach(() => {
     'updateIdpGroupMapping',
     'deleteIdpGroupMapping',
     'testIdpGroupMappings',
-    'listApiTokens',
-    'revokeApiToken',
-    'revokeMyToken',
     'changeMyPassword',
     'signOutEverywhere',
   )
@@ -391,6 +388,8 @@ describe('tokens mock', () => {
     expect(first.json.state).toBe('revoked')
     const again = await call('POST', path)
     expect(again.json.revoked_at).toBe(first.json.revoked_at)
+    const records = identity().audit.filter((e) => e.target === created.json.id)
+    expect(records.map((e) => [e.action, e.detail])).toEqual([['token.revoke', { name: 'tmp' }]])
     expect(
       (await call('GET', '/api/v1/me/tokens?state=revoked')).json.items.map(
         (t: { id: string }) => t.id,
@@ -404,6 +403,26 @@ describe('tokens mock', () => {
     expect((await call('POST', `/api/v1/api-tokens/${foreignId}/actions/revoke`)).json.state).toBe(
       'revoked',
     )
+  })
+
+  it('reads one token with an entity tag that a revocation changes', async () => {
+    const created = await call('POST', '/api/v1/me/tokens', { body: { name: 'tagged' } })
+    const path = `/api/v1/api-tokens/${created.json.id}`
+    const read = await readEtag(path)
+    expect(read.json.name).toBe('tagged')
+    expect(read.etag).not.toBe('')
+    await call('POST', `${path}/actions/revoke`)
+    const after = await readEtag(path)
+    expect(after.json.state).toBe('revoked')
+    expect(after.etag).not.toBe(read.etag)
+    const unknown = await call('GET', '/api/v1/api-tokens/0192f6c4-5a1e-7000-8000-00000000dead')
+    expect(unknown.json.error.code).toBe('api_token_not_found')
+  })
+
+  it('must not take an owner in the list of own tokens', async () => {
+    const refused = await call('GET', '/api/v1/me/tokens?owner_id=' + (await USER('alice')).id)
+    expect(refused.status).toBe(400)
+    expect(refused.json.error.code).toBe('invalid_query')
   })
 
   it('lists every token for administrators with filters', async () => {
@@ -420,6 +439,10 @@ describe('tokens mock', () => {
       ),
     ).toBe(true)
     expect((await call('GET', '/api/v1/api-tokens?kind=robot')).json.items).toHaveLength(0)
+    const project = '0192f6c4-5a1e-7000-8000-000000000077'
+    expect((await call('GET', `/api/v1/api-tokens?project_id=${project}`)).json.items).toHaveLength(
+      0,
+    )
     const soon = new Date(Date.now() + 120 * 86_400_000).toISOString()
     expect(
       (await call('GET', `/api/v1/api-tokens?expiring_before=${soon}&limit=200`)).json.items.length,

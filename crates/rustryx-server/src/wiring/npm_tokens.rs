@@ -20,6 +20,7 @@ use rustryx_format_core::FormatError;
 use rustryx_format_npm::{SessionCaller, TokenIssuer};
 
 use super::mutation_audit::{AuditedCaller, Change, Unrecorded};
+use super::token_revocation::{RevokeError, revoke_token};
 
 /// The name in the token list. It tells the owner where the token came from.
 pub(super) const TOKEN_NAME: &str = "npm login";
@@ -50,17 +51,6 @@ impl NpmTokens {
         }
     }
 
-    async fn record(&self, caller: SessionCaller<'_>, change: Change) -> Result<(), Unrecorded> {
-        let caller = AuditedCaller::of(
-            caller.principal.clone(),
-            caller.client_ip,
-            caller.request_id.map(str::to_owned),
-        );
-        caller
-            .record(self.audit.as_ref(), self.clock.now(), change)
-            .await
-    }
-
     /// Makes a token without an audit record unusable. Nobody has seen its secret, so nobody
     /// misses it.
     async fn withdraw(&self, token: &ApiToken) {
@@ -88,7 +78,10 @@ impl TokenIssuer for NpmTokens {
             .await
             .map_err(not_created)?;
         let change = Change::token_created(&issued.record);
-        if let Err(unrecorded) = self.record(caller, change).await {
+        let recorded = audited(caller)
+            .record(self.audit.as_ref(), self.clock.now(), change)
+            .await;
+        if let Err(unrecorded) = recorded {
             self.withdraw(&issued.record).await;
             return Err(not_recorded(
                 &unrecorded,
@@ -109,19 +102,31 @@ impl TokenIssuer for NpmTokens {
         let Some(record) = own else {
             return Err(FormatError::NotFound);
         };
-        if record.revoked_at.is_some() {
-            return Ok(());
+        let revoked = revoke_token(
+            self.tokens.as_ref(),
+            self.audit.as_ref(),
+            self.clock.now(),
+            &audited(caller),
+            record,
+        )
+        .await;
+        match revoked {
+            Ok(_) => Ok(()),
+            Err(RevokeError::Store(error)) => Err(error.into()),
+            Err(RevokeError::Unrecorded(unrecorded)) => Err(not_recorded(
+                &unrecorded,
+                "the token was revoked, but its audit record could not be written",
+            )),
         }
-        self.tokens.revoke(record.id, self.clock.now()).await?;
-        self.record(caller, Change::token_revoked(&record))
-            .await
-            .map_err(|unrecorded| {
-                not_recorded(
-                    &unrecorded,
-                    "the token was revoked, but its audit record could not be written",
-                )
-            })
     }
+}
+
+fn audited(caller: SessionCaller<'_>) -> AuditedCaller {
+    AuditedCaller::of(
+        caller.principal.clone(),
+        caller.client_ip,
+        caller.request_id.map(str::to_owned),
+    )
 }
 
 /// The answer to a login that stored no token. The cause goes to the log only.

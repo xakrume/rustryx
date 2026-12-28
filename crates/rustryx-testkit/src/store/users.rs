@@ -9,13 +9,14 @@ use rustryx_core::error::StoreError;
 use rustryx_core::identity::{ApiToken, NewUser, RoleOrigin, RoleRef, User, UserSource};
 use rustryx_core::ids::{ApiTokenId, RoleId, UserId};
 use rustryx_core::ports::{
-    InvalidationEvent, LoginAttemptRepo, LoginKey, LoginState, Page, PageRequest, TokenRepo,
-    UserRepo,
+    InvalidationEvent, LoginAttemptRepo, LoginKey, LoginState, OwnedToken, Page, PageRequest,
+    Revocation, TokenFilter, TokenOwner, TokenRepo, UserRepo,
 };
 use rustryx_core::project::ProjectSubject;
 use time::OffsetDateTime;
 
-use super::paging::paginate;
+use super::paging::{paginate, paginate_towards};
+use super::state::State;
 use super::{MemStore, conflict, not_found};
 use crate::support::add_std;
 
@@ -246,6 +247,24 @@ impl UserRepo for MemStore {
     }
 }
 
+/// The token with its owner. A token whose owner is not stored has no row in the database, where
+/// a foreign key ties the two, so a read by id or a listing does not show it here either.
+fn with_owner(state: &State, token: &ApiToken) -> Option<OwnedToken> {
+    let owner = state.users.get(&token.user_id)?;
+    Some(OwnedToken {
+        token: token.clone(),
+        owner: TokenOwner::from(owner),
+    })
+}
+
+/// `(created_at, id)` as a text that sorts like the pair.
+fn creation_key(token: &ApiToken) -> String {
+    /// More nanoseconds than any representable time lies before 1970, so no number is negative.
+    const EPOCH: i128 = 1_000_000_000_000_000_000_000;
+    let instant = EPOCH + token.created_at.unix_timestamp_nanos();
+    format!("{instant:022}:{}", token.id)
+}
+
 #[async_trait]
 impl TokenRepo for MemStore {
     async fn create(&self, token: &ApiToken) -> Result<(), StoreError> {
@@ -282,18 +301,43 @@ impl TokenRepo for MemStore {
         Ok(tokens)
     }
 
-    async fn revoke(&self, id: ApiTokenId, at: OffsetDateTime) -> Result<(), StoreError> {
+    async fn get_owned(&self, id: ApiTokenId) -> Result<Option<OwnedToken>, StoreError> {
+        let state = self.tables()?;
+        Ok(state
+            .tokens
+            .get(&id)
+            .and_then(|token| with_owner(&state, token)))
+    }
+
+    async fn list_owned(
+        &self,
+        filter: &TokenFilter,
+        now: OffsetDateTime,
+        page: &PageRequest,
+    ) -> Result<Page<OwnedToken>, StoreError> {
+        let state = self.tables()?;
+        let rows = state
+            .tokens
+            .values()
+            .filter(|token| filter.matches(token, now))
+            .filter_map(|token| Some((creation_key(token), with_owner(&state, token)?)))
+            .collect();
+        paginate_towards(rows, page, true)
+    }
+
+    async fn revoke(&self, id: ApiTokenId, at: OffsetDateTime) -> Result<Revocation, StoreError> {
         let mut state = self.tables()?;
         let token = state
             .tokens
             .get_mut(&id)
             .ok_or_else(|| not_found("api token", id))?;
         // Revoking twice keeps the first time: the audit trail says when access ended.
-        token.revoked_at.get_or_insert(at);
+        let first = token.revoked_at.is_none();
+        let revoked_at = *token.revoked_at.get_or_insert(at);
         let owner = token.user_id;
         drop(state);
         self.notify(InvalidationEvent::User(owner.as_uuid()));
-        Ok(())
+        Ok(Revocation { revoked_at, first })
     }
 
     async fn touch_last_used(&self, id: ApiTokenId, at: OffsetDateTime) -> Result<(), StoreError> {

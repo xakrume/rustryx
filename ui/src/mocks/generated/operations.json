@@ -6597,9 +6597,29 @@
    "path": "/api/v1/me/tokens"
   },
   {
+   "operationId": "revokeMyToken",
+   "method": "post",
+   "path": "/api/v1/me/tokens/{token_id}/actions/revoke"
+  },
+  {
+   "operationId": "listApiTokens",
+   "method": "get",
+   "path": "/api/v1/api-tokens"
+  },
+  {
    "operationId": "createRobotToken",
    "method": "post",
    "path": "/api/v1/api-tokens"
+  },
+  {
+   "operationId": "getApiToken",
+   "method": "get",
+   "path": "/api/v1/api-tokens/{token_id}"
+  },
+  {
+   "operationId": "revokeApiToken",
+   "method": "post",
+   "path": "/api/v1/api-tokens/{token_id}/actions/revoke"
   },
   {
    "operationId": "listUsers",
@@ -7018,30 +7038,6 @@
    "operationId": "signOutEverywhere",
    "method": "post",
    "path": "/api/v1/me/actions/sign-out-everywhere",
-   "issue": 61
-  },
-  {
-   "operationId": "revokeMyToken",
-   "method": "post",
-   "path": "/api/v1/me/tokens/{token_id}/actions/revoke",
-   "issue": 61
-  },
-  {
-   "operationId": "listApiTokens",
-   "method": "get",
-   "path": "/api/v1/api-tokens",
-   "issue": 61
-  },
-  {
-   "operationId": "getApiToken",
-   "method": "get",
-   "path": "/api/v1/api-tokens/{token_id}",
-   "issue": 61
-  },
-  {
-   "operationId": "revokeApiToken",
-   "method": "post",
-   "path": "/api/v1/api-tokens/{token_id}/actions/revoke",
    "issue": 61
   },
   {

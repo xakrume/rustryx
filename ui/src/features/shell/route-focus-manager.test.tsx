@@ -36,7 +36,7 @@ async function openBobWhileLoading() {
 
 beforeEach(() => {
   resetIdentity()
-  serveDeferred('getUser', 'listApiTokens')
+  serveDeferred('getUser')
 })
 
 describe('focus after navigation to a page that is still loading', () => {

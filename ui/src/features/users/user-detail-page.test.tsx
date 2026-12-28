@@ -16,7 +16,6 @@ beforeEach(() => {
     'setUserRoles',
     'resetUserPassword',
     'signOutUser',
-    'listApiTokens',
   )
 })
 

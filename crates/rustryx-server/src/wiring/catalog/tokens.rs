@@ -1,37 +1,50 @@
-//! The caller's own API tokens: `GET` and `POST /api/v1/me/tokens`.
+//! Personal API tokens: the caller's own under `/api/v1/me/tokens`, and those of every user under
+//! `/api/v1/api-tokens` for administrators.
+//!
+//! This file holds what concerns one token: create, read, revoke and its view. The lists are in
+//! [`listing`]. Robot tokens are another table, and their half of `/api/v1/api-tokens` is in
+//! `wiring/robots.rs`.
 
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
-use http::StatusCode;
+use axum::http::header::ETAG;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use http::{HeaderValue, StatusCode};
 use rustryx_api::{
-    ApiError, ApiJson, Authorized, ErrorDetails, FieldError, InteractiveGrant, RequestPrincipal,
+    AdminGrant, ApiError, ApiJson, ApiPath, Authorized, ErrorDetails, FieldError, InteractiveGrant,
+    Requires, RouteSet,
 };
 use rustryx_auth::tokens::{self, DEFAULT_TOKEN_TTL, TokenCreateError, TokenSpec};
-use rustryx_core::error::AuthError;
-use rustryx_core::identity::{ApiToken, User};
+use rustryx_core::error::{AuthError, StoreError};
+use rustryx_core::identity::ApiToken;
+use rustryx_core::ids::ApiTokenId;
 use rustryx_core::names::RepoName;
+use rustryx_core::ports::{OwnedToken, TokenOwner, TokenState};
 use rustryx_rbac::{Scope, parse_scope};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use super::{CatalogApi, source_name, stamp};
+use crate::wiring::if_match;
 use crate::wiring::mutation_audit::{AuditedCaller, Change, Unrecorded};
+use crate::wiring::token_revocation::{RevokeError, revoke_token};
+
+mod listing;
 
 /// `maxItems` of `scopes` in `ApiTokenCreate`. It also bounds the audit record, which lists
 /// every scope.
 const MAX_TOKEN_SCOPES: usize = 64;
 
-/// `state` of a token that can be used.
-const ACTIVE: &str = "active";
 /// `minimum` and `maximum` of `expires_in_days` in `ApiTokenCreate`.
 const TOKEN_LIFETIME_DAYS: RangeInclusive<u32> = 1..=365;
 
 #[derive(Debug, Deserialize)]
-pub(super) struct TokenBody {
+struct TokenBody {
     name: String,
     /// Wider than the contract, so that a negative number is refused by name as well.
     #[serde(default)]
@@ -40,29 +53,129 @@ pub(super) struct TokenBody {
     scopes: Vec<String>,
 }
 
-pub(super) async fn my_tokens(
+/// Adds the routes of this area.
+pub(super) fn mount(routes: RouteSet, state: &CatalogApi) -> RouteSet {
+    routes
+        .route(
+            "/api/v1/me/tokens",
+            Requires::Interactive,
+            get(listing::my_tokens)
+                .post(create_token)
+                .with_state(state.clone()),
+        )
+        .route(
+            "/api/v1/me/tokens/{token_id}/actions/revoke",
+            Requires::Interactive,
+            post(revoke_mine).with_state(state.clone()),
+        )
+        .route(
+            "/api/v1/api-tokens",
+            Requires::Admin,
+            get(listing::every_token).with_state(state.clone()),
+        )
+        .route(
+            "/api/v1/api-tokens/{token_id}",
+            Requires::Admin,
+            get(get_one).with_state(state.clone()),
+        )
+        .route(
+            "/api/v1/api-tokens/{token_id}/actions/revoke",
+            Requires::Admin,
+            post(revoke_any).with_state(state.clone()),
+        )
+}
+
+#[derive(Debug, Deserialize)]
+struct TokenPath {
+    token_id: ApiTokenId,
+}
+
+/// One answer for an unknown id and for a token of someone else, so that a caller cannot learn
+/// which ids exist.
+fn not_found() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "api_token_not_found",
+        "The token does not exist",
+    )
+}
+
+async fn load(api: &CatalogApi, id: ApiTokenId) -> Result<OwnedToken, ApiError> {
+    api.tokens.get_owned(id).await?.ok_or_else(not_found)
+}
+
+async fn get_one(
+    _proof: Authorized<AdminGrant>,
+    State(api): State<CatalogApi>,
+    ApiPath(path): ApiPath<TokenPath>,
+) -> Result<Response, ApiError> {
+    let found = load(&api, path.token_id).await?;
+    let view = token_view(&found.token, &found.owner, api.clock.now());
+    let mut response = Json(view).into_response();
+    if let Ok(value) = HeaderValue::from_str(&tag(&found.token)) {
+        response.headers_mut().insert(ETAG, value);
+    }
+    Ok(response)
+}
+
+/// The entity tag: what an edit or a revocation changes. The last use and the derived state move
+/// without one, so they are not in it.
+fn tag(token: &ApiToken) -> String {
+    let writable = json!([
+        token.name,
+        token.scopes,
+        token.expires_at.map(stamp),
+        token.revoked_at.map(stamp),
+    ]);
+    if_match::content_tag(writable.to_string().as_bytes())
+}
+
+async fn revoke_mine(
     _proof: Authorized<InteractiveGrant>,
     State(api): State<CatalogApi>,
-    RequestPrincipal(principal): RequestPrincipal,
+    caller: AuditedCaller,
+    ApiPath(path): ApiPath<TokenPath>,
 ) -> Result<Json<Value>, ApiError> {
-    let Some(user_id) = principal.user_id else {
-        return Ok(Json(json!({ "items": [], "next": null })));
-    };
-    let user = api.users.get(user_id).await?;
-    let items = api
-        .tokens
-        .list_for_user(user_id)
-        .await?
-        .into_iter()
-        .map(|token| token_view(&token, user.as_ref()))
-        .collect::<Vec<_>>();
-    Ok(Json(json!({ "items": items, "next": null })))
+    let found = load(&api, path.token_id).await?;
+    if caller.principal().user_id != Some(found.token.user_id) {
+        return Err(not_found());
+    }
+    revoke(&api, &caller, found).await
+}
+
+async fn revoke_any(
+    _proof: Authorized<AdminGrant>,
+    State(api): State<CatalogApi>,
+    caller: AuditedCaller,
+    ApiPath(path): ApiPath<TokenPath>,
+) -> Result<Json<Value>, ApiError> {
+    let found = load(&api, path.token_id).await?;
+    revoke(&api, &caller, found).await
+}
+
+/// Revokes a token the caller may revoke. A repeat answers the same.
+async fn revoke(
+    api: &CatalogApi,
+    caller: &AuditedCaller,
+    found: OwnedToken,
+) -> Result<Json<Value>, ApiError> {
+    let OwnedToken { token, owner } = found;
+    let now = api.clock.now();
+    let revoked = revoke_token(api.tokens.as_ref(), api.audit.as_ref(), now, caller, token)
+        .await
+        .map_err(|error| match error {
+            // The account was deleted with its tokens after the read.
+            RevokeError::Store(StoreError::NotFound(_)) => not_found(),
+            RevokeError::Store(error) => error.into(),
+            RevokeError::Unrecorded(unrecorded) => unrecorded.into(),
+        })?;
+    Ok(Json(token_view(&revoked, &owner, now)))
 }
 
 /// Everything the answer needs is read before the token is stored: an error after that would leave
 /// a usable token whose secret nobody saw. The one step that can still fail then is the audit
 /// record, and [`withdraw`] covers it.
-pub(super) async fn create_token(
+async fn create_token(
     _proof: Authorized<InteractiveGrant>,
     State(api): State<CatalogApi>,
     caller: AuditedCaller,
@@ -99,7 +212,7 @@ pub(super) async fn create_token(
     if let Err(unrecorded) = caller.record(&*api.audit, api.clock.now(), change).await {
         return Err(withdraw(&api, &issued.record, unrecorded).await);
     }
-    let mut view = token_view(&issued.record, Some(&user));
+    let mut view = token_view(&issued.record, &TokenOwner::from(&user), api.clock.now());
     view["secret"] = json!(issued.secret.expose());
     Ok((StatusCode::CREATED, Json(view)))
 }
@@ -152,7 +265,7 @@ fn not_created(error: TokenCreateError) -> ApiError {
 /// authenticator refuse the token, and the row stays in the list as `revoked`.
 async fn withdraw(api: &CatalogApi, token: &ApiToken, unrecorded: Unrecorded) -> ApiError {
     match api.tokens.revoke(token.id, api.clock.now()).await {
-        Ok(()) => unrecorded.answer(
+        Ok(_) => unrecorded.answer(
             "The token was not created, because its audit record could not be written. \
              Try again later",
         ),
@@ -163,24 +276,12 @@ async fn withdraw(api: &CatalogApi, token: &ApiToken, unrecorded: Unrecorded) ->
     }
 }
 
-/// The `state` of a token in the contract. A token is expired from the instant `expires_at`
-/// on, the same boundary the authenticator refuses it at.
-fn token_state(token: &ApiToken, now: OffsetDateTime) -> &'static str {
-    if token.revoked_at.is_some() {
-        "revoked"
-    } else if token.expires_at.is_some_and(|expires| expires <= now) {
-        "expired"
-    } else {
-        ACTIVE
-    }
-}
-
 /// True for a token the list shows as `active`: neither revoked nor expired at `now`.
 pub(in crate::wiring) fn token_is_active(token: &ApiToken, now: OffsetDateTime) -> bool {
-    token_state(token, now) == ACTIVE
+    TokenState::of(token, now) == TokenState::Active
 }
 
-fn token_view(token: &ApiToken, user: Option<&User>) -> Value {
+fn token_view(token: &ApiToken, owner: &TokenOwner, now: OffsetDateTime) -> Value {
     json!({
         "id": token.id.to_string(),
         "user_id": token.user_id.to_string(),
@@ -192,13 +293,13 @@ fn token_view(token: &ApiToken, user: Option<&User>) -> Value {
         "last_used_at": token.last_used_at.map(stamp),
         "created_at": stamp(token.created_at),
         "kind": "personal",
-        "state": token_state(token, OffsetDateTime::now_utc()),
-        "owner": user.map(|user| json!({
-            "id": user.id.to_string(),
-            "username": user.username,
-            "display_name": user.display_name,
-            "source": source_name(user.source)
-        })),
+        "state": TokenState::of(token, now).as_str(),
+        "owner": {
+            "id": token.user_id.to_string(),
+            "username": owner.username,
+            "display_name": owner.display_name,
+            "source": source_name(owner.source)
+        },
         "never_used": token.last_used_at.is_none(),
         "project_id": null
     })

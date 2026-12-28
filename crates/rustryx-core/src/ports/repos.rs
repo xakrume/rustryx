@@ -42,6 +42,7 @@ use crate::model::{
     PublishOutcome, Repository, WriteOptions,
 };
 use crate::names::RepoName;
+use crate::ports::api_tokens::{OwnedToken, Revocation, TokenFilter};
 use crate::ports::asset_search::{AssetFilter, AssetOrder};
 
 /// Keyset pagination request. `after` is the opaque `next` of the previous page.
@@ -558,8 +559,18 @@ pub trait TokenRepo: Send + Sync {
     async fn find_by_hash(&self, token_hash: &str) -> Result<Option<ApiToken>, StoreError>;
     /// Tokens of a user.
     async fn list_for_user(&self, user_id: UserId) -> Result<Vec<ApiToken>, StoreError>;
-    /// Marks revoked.
-    async fn revoke(&self, id: ApiTokenId, at: OffsetDateTime) -> Result<(), StoreError>;
+    /// Finds by id, whatever the state and whoever the owner is.
+    async fn get_owned(&self, id: ApiTokenId) -> Result<Option<OwnedToken>, StoreError>;
+    /// Lists the tokens `filter` selects at `now`, newest first (by creation time, then id), with
+    /// keyset pagination.
+    async fn list_owned(
+        &self,
+        filter: &TokenFilter,
+        now: OffsetDateTime,
+        page: &PageRequest,
+    ) -> Result<Page<OwnedToken>, StoreError>;
+    /// Marks revoked. A token that is revoked already keeps its first time.
+    async fn revoke(&self, id: ApiTokenId, at: OffsetDateTime) -> Result<Revocation, StoreError>;
     /// Updates `last_used_at` (implementations may coalesce writes).
     async fn touch_last_used(&self, id: ApiTokenId, at: OffsetDateTime) -> Result<(), StoreError>;
     /// Tokens that expire within `within` of `now` and have no expiry notice yet, for the

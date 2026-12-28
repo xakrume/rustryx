@@ -21,7 +21,7 @@ use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::cursor;
+use crate::cursor::{self, TimePosition};
 use crate::error::map_err;
 use crate::repos::escape_like;
 
@@ -86,42 +86,12 @@ impl Row {
     }
 }
 
-/// The keyset position: the `(event_time, id)` of the last row handed out.
-#[derive(Debug, Clone, Copy)]
-struct Position {
-    at: OffsetDateTime,
-    id: Uuid,
-}
-
-impl Position {
-    fn of(stored: &StoredAuditEvent) -> Self {
-        Self {
-            at: stored.event.at,
-            id: stored.id,
-        }
+/// The keyset position right after `stored`.
+fn position(stored: &StoredAuditEvent) -> TimePosition {
+    TimePosition {
+        at: stored.event.at,
+        id: stored.id,
     }
-
-    /// `<microseconds since the epoch>:<uuid>`. Microseconds are the precision of
-    /// `timestamptz`, so the position round trips exactly.
-    fn encode(self) -> String {
-        let micros = self.at.unix_timestamp_nanos() / 1000;
-        cursor_key(micros, self.id)
-    }
-
-    fn decode(key: &str) -> Result<Self, StoreError> {
-        let (micros, id) = key.split_once(':').ok_or_else(cursor::invalid_token)?;
-        let micros: i128 = micros.parse().map_err(|_| cursor::invalid_token())?;
-        let at = OffsetDateTime::from_unix_timestamp_nanos(
-            micros.checked_mul(1000).ok_or_else(cursor::invalid_token)?,
-        )
-        .map_err(|_| cursor::invalid_token())?;
-        let id = Uuid::parse_str(id).map_err(|_| cursor::invalid_token())?;
-        Ok(Self { at, id })
-    }
-}
-
-fn cursor_key(micros: i128, id: Uuid) -> String {
-    format!("{micros}:{id}")
 }
 
 /// Appends the `WHERE` clause of `query`. Every value is a bind parameter; the `LIKE` of the
@@ -180,7 +150,7 @@ fn push_filters(builder: &mut QueryBuilder<Postgres>, query: &AuditQuery) {
 async fn fetch(
     pool: &PgPool,
     query: &AuditQuery,
-    after: Option<Position>,
+    after: Option<TimePosition>,
     newest_first: bool,
     limit: i64,
 ) -> Result<Vec<StoredAuditEvent>, StoreError> {
@@ -218,7 +188,7 @@ async fn fetch(
 struct ExportState {
     pool: PgPool,
     query: AuditQuery,
-    after: Option<Position>,
+    after: Option<TimePosition>,
     buffer: VecDeque<StoredAuditEvent>,
     finished: bool,
 }
@@ -234,11 +204,11 @@ impl AuditReadRepo for PgAuditRead {
         let after = page
             .after
             .as_deref()
-            .map(|token| cursor::decode(KIND, token).and_then(|key| Position::decode(&key)))
+            .map(|token| cursor::decode(KIND, token).and_then(|key| TimePosition::decode(&key)))
             .transpose()?;
         let rows = fetch(&self.pool, query, after, true, fetch_n).await?;
         Ok(cursor::finish(rows, limit, KIND, |stored| {
-            Position::of(stored).encode()
+            position(stored).encode()
         }))
     }
 
@@ -274,7 +244,7 @@ impl AuditReadRepo for PgAuditRead {
                 match fetch(&state.pool, &state.query, state.after, false, batch).await {
                     Ok(rows) => {
                         state.finished = rows.len() < EXPORT_BATCH;
-                        state.after = rows.last().map(Position::of).or(state.after);
+                        state.after = rows.last().map(position).or(state.after);
                         state.buffer.extend(rows);
                     }
                     Err(err) => {
@@ -284,37 +254,5 @@ impl AuditReadRepo for PgAuditRead {
                 }
             }
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn position_round_trips_at_microsecond_precision() {
-        let id = Uuid::now_v7();
-        let at = OffsetDateTime::from_unix_timestamp_nanos(1_790_000_000_123_456_000).unwrap();
-        let decoded = Position::decode(&Position { at, id }.encode()).unwrap();
-        assert_eq!(decoded.at, at);
-        assert_eq!(decoded.id, id);
-    }
-
-    #[test]
-    fn malformed_positions_are_invalid_input() {
-        let id = Uuid::now_v7();
-        for key in [
-            String::new(),
-            "12345".to_owned(),
-            format!("abc:{id}"),
-            "123:not-a-uuid".to_owned(),
-            format!("{}:{id}", i128::MAX),
-            format!("{}:{id}", i128::MIN),
-        ] {
-            assert!(
-                matches!(Position::decode(&key), Err(StoreError::Invalid(_))),
-                "{key}"
-            );
-        }
     }
 }

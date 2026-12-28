@@ -40,6 +40,7 @@ use rustryx_format_core::context::BlobStoreRegistry;
 use serde::Serialize;
 use url::Url;
 
+pub(super) use self::query::page_limit;
 use self::query::{ListQuery, Listing, SearchQuery};
 use super::browse::{AssetItem, asset_item};
 use super::visibility::{Sight, may_browse_file, sight};
