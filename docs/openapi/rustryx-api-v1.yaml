@@ -11565,8 +11565,7 @@ components:
           minLength: 12
           maxLength: 1024
           writeOnly: true
-          description: 12 to 1024 bytes, not blank, must not start with `ryx_` (that prefix is the token namespace), and
-            not on the offline list of compromised passwords.
+          description: 12 to 1024 bytes, not blank, must not start with `ryx_` (that prefix is the token namespace).
       required: [current_password, new_password]
       additionalProperties: false
       example:
@@ -11910,8 +11909,7 @@ components:
           minLength: 12
           maxLength: 1024
           writeOnly: true
-          description: Same rules as for a password change. Optional policy check against the compromised list happens server
-            side.
+          description: Same rules as for a password change.
         role_ids:
           type: array
           items:

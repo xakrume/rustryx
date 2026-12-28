@@ -456,9 +456,25 @@ pub trait UserRepo: Send + Sync {
         old_hash: &str,
         new_hash: &str,
     ) -> Result<bool, StoreError>;
+    /// A password change: stores the new hash and moves `tokens_valid_after` to `valid_after` in
+    /// ONE statement, only while the stored hash is still `old_hash`. A new password with old
+    /// sessions that go on living can therefore not exist. `true` when stored, `false` when the
+    /// hash was changed first (then nothing is written). `NotFound` when the user is absent.
+    ///
+    /// The cut never moves back: when the stored one is later than `valid_after`, it stays.
+    /// `valid_after` has whole microseconds, the precision every store keeps.
+    async fn change_password_if(
+        &self,
+        id: UserId,
+        old_hash: &str,
+        new_hash: &str,
+        valid_after: OffsetDateTime,
+    ) -> Result<bool, StoreError>;
     /// Enables or disables the account.
     async fn set_enabled(&self, id: UserId, enabled: bool) -> Result<(), StoreError>;
-    /// Sets `tokens_valid_after` to `at`, revoking internal JWTs issued earlier.
+    /// Moves `tokens_valid_after` forward to `at`, revoking internal JWTs issued earlier. It never
+    /// moves back: when the stored one is later than `at`, it stays, and what it revoked stays
+    /// revoked. That is a success too.
     async fn set_tokens_valid_after(
         &self,
         id: UserId,

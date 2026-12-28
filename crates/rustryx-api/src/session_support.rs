@@ -28,8 +28,8 @@ use rustryx_testkit::{FixedClock, MemAuditSink, MemStore};
 use time::OffsetDateTime;
 
 use crate::ports::{
-    GroupSnapshot, IssuedSession, OidcCallback, OidcCompletion, OidcLogin, OidcLoginPort,
-    OidcStart, SessionIssuer, SessionRequest, SsoRefreshRequest, SsoRefreshed, SsoSessionRefresher,
+    AccountSecurity, IssuedSession, OidcLoginPort, SessionIssuer, SessionRequest,
+    SsoSessionRefresher,
 };
 use crate::session::claims::{forge, peek};
 use crate::session::{CsrfKey, SessionManager, SessionSettings};
@@ -38,6 +38,12 @@ use crate::{
     ApiSettings, AppState, AuthApiDeps, AuthApiSettings, Lifecycle, MetricsAccess,
     NativeAuthModule, ProbeReport, RouteCatalog, RouterBuilder,
 };
+
+mod account;
+mod sso;
+
+pub(crate) use account::{FakeAccounts, Interference, fake_hash};
+pub(crate) use sso::{FakeOidc, FakeRefresher};
 
 /// An account the fake chain knows.
 #[derive(Clone)]
@@ -48,19 +54,27 @@ pub(crate) struct Account {
     pub roles: Vec<RoleRef>,
 }
 
+/// What happens on the node between the check of a password and the answer to it.
+type AfterPassword = Box<dyn Fn(&FakeAuth) + Send>;
+
 /// Token service and chain in one.
 pub(crate) struct FakeAuth {
     clock: FixedClock,
     counter: AtomicU64,
     accounts: Mutex<HashMap<String, Account>>,
     revoked: Mutex<HashSet<String>>,
+    /// `tokens_valid_after` of the accounts whose sessions were ended.
+    cuts: Mutex<HashMap<UserId, OffsetDateTime>>,
     /// `tid`s of every token issued, oldest first.
     issued: Mutex<Vec<String>>,
     pub(crate) fail_issue: Mutex<bool>,
     pub(crate) fail_revoke: Mutex<bool>,
     pub(crate) chain_unavailable: Mutex<bool>,
+    /// The state of a session cannot be read (`is_live`).
+    pub(crate) state_unavailable: Mutex<bool>,
     /// Calls of `authenticate`, to show that a refused request never reached the chain.
     authentications: AtomicU64,
+    after_password: Mutex<Option<AfterPassword>>,
 }
 
 impl FakeAuth {
@@ -70,12 +84,33 @@ impl FakeAuth {
             counter: AtomicU64::new(0),
             accounts: Mutex::new(HashMap::new()),
             revoked: Mutex::new(HashSet::new()),
+            cuts: Mutex::new(HashMap::new()),
             issued: Mutex::new(Vec::new()),
             fail_issue: Mutex::new(false),
             fail_revoke: Mutex::new(false),
             chain_unavailable: Mutex::new(false),
+            state_unavailable: Mutex::new(false),
             authentications: AtomicU64::new(0),
+            after_password: Mutex::new(None),
         })
+    }
+
+    /// Runs `event` whenever a password was found correct, before the chain says so.
+    pub(crate) fn after_password(&self, event: Option<AfterPassword>) {
+        *self
+            .after_password
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = event;
+    }
+
+    fn password_verified(&self) {
+        let event = self
+            .after_password
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(event) = event.as_ref() {
+            event(self);
+        }
     }
 
     /// How many times the chain was asked to authenticate anything.
@@ -100,6 +135,32 @@ impl FakeAuth {
         {
             account.roles = roles;
         }
+    }
+
+    pub(crate) fn set_password(&self, user_id: UserId, password: &str) {
+        self.accounts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values_mut()
+            .filter(|account| account.user_id == user_id)
+            .for_each(|account| password.clone_into(&mut account.password));
+    }
+
+    /// Every token of the account issued before `at` is refused from now on.
+    pub(crate) fn end_sessions_at(&self, user_id: UserId, at: OffsetDateTime) {
+        self.cuts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(user_id, at);
+    }
+
+    /// True when the sessions of the account were ended after `issued_at`.
+    pub(crate) fn is_cut(&self, user_id: UserId, issued_at: OffsetDateTime) -> bool {
+        self.cuts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&user_id)
+            .is_some_and(|cut| issued_at < *cut)
     }
 
     pub(crate) fn issued(&self) -> Vec<String> {
@@ -154,6 +215,7 @@ impl SessionIssuer for FakeAuth {
         let exp = iat + ttl;
         let mut claims = serde_json::json!({
             "sub": request.user_id.to_string(), "tid": tid, "iat": iat, "exp": exp,
+            "iat_us": i64::try_from(now.unix_timestamp_nanos() / 1_000).unwrap_or(i64::MAX),
         });
         if let (Some(snapshot), Some(object)) = (&request.groups, claims.as_object_mut()) {
             object.insert("grp".into(), serde_json::json!(snapshot.groups));
@@ -169,7 +231,7 @@ impl SessionIssuer for FakeAuth {
         Ok(IssuedSession::new(
             Secret::new(forge(&claims)),
             tid,
-            OffsetDateTime::from_unix_timestamp(iat).unwrap_or(now),
+            now,
             OffsetDateTime::from_unix_timestamp(exp).unwrap_or(now),
         ))
     }
@@ -188,6 +250,18 @@ impl SessionIssuer for FakeAuth {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(tid.to_owned());
         Ok(())
+    }
+
+    async fn is_live(
+        &self,
+        user_id: UserId,
+        tid: &str,
+        issued_at: OffsetDateTime,
+    ) -> Result<bool, AuthError> {
+        if Self::flag(&self.state_unavailable) {
+            return Err(AuthError::ProviderUnavailable("database".into()));
+        }
+        Ok(!self.is_revoked(tid) && !self.is_cut(user_id, issued_at))
     }
 }
 
@@ -217,6 +291,7 @@ impl Authenticator for FakeAuth {
                             Principal::new(username.clone(), account.source, method);
                         principal.user_id = Some(account.user_id);
                         principal.roles.clone_from(&account.roles);
+                        self.password_verified();
                         Ok(Some(principal))
                     }
                     _ => Err(AuthError::InvalidCredentials),
@@ -252,7 +327,7 @@ impl FakeAuth {
         if now >= claims.expires_at {
             return Err(AuthError::TokenExpired);
         }
-        if self.is_revoked(&claims.tid) {
+        if self.is_revoked(&claims.tid) || self.is_cut(claims.user_id, claims.issued_at) {
             return Err(AuthError::TokenRevoked);
         }
         let (username, account) = self
@@ -274,146 +349,6 @@ impl FakeAuth {
     }
 }
 
-/// What the SSO adapter saw of a callback: code, state, error and the cookie header.
-pub(crate) type CallbackSeen = (Option<String>, Option<String>, Option<String>, String);
-
-/// An SSO adapter that logs `sso-user` in with fixed groups, and records what it was asked.
-pub(crate) struct FakeOidc {
-    pub clock: FixedClock,
-    pub user_id: UserId,
-    pub groups: Vec<String>,
-    pub available: Mutex<bool>,
-    pub next_error: Mutex<Option<fn() -> AuthError>>,
-    pub return_to: Mutex<String>,
-    pub carrier: Option<String>,
-    pub seen: Mutex<Vec<CallbackSeen>>,
-}
-
-impl FakeOidc {
-    pub(crate) fn new(clock: FixedClock, user_id: UserId, groups: &[&str]) -> Arc<Self> {
-        Arc::new(Self {
-            clock,
-            user_id,
-            groups: groups.iter().map(|g| (*g).to_owned()).collect(),
-            available: Mutex::new(true),
-            next_error: Mutex::new(None),
-            return_to: Mutex::new("/".to_owned()),
-            carrier: None,
-            seen: Mutex::new(Vec::new()),
-        })
-    }
-}
-
-#[async_trait]
-impl OidcLoginPort for FakeOidc {
-    fn available(&self) -> bool {
-        *self
-            .available
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn start(&self, return_to: &str) -> Result<OidcStart, AuthError> {
-        if !self.available() {
-            return Err(AuthError::ProviderUnavailable("keycloak".into()));
-        }
-        *self
-            .return_to
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = return_to.to_owned();
-        Ok(OidcStart::new(
-            "https://sso.example.test/auth?state=abc".to_owned(),
-            vec!["rustryx_oidc_flow=sealed; Max-Age=600; Path=/api/v1/auth/oidc/callback; HttpOnly; Secure; SameSite=Lax".to_owned()],
-        ))
-    }
-
-    async fn complete(&self, callback: &OidcCallback<'_>) -> Result<OidcCompletion, AuthError> {
-        self.seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((
-                callback.code.map(str::to_owned),
-                callback.state.map(str::to_owned),
-                callback.error.map(str::to_owned),
-                callback.cookie_header.to_owned(),
-            ));
-        let next = self
-            .next_error
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(make) = next {
-            return Err(make());
-        }
-        let snapshot = GroupSnapshot {
-            groups: self.groups.clone(),
-            confirmed_at: self.clock.now(),
-        };
-        let mut login = OidcLogin::new(self.user_id, snapshot);
-        if let Some(carrier) = &self.carrier {
-            login = login.with_carrier(carrier.clone());
-        }
-        Ok(OidcCompletion::new(
-            login,
-            self.return_to
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
-            self.clear_cookies(),
-        ))
-    }
-
-    fn clear_cookies(&self) -> Vec<String> {
-        vec!["rustryx_oidc_flow=; Max-Age=0; Path=/api/v1/auth/oidc/callback; HttpOnly; Secure; SameSite=Lax".to_owned()]
-    }
-}
-
-/// A refresher that answers from a script.
-pub(crate) struct FakeRefresher {
-    pub clock: FixedClock,
-    pub groups: Mutex<Vec<String>>,
-    pub fail: Mutex<Option<fn() -> AuthError>>,
-    pub calls: AtomicU64,
-    pub rotate: bool,
-}
-
-impl FakeRefresher {
-    pub(crate) fn new(clock: FixedClock, groups: &[&str]) -> Arc<Self> {
-        Arc::new(Self {
-            clock,
-            groups: Mutex::new(groups.iter().map(|g| (*g).to_owned()).collect()),
-            fail: Mutex::new(None),
-            calls: AtomicU64::new(0),
-            rotate: false,
-        })
-    }
-}
-
-#[async_trait]
-impl SsoSessionRefresher for FakeRefresher {
-    async fn refresh(&self, request: &SsoRefreshRequest<'_>) -> Result<SsoRefreshed, AuthError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let fail = *self.fail.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(make) = fail {
-            return Err(make());
-        }
-        assert_ne!(request.carrier, "");
-        let snapshot = GroupSnapshot {
-            groups: self
-                .groups
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
-            confirmed_at: self.clock.now(),
-        };
-        let mut refreshed = SsoRefreshed::new(snapshot);
-        if self.rotate {
-            refreshed = refreshed.with_carrier("rotated-carrier".to_owned());
-        }
-        Ok(refreshed)
-    }
-}
-
 /// The service origin the harness uses.
 pub(crate) const ORIGIN: &str = "https://repo.example.test";
 
@@ -421,6 +356,7 @@ pub(crate) const ORIGIN: &str = "https://repo.example.test";
 pub(crate) struct Env {
     pub clock: FixedClock,
     pub auth: Arc<FakeAuth>,
+    pub accounts: Arc<FakeAccounts>,
     pub store: Arc<MemStore>,
     pub audit: MemAuditSink,
     pub state: AppState,
@@ -459,12 +395,17 @@ impl EnvBuilder {
         let store = Arc::new(MemStore::with_builtin_roles().with_clock(Arc::new(clock.clone())));
         let audit = MemAuditSink::new();
         let auth = FakeAuth::new(clock.clone());
+        let accounts = FakeAccounts::new(clock.clone(), store.clone(), auth.clone());
         let users: Arc<dyn UserRepo> = store.clone();
         let alice = users
             .create(&rustryx_testkit::fixtures::user("alice", UserSource::Local))
             .await
             .expect("alice")
             .id;
+        users
+            .set_password_hash(alice, &fake_hash("correct horse"))
+            .await
+            .expect("password");
         let admin = users
             .create(&rustryx_testkit::fixtures::user("admin", UserSource::Local))
             .await
@@ -559,6 +500,7 @@ impl EnvBuilder {
             store.clone() as Arc<dyn TokenRepo>,
             audit_sink,
             Arc::new(clock.clone()),
+            accounts.clone() as Arc<dyn AccountSecurity>,
         );
         deps.oidc = oidc.clone().map(|o| o as Arc<dyn OidcLoginPort>);
         deps.settings = self.api_settings;
@@ -570,6 +512,7 @@ impl EnvBuilder {
         Env {
             clock,
             auth,
+            accounts,
             store,
             audit,
             state,
@@ -759,6 +702,7 @@ impl Env {
             self.store.clone() as Arc<dyn TokenRepo>,
             Arc::new(self.audit.clone()),
             Arc::new(self.clock.clone()),
+            self.accounts.clone() as Arc<dyn AccountSecurity>,
         );
         deps.oidc = self.oidc.clone().map(|o| o as Arc<dyn OidcLoginPort>);
         deps.config = Some(self.store.clone() as Arc<dyn SystemConfigRepo>);
