@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use http::StatusCode;
 use rustryx_core::audit::AuditKind;
 use rustryx_core::error::AuthError;
-use rustryx_core::identity::{API_TOKEN_PREFIX, AuthMethod, Credentials, Principal};
+use rustryx_core::identity::{API_TOKEN_PREFIX, AuthContext, AuthMethod, Credentials, Principal};
 use rustryx_core::secret::Secret;
 
 use super::AuthApi;
@@ -21,7 +21,7 @@ use crate::extract::ApiJson;
 use crate::https::is_https;
 use crate::rate_limit::BodyPasswordBudget;
 use crate::request_id::RequestId;
-use crate::session::SessionManager;
+use crate::session::{SessionManager, SessionStart};
 
 /// Path of the SSO login, as the login page opens it (a top level navigation).
 const OIDC_LOGIN_PATH: &str = "/api/v1/auth/oidc/login";
@@ -88,6 +88,11 @@ pub(super) fn user_ref(principal: &Principal) -> Option<UserRef> {
 /// do not, and neither do the HTTPS and Origin refusals. A body has nothing the guard could
 /// remember as a good credential, so once other failures have spent the budget of an address, a
 /// correct password from it waits for the refill too. Sessions that are open are not affected.
+///
+/// Last, the sessions of the account may have been ended while the password was being checked, by
+/// a password change or a sign-out from every session. The password that was found correct may
+/// then be the old one, so the login is refused like a wrong one. It was right when it was
+/// checked, so neither the account nor the address is charged.
 pub(super) async fn login(
     State(api): State<AuthApi>,
     parts: Parts,
@@ -116,16 +121,7 @@ pub(super) async fn login(
     let ip = client_ip(&parts);
     let fail = |error: AuthError| async {
         budget.failed(&error).await;
-        api.record_best_effort(Entry {
-            kind: AuditKind::LoginFailure,
-            action: "auth.login",
-            success: false,
-            actor_name: &body.username,
-            actor_id: None,
-            client_ip: ip,
-            detail: serde_json::json!({}),
-        })
-        .await;
+        record_refusal(&api, &body.username, ip, serde_json::json!({})).await;
         ApiError::from(error)
     };
     // A password that starts with the token prefix would be routed to the token authenticator
@@ -138,14 +134,8 @@ pub(super) async fn login(
         username: body.username.clone(),
         password: Secret::new(body.password.clone()),
     };
-    let mut context = rustryx_core::identity::AuthContext::new();
-    if let Some(ip) = ip {
-        context = context.with_client_ip(ip);
-    }
-    if let Some(id) = parts.extensions.get::<RequestId>() {
-        context = context.with_request_id(id.as_str());
-    }
-    context = context.with_deadline(std::time::Instant::now() + api.app.settings().request_timeout);
+    let context = login_context(&api, &parts, ip);
+    let began = sessions.check_begins();
     let principal = match authenticator
         .authenticate_detailed(&credentials, &context)
         .await
@@ -168,21 +158,77 @@ pub(super) async fn login(
         return Err(fail(AuthError::InvalidCredentials).await);
     };
     record_attempt(api.app.metrics(), Some(principal.auth_method), None);
-    let start = sessions.start(user_id, None, None)?;
+    let start = match sessions.start_after_check(user_id, began).await {
+        Ok(Some(start)) => start,
+        Ok(None) => {
+            tracing::info!("login refused: the sessions of the account ended during it");
+            let detail = serde_json::json!({"reason": "sessions_ended"});
+            record_refusal(&api, &body.username, ip, detail).await;
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        Err(error) => {
+            record_refusal(&api, &body.username, ip, serde_json::json!({})).await;
+            return Err(error);
+        }
+    };
     api.record(Entry {
         kind: AuditKind::LoginSuccess,
         action: "auth.login",
         success: true,
         actor_name: &principal.username,
         actor_id: Some(user_id),
+        target: None,
         client_ip: ip,
         detail: serde_json::json!({"method": principal.auth_method}),
     })
     .await?;
+    let mut response = Json(session_view(sessions, &principal, &start)).into_response();
+    append_cookies(&mut response, &start.cookies);
+    Ok(response)
+}
+
+/// The audit row of a login that was refused. The name is the one that was typed.
+async fn record_refusal(
+    api: &AuthApi,
+    username: &str,
+    client_ip: Option<std::net::IpAddr>,
+    detail: serde_json::Value,
+) {
+    api.record_best_effort(Entry {
+        kind: AuditKind::LoginFailure,
+        action: "auth.login",
+        success: false,
+        actor_name: username,
+        actor_id: None,
+        target: None,
+        client_ip,
+        detail,
+    })
+    .await;
+}
+
+/// What the login guard and the hashing gate need to know about the request.
+fn login_context(api: &AuthApi, parts: &Parts, client_ip: Option<std::net::IpAddr>) -> AuthContext {
+    let mut context = AuthContext::new();
+    if let Some(ip) = client_ip {
+        context = context.with_client_ip(ip);
+    }
+    if let Some(id) = parts.extensions.get::<RequestId>() {
+        context = context.with_request_id(id.as_str());
+    }
+    context.with_deadline(std::time::Instant::now() + api.app.settings().request_timeout)
+}
+
+/// The session that just started, as `GET /auth/session` would report it.
+fn session_view(
+    sessions: &SessionManager,
+    principal: &Principal,
+    start: &SessionStart,
+) -> SessionView {
     let times = sessions.times(&start.claims);
-    let view = SessionView {
+    SessionView {
         authenticated: true,
-        user: user_ref(&principal),
+        user: user_ref(principal),
         auth_method: Some(AuthMethod::InternalJwt),
         csrf_token: Some(start.csrf_token.clone()),
         issued_at: Some(times.issued),
@@ -190,10 +236,7 @@ pub(super) async fn login(
         absolute_expires_at: Some(times.absolute_end),
         idle_timeout_secs: sessions.settings().idle_timeout.as_secs(),
         absolute_timeout_secs: sessions.settings().absolute_timeout.as_secs(),
-    };
-    let mut response = Json(view).into_response();
-    append_cookies(&mut response, &start.cookies);
-    Ok(response)
+    }
 }
 
 /// `POST /api/v1/auth/logout`: idempotent. With a session it revokes the token id, so that a
@@ -216,6 +259,7 @@ pub(super) async fn logout(State(api): State<AuthApi>, parts: Parts) -> Result<R
                 .get::<Principal>()
                 .map_or("unknown", |p| p.username.as_str()),
             actor_id: Some(session.claims.user_id),
+            target: None,
             client_ip: client_ip(&parts),
             detail: serde_json::json!({}),
         })
@@ -226,6 +270,8 @@ pub(super) async fn logout(State(api): State<AuthApi>, parts: Parts) -> Result<R
     Ok(response)
 }
 
+#[cfg(test)]
+mod ended_tests;
 #[cfg(test)]
 mod limit_tests;
 #[cfg(test)]

@@ -193,6 +193,13 @@ async fn every_port_reports_a_closed_pool_as_unavailable() {
             .set_password_hash_if(UserId::generate(), "old", "new")
             .await,
     );
+    unavailable(
+        "user password change",
+        store
+            .users
+            .change_password_if(UserId::generate(), "old", "new", now())
+            .await,
+    );
 
     // Audit, queues, revocations, rules, settings.
     unavailable(

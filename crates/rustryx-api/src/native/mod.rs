@@ -1,5 +1,6 @@
 //! The native authentication endpoints under `/api/v1`: sign-in options, password login, the
-//! OIDC redirect flow, logout, the session, the CSRF token and `/me`.
+//! OIDC redirect flow, logout, the session, the CSRF token, `/me`, and what a user does to the
+//! own account: a new password and the end of every session.
 //!
 //! Everything else of the native API (repositories, users, roles, tokens, ...) is built by
 //! separate modules against `docs/openapi/rustryx-api-v1.yaml`. This module is also their
@@ -18,7 +19,10 @@
 //! | `POST /api/v1/auth/session/refresh` | `Interactive` |
 //! | `GET /api/v1/auth/csrf` | `Interactive` |
 //! | `GET /api/v1/me` | `Public` (an anonymous caller gets what `nx-anonymous` may see) |
+//! | `PUT /api/v1/me/password` | `Interactive` (local accounts) |
+//! | `POST /api/v1/me/actions/sign-out-everywhere` | `Interactive` |
 
+mod account;
 mod audit;
 mod dto;
 mod login;
@@ -29,11 +33,11 @@ mod session_endpoints;
 
 use std::sync::Arc;
 
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use rustryx_core::ports::{AuditSink, Clock, RoleRepo, SystemConfigRepo, TokenRepo, UserRepo};
 
 use crate::authz::Requires;
-use crate::ports::OidcLoginPort;
+use crate::ports::{AccountSecurity, OidcLoginPort};
 use crate::router::RouteModule;
 use crate::routes::RouteSet;
 use crate::state::AppState;
@@ -87,6 +91,8 @@ pub struct AuthApiDeps {
     pub audit: Arc<dyn AuditSink>,
     /// Time source of audit events.
     pub clock: Arc<dyn Clock>,
+    /// The password and the sessions of an account.
+    pub accounts: Arc<dyn AccountSecurity>,
     /// The SSO login, `None` when OIDC is off.
     pub oidc: Option<Arc<dyn OidcLoginPort>>,
     /// Settings.
@@ -105,6 +111,7 @@ impl AuthApiDeps {
         tokens: Arc<dyn TokenRepo>,
         audit: Arc<dyn AuditSink>,
         clock: Arc<dyn Clock>,
+        accounts: Arc<dyn AccountSecurity>,
     ) -> Self {
         Self {
             users,
@@ -112,6 +119,7 @@ impl AuthApiDeps {
             tokens,
             audit,
             clock,
+            accounts,
             oidc: None,
             settings: AuthApiSettings::default(),
             config: None,
@@ -128,6 +136,7 @@ pub(crate) struct AuthApi {
     pub(crate) tokens: Arc<dyn TokenRepo>,
     pub(crate) audit: Arc<dyn AuditSink>,
     pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) accounts: Arc<dyn AccountSecurity>,
     pub(crate) oidc: Option<Arc<dyn OidcLoginPort>>,
     pub(crate) settings: Arc<AuthApiSettings>,
     pub(crate) config: Option<Arc<dyn SystemConfigRepo>>,
@@ -159,6 +168,7 @@ impl RouteModule for NativeAuthModule {
             tokens: self.deps.tokens.clone(),
             audit: self.deps.audit.clone(),
             clock: self.deps.clock.clone(),
+            accounts: self.deps.accounts.clone(),
             oidc: self.deps.oidc.clone(),
             settings: Arc::new(self.deps.settings.clone()),
             config: self.deps.config.clone(),
@@ -204,7 +214,21 @@ impl RouteModule for NativeAuthModule {
                 Requires::Interactive,
                 get(session_endpoints::csrf).with_state(api.clone()),
             )
-            .route("/api/v1/me", Requires::Public, get(me::me).with_state(api))
+            .route(
+                "/api/v1/me",
+                Requires::Public,
+                get(me::me).with_state(api.clone()),
+            )
+            .route(
+                "/api/v1/me/password",
+                Requires::Interactive,
+                put(account::change_password).with_state(api.clone()),
+            )
+            .route(
+                "/api/v1/me/actions/sign-out-everywhere",
+                Requires::Interactive,
+                post(account::sign_out_everywhere).with_state(api),
+            )
     }
 }
 

@@ -450,6 +450,15 @@ impl SessionIssuer for LateIssuer {
     ) -> Result<(), rustryx_core::AuthError> {
         self.inner.revoke(user_id, tid, until).await
     }
+
+    async fn is_live(
+        &self,
+        user_id: UserId,
+        tid: &str,
+        issued_at: OffsetDateTime,
+    ) -> Result<bool, AuthError> {
+        self.inner.is_live(user_id, tid, issued_at).await
+    }
 }
 
 #[test]

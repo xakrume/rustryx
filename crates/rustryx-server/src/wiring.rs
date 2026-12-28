@@ -27,6 +27,7 @@
 //! the background, LDAP binds on the first login), and it never migrates: `rustryx migrate` is a
 //! separate command and the readiness probe says when the schema is there.
 
+mod account_security;
 mod artifacts;
 mod assets;
 mod audit_guard;
@@ -71,6 +72,8 @@ mod upload_schema;
 mod visibility;
 
 #[cfg(test)]
+mod account_tests;
+#[cfg(test)]
 mod catalog_search_tests;
 #[cfg(test)]
 mod chain_tests;
@@ -105,6 +108,7 @@ use rustryx_observability::{
 use rustryx_rbac::Rbac;
 use url::Url;
 
+use self::account_security::{CachedPrincipals, StoredAccounts};
 use self::artifacts::ArtifactModule;
 use self::bootstrap::{AdminSeed, Bootstrap};
 use self::bus::SharedBus;
@@ -209,13 +213,21 @@ fn native_auth_module(
     config: &AppConfig,
     identity: &identity::Identity,
     repos: &Repos,
+    bus: Arc<dyn InvalidationBus>,
 ) -> Arc<dyn RouteModule> {
+    let accounts = StoredAccounts::new(
+        Arc::clone(&identity.passwords),
+        Arc::clone(&repos.users),
+        Arc::clone(&repos.clock),
+        CachedPrincipals::new(Arc::clone(&identity.service), bus),
+    );
     let mut deps = AuthApiDeps::new(
         Arc::clone(&repos.users),
         Arc::clone(&repos.roles),
         Arc::clone(&repos.tokens),
         Arc::clone(&repos.audit),
         Arc::clone(&repos.clock),
+        Arc::new(accounts),
     );
     deps.oidc = identity
         .keycloak
@@ -351,7 +363,9 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
     ];
     background.extend(identity.background.iter().cloned());
 
-    let mut modules = route_modules(
+    let shared_bus = Arc::new(bus.clone());
+    let mut modules = vec![native_auth_module(config, &identity, &repos, shared_bus)];
+    modules.extend(route_modules(
         config,
         &identity,
         &repos,
@@ -359,7 +373,7 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         base_url.clone(),
         tokens,
         catalog,
-    );
+    ));
     modules.extend(management_modules(
         config,
         &repos,
@@ -584,7 +598,6 @@ fn route_modules(
     catalog: rustryx_format_oci::CatalogService,
 ) -> Vec<Arc<dyn RouteModule>> {
     vec![
-        native_auth_module(config, identity, repos),
         Arc::new(ArtifactModule::new(
             formats.engine.clone(),
             Arc::clone(&repos.repositories),

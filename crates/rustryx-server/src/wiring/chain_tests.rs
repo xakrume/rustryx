@@ -135,6 +135,29 @@ async fn a_session_token_authenticates_until_the_issuer_revokes_it() {
     );
 }
 
+/// The renewal of a session asks this question while the chain still answers from its cache.
+#[tokio::test]
+async fn the_issuer_reads_from_the_store_whether_a_session_is_live() {
+    let f = fixture().await;
+    let request = SessionRequest::new(f.user.id, Duration::from_secs(3600));
+    let issued = f.issuer.issue(&request).expect("a token");
+    let bearer = Credentials::Bearer(issued.token.clone());
+    let ask = || f.issuer.is_live(f.user.id, &issued.tid, issued.issued_at);
+    assert!(login(&f, &bearer).await.expect("no error").is_some());
+    assert!(ask().await.expect("state"));
+
+    f.store.set_unavailable(true);
+    assert!(ask().await.is_err(), "nothing is known without the store");
+    f.store.set_unavailable(false);
+
+    let after = issued.issued_at + time::Duration::microseconds(1);
+    UserRepo::set_tokens_valid_after(&f.store, f.user.id, after)
+        .await
+        .expect("cut");
+    assert!(login(&f, &bearer).await.expect("no error").is_some());
+    assert!(!ask().await.expect("state"));
+}
+
 #[tokio::test]
 async fn a_logout_is_announced_to_the_other_nodes_for_that_user() {
     let f = fixture().await;

@@ -4805,7 +4805,7 @@ export interface components {
          */
         PasswordChangeRequest: {
             current_password: string;
-            /** @description 12 to 1024 bytes, not blank, must not start with `ryx_` (that prefix is the token namespace), and not on the offline list of compromised passwords. */
+            /** @description 12 to 1024 bytes, not blank, must not start with `ryx_` (that prefix is the token namespace). */
             new_password: string;
         };
         /**
@@ -5127,7 +5127,7 @@ export interface components {
             display_name?: string;
             /** Format: email */
             email?: string;
-            /** @description Same rules as for a password change. Optional policy check against the compromised list happens server side. */
+            /** @description Same rules as for a password change. */
             password: string;
             /**
              * @description Manual roles. `nx-anonymous` is refused.

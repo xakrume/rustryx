@@ -1,8 +1,12 @@
 //! Internal JWT: the session credential issued after a UI login.
 //!
 //! Format: `EdDSA` (`Ed25519`) JWT with a mandatory `kid` header and the claims
-//! `iss`, `sub` (user id), `tid` (token id), `iat`, `exp`, plus an optional
+//! `iss`, `sub` (user id), `tid` (token id), `iat`, `iat_us`, `exp`, plus an optional
 //! snapshot of the external groups the login was confirmed with (`grp`, `gat`).
+//!
+//! `iat_us` is `iat` in microseconds, a private claim. The cut that ends the sessions of an
+//! account is stored in microseconds, and a session issued right after it was moved lies in the
+//! same second. A token without the claim is compared by its `iat`.
 //!
 //! What this module enforces on every verification:
 //!
@@ -14,7 +18,9 @@
 //! 4. `exp` has not passed, and `exp - iat` does not exceed the 8 hour absolute
 //!    session maximum, even for a correctly signed token;
 //! 5. the account exists and is enabled;
-//! 6. `iat >= users.tokens_valid_after` (revocation of all sessions of a user);
+//! 6. the issue time (`iat_us`, or `iat` without it) is not before
+//!    `users.tokens_valid_after` (revocation of all sessions of a user), and `iat_us` lies
+//!    within the second of `iat`;
 //! 7. `tid` is not on the revocation list (revocation of one session).
 //!
 //! The 30 minute idle limit and the 8 hour absolute limit of the UI session are
@@ -118,7 +124,7 @@ pub struct IssuedJwt {
     pub token: Secret,
     /// The token id, needed to revoke this one session.
     pub tid: String,
-    /// `iat`.
+    /// The issue time in whole microseconds (`iat_us`). `iat` is its second.
     pub issued_at: OffsetDateTime,
     /// `exp`.
     pub expires_at: OffsetDateTime,
@@ -145,7 +151,7 @@ pub struct VerifiedJwt {
     pub user: User,
     /// Token id.
     pub tid: String,
-    /// `iat`.
+    /// The issue time: `iat_us`, or `iat` in a token without it.
     pub issued_at: OffsetDateTime,
     /// `exp`.
     pub expires_at: OffsetDateTime,
@@ -159,6 +165,9 @@ struct Claims {
     sub: String,
     tid: String,
     iat: i64,
+    /// `iat` in microseconds. Absent in tokens signed before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    iat_us: Option<i64>,
     exp: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grp: Option<Vec<String>>,
@@ -177,6 +186,39 @@ fn parse_tid(tid: &str) -> Result<Uuid, AuthError> {
 
 fn timestamp(seconds: i64) -> Result<OffsetDateTime, AuthError> {
     OffsetDateTime::from_unix_timestamp(seconds)
+        .map_err(|_| AuthError::InvalidToken("timestamp out of range"))
+}
+
+/// `at` without its nanoseconds below one microsecond, never rounded up.
+///
+/// The precision of the issue time in a token and of `users.tokens_valid_after` in PostgreSQL.
+/// Whoever moves that cut shortens it with this function first: a token issued in the same
+/// microsecond is then not older than the cut, whatever a store does with the nanoseconds.
+#[must_use]
+pub fn whole_microseconds(at: OffsetDateTime) -> OffsetDateTime {
+    // The microsecond of a time is always in range, so the fallback is never taken.
+    at.replace_microsecond(at.microsecond()).unwrap_or(at)
+}
+
+/// Microseconds since the Unix epoch, rounded down like the seconds of `iat`.
+fn unix_microseconds(at: OffsetDateTime) -> i64 {
+    let micros = at.unix_timestamp_nanos().div_euclid(1_000);
+    // Out of range after the year 294 000.
+    i64::try_from(micros).unwrap_or(i64::MAX)
+}
+
+/// The issue time of a token: `iat_us` when it carries one, the second of `iat` otherwise.
+///
+/// `iat_us` only refines `iat`. A value that names another second would let one of the two rules
+/// that read the issue time (the lifetime and the cut) see a different token than the other.
+fn issue_time(claims: &Claims) -> Result<OffsetDateTime, AuthError> {
+    let Some(micros) = claims.iat_us else {
+        return timestamp(claims.iat);
+    };
+    if micros.div_euclid(1_000_000) != claims.iat {
+        return Err(AuthError::InvalidToken("iat_us is not within iat"));
+    }
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1_000)
         .map_err(|_| AuthError::InvalidToken("timestamp out of range"))
 }
 
@@ -256,6 +298,7 @@ impl InternalJwtService {
             sub: request.user_id.to_string(),
             tid: tid.clone(),
             iat,
+            iat_us: Some(unix_microseconds(now)),
             exp,
             grp: request.groups.as_ref().map(|s| s.groups.clone()),
             gat: request
@@ -273,7 +316,7 @@ impl InternalJwtService {
         Ok(IssuedJwt {
             token: Secret::new(token),
             tid,
-            issued_at: timestamp(iat).map_err(|_| IssueError::Signing)?,
+            issued_at: whole_microseconds(now),
             expires_at: timestamp(exp).map_err(|_| IssueError::Signing)?,
         })
     }
@@ -291,14 +334,38 @@ impl InternalJwtService {
             .map_err(|error| store_failure("jwt revoke", error))
     }
 
-    /// Verifies a token against every rule in the module documentation.
-    pub async fn verify(&self, token: &str) -> Result<VerifiedJwt, AuthError> {
-        let claims = self.verify_signature(token)?;
-        let now = self.clock.now();
-        let facts = self.check_claims(&claims, now)?;
+    /// Whether a token `tid` that was issued at `good_at` would pass the checks against the stored
+    /// state (5 to 7 of the module documentation). Reads the store, never a cache.
+    ///
+    /// `good_at` is a time at which the credential behind the question was good:
+    /// [`VerifiedJwt::issued_at`] of a token that is to be renewed, or the time before the
+    /// password of a login was checked. An error means that the state could not be read, so
+    /// nothing is known.
+    pub async fn is_live(
+        &self,
+        user_id: UserId,
+        tid: &str,
+        good_at: OffsetDateTime,
+    ) -> Result<bool, AuthError> {
+        match self.check_state(user_id, parse_tid(tid)?, good_at).await {
+            Ok(_) => Ok(true),
+            Err(
+                AuthError::TokenRevoked | AuthError::AccountDisabled | AuthError::InvalidToken(_),
+            ) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Steps 5 to 7: the account, its cut and the revocation list, as stored now.
+    async fn check_state(
+        &self,
+        user_id: UserId,
+        tid: Uuid,
+        issued_at: OffsetDateTime,
+    ) -> Result<User, AuthError> {
         let user = self
             .users
-            .get(facts.user_id)
+            .get(user_id)
             .await
             .map_err(|error| store_failure("jwt user lookup", error))?
             .ok_or(AuthError::InvalidToken("unknown subject"))?;
@@ -307,18 +374,29 @@ impl InternalJwtService {
         }
         if user
             .tokens_valid_after
-            .is_some_and(|valid_after| facts.issued_at < valid_after)
+            .is_some_and(|valid_after| issued_at < valid_after)
         {
             return Err(AuthError::TokenRevoked);
         }
         let revoked = self
             .revoked
-            .is_revoked(facts.tid)
+            .is_revoked(tid)
             .await
             .map_err(|error| store_failure("jwt revocation lookup", error))?;
         if revoked {
             return Err(AuthError::TokenRevoked);
         }
+        Ok(user)
+    }
+
+    /// Verifies a token against every rule in the module documentation.
+    pub async fn verify(&self, token: &str) -> Result<VerifiedJwt, AuthError> {
+        let claims = self.verify_signature(token)?;
+        let now = self.clock.now();
+        let facts = self.check_claims(&claims, now)?;
+        let user = self
+            .check_state(facts.user_id, facts.tid, facts.issued_at)
+            .await?;
         Ok(VerifiedJwt {
             user,
             tid: claims.tid,
@@ -367,12 +445,14 @@ impl InternalJwtService {
         if claims.iss != self.config.issuer {
             return Err(AuthError::InvalidToken("wrong issuer"));
         }
-        let issued_at = timestamp(claims.iat)?;
+        let issued_at = issue_time(claims)?;
+        // The rules about the lifetime are about whole seconds, as `iat` and `exp` are.
+        let iat = timestamp(claims.iat)?;
         let expires_at = timestamp(claims.exp)?;
-        if expires_at <= issued_at {
+        if expires_at <= iat {
             return Err(AuthError::InvalidToken("exp is not after iat"));
         }
-        let lifetime = expires_at - issued_at;
+        let lifetime = expires_at - iat;
         let max = time::Duration::try_from(MAX_SESSION_TTL).unwrap_or(time::Duration::MAX);
         if lifetime > max {
             return Err(AuthError::InvalidToken(
@@ -380,7 +460,7 @@ impl InternalJwtService {
             ));
         }
         let skew = time::Duration::try_from(self.config.clock_skew).unwrap_or(time::Duration::ZERO);
-        if issued_at > now.saturating_add(skew) {
+        if iat > now.saturating_add(skew) {
             return Err(AuthError::InvalidToken("iat is in the future"));
         }
         // Strict: `exp` is the end of the session, a verifier must not extend it.
@@ -524,5 +604,7 @@ impl Authenticator for InternalJwtAuthenticator {
     }
 }
 
+#[cfg(test)]
+mod issue_time_tests;
 #[cfg(test)]
 mod tests;

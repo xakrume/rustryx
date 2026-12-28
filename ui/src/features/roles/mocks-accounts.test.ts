@@ -19,8 +19,6 @@ beforeEach(() => {
     'updateIdpGroupMapping',
     'deleteIdpGroupMapping',
     'testIdpGroupMappings',
-    'changeMyPassword',
-    'signOutEverywhere',
   )
 })
 

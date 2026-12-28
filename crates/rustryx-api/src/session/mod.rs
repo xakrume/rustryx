@@ -16,11 +16,12 @@
 //!   token. It is fixed when the session starts and a reissue keeps it, so nothing extends it:
 //!   not activity, not the Keycloak session. The token service itself refuses an `exp - iat`
 //!   above eight hours, so the bound holds even for a configuration mistake.
-//! - **Idle, 30 minutes at most, sliding** (`auth.session.idle_timeout_secs`): `iat + idle`,
-//!   where `iat` is the time of the last issue. A request past it is a session that ended. A
-//!   request that finds less than half of the idle time left makes the server reissue the token
-//!   in the same response (a `Set-Cookie`), which moves `iat`. Granularity is therefore half the
-//!   idle time: a user active just before a reissue is due keeps at least half of it.
+//! - **Idle, 30 minutes at most, sliding** (`auth.session.idle_timeout_secs`): issue time plus
+//!   idle time, where the issue time is the one of the last reissue. A request past it is a
+//!   session that ended. A request that finds less than half of the idle time left makes the
+//!   server reissue the token in the same response (a `Set-Cookie`), which moves the issue time.
+//!   Granularity is therefore half the idle time: a user active just before a reissue is due
+//!   keeps at least half of it.
 //! - **Group snapshot, 5 minutes** (SSO only): the chain refuses an older snapshot. A reissue
 //!   after two minutes asks the SSO refresher for a new one; without a refresher the snapshot
 //!   cannot be renewed and the session ends when it is five minutes old.
@@ -29,6 +30,13 @@
 //!   (`SessionSettings::revoke_grace`, 30 seconds by default) so that requests already in flight
 //!   with the old cookie are not refused; see [`revocation`]. A logout ends the current token at
 //!   once and, with it, any predecessor still waiting out its grace.
+//!
+//! - **An ended session is not renewed.** A logout, a password change or a sign-out from every
+//!   session can arrive while a request with the old token is running, and renewing an SSO session
+//!   waits for the network. After the new token is signed the store is asked whether the OLD one
+//!   is still good; only then is the new one handed out. A password login asks the same about the
+//!   time before its password was checked. What ends between that answer and the response, or is
+//!   being written while the question is asked, is not seen (`docs/auth-core.md`).
 //!
 //! The session token is never read here without the chain verifying it: [`claims::peek`] feeds
 //! checks that come before the chain (idle, CSRF binding) and values for the reissue, and the
@@ -330,12 +338,40 @@ impl SessionManager {
         Ok(self.package(issued, user_id, request.groups, sso_carrier, true))
     }
 
+    /// The time to note before a password is checked, for [`Self::start_after_check`].
+    ///
+    /// Whole microseconds, rounded down: the precision of the cut it is compared with. Rounded up,
+    /// a check that began before the cut could pass for one that began at it.
+    pub(crate) fn check_begins(&self) -> OffsetDateTime {
+        let now = self.clock.now();
+        // The microsecond of a time is always in range, so the fallback is never taken.
+        now.replace_microsecond(now.microsecond()).unwrap_or(now)
+    }
+
+    /// Starts a session after a password that was found correct by a check that began at `began`.
+    /// `None` when the sessions of the account were ended since: the password may be the one that
+    /// was replaced, and its session would survive the change that was to end it.
+    ///
+    /// # Errors
+    /// 503 `store_unavailable` when nobody can say whether they ended; the token service failed.
+    pub(crate) async fn start_after_check(
+        &self,
+        user_id: UserId,
+        began: OffsetDateTime,
+    ) -> Result<Option<SessionStart>, ApiError> {
+        // Signed first, asked second, as in `renew`.
+        let start = self.start(user_id, None, None)?;
+        let live = self.is_live(user_id, &start.claims.tid, began).await?;
+        Ok(live.then_some(start))
+    }
+
     /// Reissues the token of a live session: a new `iat` (the idle timer restarts) and a new
     /// token id, the same `exp`. `strict` is the explicit refresh endpoint: a transient failure
     /// of the SSO refresh is then an error instead of being papered over with the old snapshot.
     ///
     /// # Errors
-    /// 401 `token_expired` when the session ended or its groups cannot be confirmed again;
+    /// 401 `token_expired` when the session ended, also while this was running, or its groups
+    /// cannot be confirmed again; 503 `store_unavailable` when nobody can say whether it ended;
     /// the refresher's error when it failed and `strict` is set; the token service's otherwise.
     pub(crate) async fn renew(
         &self,
@@ -349,24 +385,10 @@ impl SessionManager {
             return Err(session_expired());
         }
         let (groups, carrier) = self.renewed_groups(session, strict).await?;
-        // The remaining lifetime in whole seconds, so that `exp` stays where it was.
-        let remaining = u64::try_from((absolute_end - now).whole_seconds()).unwrap_or(0);
-        let mut ttl = Duration::from_secs(remaining);
-        let mut request = SessionRequest::new(claims.user_id, ttl);
-        request.groups.clone_from(&groups);
-        let mut issued = self.issuer.issue(&request)?;
-        if issued.expires_at > absolute_end && remaining > 1 {
-            // The token service read its clock a second later than this method did, and the
-            // new `exp` would extend the session by that second. One second less is exact.
-            ttl = Duration::from_secs(remaining - 1);
-            request.ttl = ttl;
-            issued = self.issuer.issue(&request)?;
-        }
-        if issued.expires_at > absolute_end {
-            return Err(ApiError::internal(
-                "a reissued session token would outlive the absolute limit",
-            ));
-        }
+        let issued = self.sign_until_end(claims, groups.as_ref())?;
+        // Signed first, asked second. A session that is ended after this read moves the cut past
+        // the token just signed; one that was ended before it is seen here.
+        self.must_be_live(claims).await?;
         let carrier = carrier.or_else(|| session.sso_carrier.clone());
         let start = self.package(issued, claims.user_id, groups, carrier.as_deref(), false);
         // Only now, with the new token in hand: a reissue that failed above leaves the old
@@ -382,6 +404,79 @@ impl SessionManager {
             )
             .await;
         Ok(start)
+    }
+
+    /// A new token for a session of an account whose sessions were all ended a moment ago, by the
+    /// request that is being answered: a password change. The same absolute end, a new token id.
+    ///
+    /// The old token is refused already, so it is not asked for and not retired.
+    ///
+    /// # Errors
+    /// 401 `token_expired` when the session is at its absolute end; the token service failed.
+    pub(crate) fn reissue(&self, session: &CookieSession) -> Result<SessionStart, ApiError> {
+        let claims = &session.claims;
+        let groups = claims.groups.clone();
+        let issued = self.sign_until_end(claims, groups.as_ref())?;
+        let carrier = session.sso_carrier.as_deref();
+        Ok(self.package(issued, claims.user_id, groups, carrier, false))
+    }
+
+    /// Signs a token for the account of `claims` that ends where the token of `claims` does.
+    fn sign_until_end(
+        &self,
+        claims: &SessionClaims,
+        groups: Option<&GroupSnapshot>,
+    ) -> Result<IssuedSession, ApiError> {
+        let absolute_end = claims.expires_at;
+        // The remaining lifetime in whole seconds, so that `exp` stays where it was.
+        let left = (absolute_end - self.clock.now()).whole_seconds();
+        let remaining = u64::try_from(left).unwrap_or(0);
+        if remaining < 2 {
+            return Err(session_expired());
+        }
+        let mut request = SessionRequest::new(claims.user_id, Duration::from_secs(remaining));
+        request.groups = groups.cloned();
+        let mut issued = self.issuer.issue(&request)?;
+        if issued.expires_at > absolute_end {
+            // The token service read its clock a second later than this method did, and the
+            // new `exp` would extend the session by that second. One second less is exact.
+            request.ttl = Duration::from_secs(remaining - 1);
+            issued = self.issuer.issue(&request)?;
+        }
+        if issued.expires_at > absolute_end {
+            return Err(ApiError::internal(
+                "a reissued session token would outlive the absolute limit",
+            ));
+        }
+        Ok(issued)
+    }
+
+    /// Refuses to go on with a session that was ended while this request was running. The chain
+    /// accepted its token at the start of the request, perhaps from its cache.
+    async fn must_be_live(&self, claims: &SessionClaims) -> Result<(), ApiError> {
+        if self
+            .is_live(claims.user_id, &claims.tid, claims.issued_at)
+            .await?
+        {
+            return Ok(());
+        }
+        tracing::info!("a session was ended while it was being renewed");
+        Err(session_expired())
+    }
+
+    /// [`SessionIssuer::is_live`]; a store that cannot be read is 503 `store_unavailable`.
+    async fn is_live(
+        &self,
+        user_id: UserId,
+        tid: &str,
+        good_at: OffsetDateTime,
+    ) -> Result<bool, ApiError> {
+        self.issuer
+            .is_live(user_id, tid, good_at)
+            .await
+            .map_err(|error| {
+                ApiError::unavailable("store_unavailable").with_source(Box::new(error))
+            })
     }
 
     /// The group snapshot for a reissue, and a rotated carrier when the adapter made one.
@@ -535,6 +630,8 @@ impl SessionManager {
     }
 }
 
+#[cfg(test)]
+mod ended_tests;
 #[cfg(test)]
 mod grace_tests;
 #[cfg(test)]
