@@ -32,7 +32,9 @@
 //! - A bearer on `/v2` is offered to the registry hook ([`crate::RegistryBearerTokens`]) before the
 //!   chain. What the hook claims it decides for good: a registry token it refuses, or could not
 //!   check, never reaches the chain. A bearer that is not a registry token goes to the chain as
-//!   on any other path. Elsewhere the hook is not asked, and a registry token is a 401.
+//!   on any other path. Elsewhere the hook is not asked, and a registry token is a 401. The guard
+//!   of failed credentials asks the hook on `/v2` too, but only whether a token is signed, and only
+//!   for an address with no failed check left (`rate_limit.rs`). The verdict stays here.
 //! - Credentials are read from the `Authorization` header and the session cookie only. A token
 //!   in the query string is ignored, because URLs end up in logs, proxies and history.
 //! - Credentials presented while no authenticator is wired are a 503, never accepted.
@@ -65,7 +67,7 @@ use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use http::header::{AUTHORIZATION, SET_COOKIE};
 use http::request::Parts;
-use http::{HeaderValue, Method, StatusCode};
+use http::{HeaderValue, Method, StatusCode, Uri};
 use rustryx_core::AuthError;
 use rustryx_core::Secret;
 use rustryx_core::identity::{AuthContext, AuthMethod, Credentials, Principal};
@@ -388,8 +390,8 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Resolved, ApiError> 
 }
 
 /// `/v2` and `/v2/...`: the distribution API, where a registry bearer is a credential.
-fn is_distribution_api(parts: &Parts) -> bool {
-    let path = parts.uri.path();
+pub(crate) fn is_distribution_api(uri: &Uri) -> bool {
+    let path = uri.path();
     path == "/v2" || path.starts_with("/v2/")
 }
 
@@ -404,7 +406,7 @@ async fn registry_bearer(
     let Credentials::Bearer(secret) = credentials else {
         return Ok(None);
     };
-    if !is_distribution_api(parts) {
+    if !is_distribution_api(&parts.uri) {
         return Ok(None);
     }
     let Some(registry) = state.registry_bearer() else {

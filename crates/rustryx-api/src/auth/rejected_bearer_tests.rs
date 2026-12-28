@@ -199,6 +199,10 @@ impl RegistryBearerTokens for NoRegistryToken {
     async fn accept(&self, _token: &str) -> Result<Option<Principal>, AuthError> {
         Err(AuthError::InvalidToken("not a registry token"))
     }
+
+    fn is_signed(&self, _token: &str) -> bool {
+        false
+    }
 }
 
 /// The registry hook answers for a bearer on `/v2`. Its refusal is final, even if a predicate

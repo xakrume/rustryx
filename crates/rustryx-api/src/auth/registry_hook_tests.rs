@@ -36,6 +36,10 @@ impl RegistryBearerTokens for Registry {
             _ => Ok(None),
         }
     }
+
+    fn is_signed(&self, _token: &str) -> bool {
+        false
+    }
 }
 
 /// Knows one API token, one session and one password.
