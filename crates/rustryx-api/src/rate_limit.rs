@@ -23,14 +23,14 @@ use http::header::AUTHORIZATION;
 use http::request::Parts;
 use moka::future::Cache;
 use rustryx_core::error::AuthError;
-use rustryx_core::identity::Principal;
+use rustryx_core::identity::{Credentials, Principal};
 use rustryx_observability::MetricsHandle;
 use tokio::time::Instant;
 
-use crate::auth::{RejectedBearer, VerifiedHeader};
+use crate::auth::{RejectedBearer, VerifiedHeader, credentials_from_headers, is_distribution_api};
 use crate::client_ip::ClientIp;
 use crate::error::{ApiError, refuses_credential};
-use crate::state::AppState;
+use crate::state::{AppState, RegistryBearerTokens};
 
 /// Most distinct clients tracked at once.
 const MAX_TRACKED_CLIENTS: u64 = 100_000;
@@ -279,7 +279,27 @@ impl AuthFailures {
 #[derive(Clone)]
 pub(crate) struct FailureGuardState {
     pub failures: Arc<AuthFailures>,
+    /// Says whether the registry signed a bearer. `None` when the node serves no registry.
+    pub registry: Option<Arc<dyn RegistryBearerTokens>>,
     pub metrics: Option<MetricsHandle>,
+}
+
+impl FailureGuardState {
+    /// Whether the request is a call of the distribution API whose header is exactly one bearer
+    /// that the registry of this node signed. It is not a verdict: nothing here knows whether the
+    /// account or the API token behind the bearer is still good.
+    fn has_signed_bearer(&self, request: &Request) -> bool {
+        let Some(registry) = &self.registry else {
+            return false;
+        };
+        if !is_distribution_api(request.uri()) {
+            return false;
+        }
+        match credentials_from_headers(request.headers()) {
+            Ok(Credentials::Bearer(token)) => registry.is_signed(token.expose()),
+            Ok(Credentials::Basic { .. } | Credentials::Anonymous) | Err(_) => false,
+        }
+    }
 }
 
 /// Bucket key of a client address. IPv6 clients are keyed on their /64: every host
@@ -319,7 +339,16 @@ fn too_many_failures(metrics: Option<&MetricsHandle>, wait: Duration) -> ApiErro
 /// they are, so a client guessing tokens or passwords was never counted. This guard
 /// charges the address for every request that carried credentials and was answered 401,
 /// and refuses further credentialed requests from it with 429 until the bucket refills,
-/// except credentials that verified from this address within the last ten minutes.
+/// with two exceptions: a header that verified from this address within the last ten minutes, and
+/// on `/v2` a bearer that the registry of this node signed and that has not expired.
+///
+/// The second exists because registry clients take a new bearer for almost every pull, so its
+/// first request would wait although the login behind it was let through. It opens no way to
+/// guess: a signature cannot be guessed, and the registry issues a bearer only after it judged the
+/// login (or to an anonymous caller, for what anyone may read). Being signed only lets the request
+/// go on. The middleware decides, a 401 is charged as always (an API token that was revoked, an
+/// account that was disabled), and a bearer that verified is remembered like any other header.
+/// The signature is looked at only when the request would be refused otherwise.
 ///
 /// The guard reads the `Authorization` header and nothing else. A request without the
 /// header is never charged or refused here: clients such as docker, maven and npm first
@@ -361,7 +390,10 @@ pub(crate) async fn auth_failure_guard(
     let key = address_key(ip);
     let credential = (key.clone(), state.failures.header(credential.as_bytes()));
     let known = state.failures.knows(&credential).await;
-    if !known && let Some(wait) = state.failures.wait_time(&key).await {
+    if !known
+        && let Some(wait) = state.failures.wait_time(&key).await
+        && !state.has_signed_bearer(&request)
+    {
         return too_many_failures(state.metrics.as_ref(), wait).into_response();
     }
     let response = next.run(request).await;

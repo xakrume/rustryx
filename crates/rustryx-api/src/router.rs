@@ -158,6 +158,7 @@ impl RouterBuilder {
         // same ones as the guard.
         let guard = state.auth_failures().map(|failures| FailureGuardState {
             failures: Arc::clone(failures),
+            registry: state.registry_bearer().cloned(),
             metrics: state.metrics().cloned(),
         });
 

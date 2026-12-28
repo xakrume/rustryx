@@ -5,14 +5,22 @@
 //! the one its chain refuses without a hash, so that ten failures fit well inside one refill.
 //! What needs a clock is tested in `rustryx-api`, where time can stand still.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use http::StatusCode;
 use rustryx_config::AppConfig;
+use rustryx_core::Secret;
+use rustryx_core::identity::{AuthMethod, Principal, UserSource};
+use rustryx_format_oci::TokenRequest;
+use rustryx_rbac::{Rbac, RbacConfig};
 use time::macros::datetime;
 
 use super::npm_stale_token_tests::{GUESS, plain_http};
+use super::registry_bearer_tests::revoke;
 use super::registry_node::{Node, PASSWORD, Reply, account, limited_node};
+use super::registry_token_tests::basic;
+use crate::wiring::formats::token_service;
 
 async fn grant(node: &Node, username: &str, password: &str) -> Reply {
     let form =
@@ -37,6 +45,11 @@ fn assert_rate_limited(reply: &Reply) {
     assert!(reply.retry_after.is_some());
 }
 
+/// No check came back meanwhile: a header nobody signed is still held up.
+async fn assert_budget_spent(node: &Node) {
+    assert_rate_limited(&node.send("GET", "/v2/", Some("ryx_guess"), "").await);
+}
+
 #[tokio::test]
 async fn must_not_let_one_address_try_a_password_on_many_accounts() {
     let (node, chain) = limited_node(&plain_http()).await;
@@ -55,7 +68,7 @@ async fn must_not_let_one_address_try_a_password_on_many_accounts() {
 /// A build with a wrong password must not stop the logins of its neighbours behind one address.
 #[tokio::test]
 async fn a_login_that_worked_from_this_address_still_works_with_the_budget_spent() {
-    let (mut node, _) = limited_node(&plain_http()).await;
+    let (node, _) = limited_node(&plain_http()).await;
     account(&node.store, &node.identity, "bob").await;
     node.login(PASSWORD).await;
     spend_the_budget(&node).await;
@@ -63,10 +76,75 @@ async fn a_login_that_worked_from_this_address_still_works_with_the_budget_spent
     let bearer = node.login(PASSWORD).await;
     let claims = node.bearers.verify(&bearer).expect("claims");
     assert_eq!(claims.subject_id, Some(node.alice.id));
-    // The bearer is a header credential nobody has used yet, and the guard of the header judges
-    // it by the address. So it is shown from one that has failures left.
-    node.peer = ([192, 0, 2, 8], 4000).into();
     node.assert_works(&bearer).await;
+    assert_budget_spent(&node).await;
+}
+
+/// Some registry clients sign in with `GET /v2/token` and take a new bearer for every pull.
+#[tokio::test]
+async fn a_fresh_bearer_of_a_known_basic_header_works_with_the_budget_spent() {
+    let (node, _) = limited_node(&plain_http()).await;
+    let alice = basic("alice", PASSWORD);
+    let ask = "/v2/token?service=rustryx&scope=repository:images/app:pull,push";
+    let first = node.send_as("GET", ask, Some(&alice), "").await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    spend_the_budget(&node).await;
+    let second = node.send_as("GET", ask, Some(&alice), "").await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+    let bearer = second.body["token"].as_str().expect("token");
+    node.assert_works(bearer).await;
+    assert_budget_spent(&node).await;
+}
+
+/// A bearer the registry did not sign, or whose time is over, is a guess like any other. The
+/// store is down, so an answer that needed it would be 503.
+#[tokio::test]
+async fn must_not_let_a_bearer_without_a_good_signature_pass_the_spent_budget() {
+    let (node, _) = limited_node(&plain_http()).await;
+    let good = node.login(PASSWORD).await;
+    let (signed, signature) = good.rsplit_once('.').expect("a signature");
+    let first = if signature.starts_with('A') { "B" } else { "A" };
+    let tampered = format!("{signed}.{first}{}", &signature[1..]);
+    let foreign = signed_with_another_key(&node).await;
+    spend_the_budget(&node).await;
+    node.store.set_unavailable(true);
+    for bearer in [&tampered, &foreign] {
+        assert_rate_limited(&node.send("GET", "/v2/", Some(bearer), "").await);
+    }
+    // The good one passes the limit and is then judged as ever, which needs the store.
+    let judged = node.send("GET", "/v2/", Some(&good), "").await;
+    assert_eq!(judged.status, StatusCode::SERVICE_UNAVAILABLE);
+    node.clock.advance(Duration::from_secs(300));
+    assert_rate_limited(&node.send("GET", "/v2/", Some(&good), "").await);
+}
+
+/// The signature is still good, so the bearer passes the limit. The API token behind it is what
+/// refuses it, as on an address with checks left.
+#[tokio::test]
+async fn a_bearer_of_a_revoked_api_token_is_refused_with_the_budget_spent() {
+    let (node, _) = limited_node(&plain_http()).await;
+    let token = node.api_token(Duration::from_hours(1)).await;
+    let bearer = node.login(token.secret.expose()).await;
+    revoke(&node, &token).await;
+    spend_the_budget(&node).await;
+    assert_budget_spent(&node).await;
+    let reply = node.send("GET", "/v2/", Some(&bearer), "").await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply.body["error"]["code"], "token_revoked");
+    assert!(reply.challenge.is_some());
+}
+
+/// A bearer for `alice` from a node with another `auth.cookie_key`.
+async fn signed_with_another_key(node: &Node) -> String {
+    let store = Arc::new(node.store.clone());
+    let rbac = Rbac::new(store.clone(), store.clone(), &RbacConfig::default());
+    let key = Secret::new("another-cookie-key");
+    let elsewhere = token_service(store, Arc::new(rbac), Arc::new(node.clock.clone()), &key)
+        .expect("token service");
+    let mut alice = Principal::new("alice", UserSource::Local, AuthMethod::BasicLocal);
+    alice.user_id = Some(node.alice.id);
+    let issued = elsewhere.issue(&alice, &TokenRequest::default()).await;
+    issued.expect("a bearer").token
 }
 
 #[tokio::test]

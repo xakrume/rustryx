@@ -36,7 +36,9 @@ HTTP layer first offers a bearer to the registry hook (`RegistryBearerTokens` in
 `rustryx-api`), which claims a token by its structure: three parts, `alg` `HS256`, `iss`
 equal to the issuer of the registry. What the hook claims it decides for good, a refusal
 or an outage included. Every other bearer reaches the chain as on any other path. Outside
-`/v2` the hook is not asked, so the chain refuses a registry bearer there.
+`/v2` the hook is not asked, so the chain refuses a registry bearer there. The limit of failed
+credentials asks the same hook a smaller question, whether the registry signed a bearer
+(`docs/server.md`, Failed credentials). The answer accepts nobody.
 
 Around the members the service adds:
 

@@ -9,4 +9,5 @@ mod limits;
 mod logs;
 mod ops;
 mod rate;
+mod signed_bearer;
 mod ui;

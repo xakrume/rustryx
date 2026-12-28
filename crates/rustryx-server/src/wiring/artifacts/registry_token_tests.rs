@@ -19,7 +19,7 @@ const ANOTHER_IMAGE: &str = "/v2/images/other/tags/list";
 const CATALOG: &str = "/v2/_catalog";
 
 /// The header a docker client makes of a login.
-fn basic(username: &str, password: &str) -> String {
+pub(super) fn basic(username: &str, password: &str) -> String {
     let request = reqwest::Client::new()
         .get("http://node.test/")
         .basic_auth(username, Some(password))

@@ -181,16 +181,23 @@ of the password is refused by the first two. `POST /v2/token` takes it, as a `Ba
 and charges one that is not valid.
 An outage (503), a lockout (429 `locked_out`) and the HTTPS and Origin refusals take none. An
 address with none left gets 429 `rate_limited` with `Retry-After` before the chain is called
-(`http_shed_total{reason="auth_failure_limit"}`).
+(`http_shed_total{reason="auth_failure_limit"}`). Two kinds of header are not held up by that limit:
+one that verified from the address before, and on `/v2` a bearer the registry signed.
 
 A header credential that verified from an address is remembered while it is in use (ten minutes
-after its last request) and is not held up by that limit, so a build that shares its address
-with a guesser keeps working. Verified means that the chain or the registry hook returned a
-caller for the header; the status of the answer does not matter, so a verified header is
-remembered when its request ends in 404 or 500 too. Only a 401 is not remembered, and it is
-charged. A header that was refused before any check (403 `https_required`) is not remembered,
-and neither is one whose user the chain knows and refuses (403, group lookup failure or no
-access).
+after its last request), so a build that shares its address with a guesser keeps working.
+Verified means that the chain or the registry hook returned a caller for the header; the status
+of the answer does not matter, so a verified header is remembered when its request ends in 404 or
+500 too. Only a 401 is not remembered, and it is charged. A header that was refused before any
+check (403 `https_required`) is not remembered, and neither is one whose user the chain knows and
+refuses (403, group lookup failure or no access).
+
+Registry clients take a new bearer from `/v2/token` for almost every pull, and nobody has used it
+yet. So when the address has no check left, a request on `/v2` whose header is one `Bearer` that
+this registry signed and that has not expired goes on. That test reads no store and accepts nobody:
+the request is then judged as ever. A bearer whose API token was revoked or whose account was
+disabled is a 401 and is charged, which makes the address wait longer. One with a bad signature, one
+that has expired and one outside `/v2` get the 429.
 
 The password of `POST /api/v1/auth/login`, of `npm login` and of a password change is never
 remembered: once other failures have spent the budget of an address, a correct password from it
@@ -208,11 +215,11 @@ meets a 5xx, is free.
 password. A pair that verified from an address is remembered for it, by the ten minute rule above
 and as a keyed hash, so a login that works there keeps working while a neighbour behind the same
 address spends the budget. That memory is separate from the one of the header, in both directions,
-and a valid token in the header does not lift the limit. The bearer that such a login returns is a
-new header credential: while the address has no check left, it waits for the refill like any other
-header the address has not used yet. Some registry clients repeat a refused `POST` as a `GET` with
-the same password in the header, so one wrong login of theirs spends two checks. A request that is
-not `grant_type=password` is 400 and takes none.
+and a valid token in the header does not lift the limit, a bearer of the registry included. The
+bearer that such a login returns works at once, also while the address has no check left (the rule
+for signed bearers above). Some registry clients repeat a refused `POST` as a `GET` with the same
+password in the header, so one wrong login of theirs spends two checks. A request that is not
+`grant_type=password` is 400 and takes none.
 
 **Cookie session.** The web UI holds `__Host-rustryx_session` (the internal JWT,
 `HttpOnly`, `Secure`, `SameSite=Lax`) and `__Host-rustryx_csrf` (readable by script,

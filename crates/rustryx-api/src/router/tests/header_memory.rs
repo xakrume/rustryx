@@ -2,7 +2,8 @@
 //! address: the ones the middleware verified, and no other, whatever the status of the answer.
 //!
 //! What is remembered shows only when the address has no failed check left: a remembered header
-//! still reaches the chain, any other is answered 429. So every test spends the budget first.
+//! still reaches the chain, any other is answered 429. So every test spends the budget first. The
+//! one exception, a bearer the registry signed, is in `signed_bearer`.
 
 use std::sync::Arc;
 
@@ -220,6 +221,11 @@ impl RegistryBearerTokens for Registry {
             "reg_denied" => Err(AuthError::AccessDenied("no role")),
             _ => Ok(None),
         }
+    }
+
+    /// None is, so that only the memory lets a header pass here (see `signed_bearer`).
+    fn is_signed(&self, _token: &str) -> bool {
+        false
     }
 }
 
