@@ -289,6 +289,8 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
     let registry_bearer = Arc::new(registry_login::RegistryLogin::new(
         tokens.clone(),
         Arc::clone(&repos.users),
+        Arc::clone(&repos.tokens),
+        Arc::clone(&repos.clock),
     ));
     let formats = formats::build(
         config,

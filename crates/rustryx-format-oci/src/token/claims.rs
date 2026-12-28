@@ -7,7 +7,7 @@
 
 use time::OffsetDateTime;
 
-use rustryx_core::ids::UserId;
+use rustryx_core::ids::{ApiTokenId, UserId};
 
 use crate::parse::scope::Action;
 
@@ -47,8 +47,13 @@ pub struct RegistryTokenClaims {
     pub not_before: OffsetDateTime,
     /// Not valid from.
     pub expires_at: OffsetDateTime,
-    /// A unique id, for logs and revocation.
+    /// A unique id of this bearer itself, for logs. Not to be confused with
+    /// [`api_token_id`](Self::api_token_id).
     pub token_id: String,
+    /// The personal API token (`ryx_`) the caller signed in with to get this bearer. The bearer is
+    /// good only while that token is: whoever accepts the bearer has to look the token up. `None`
+    /// for any other sign-in, and for a bearer of a version that did not write the claim.
+    pub api_token_id: Option<ApiTokenId>,
     /// What the holder may do. It can only be narrower than what RBAC allows at request
     /// time, never wider: RBAC is asked again for every request.
     pub access: Vec<AccessGrant>,
@@ -122,6 +127,13 @@ pub trait TokenIssuer: Send + Sync {
 
 /// Verifies a token and returns its claims.
 pub trait TokenVerifier: Send + Sync {
+    /// True when `token` has the structure of a token of this registry: what
+    /// [`TokenVerifier::verify`] is asked about, whether it then accepts the token or not.
+    ///
+    /// The answer rests on parts of the token nobody has verified yet. It only decides who judges
+    /// the token and proves nothing about it.
+    fn recognizes(&self, token: &str) -> bool;
+
     /// Checks signature, algorithm, audience, issuer and the time window against `now`.
     ///
     /// # Errors

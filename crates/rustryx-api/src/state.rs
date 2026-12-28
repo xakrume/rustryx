@@ -32,20 +32,23 @@ use crate::session::SessionManager;
 /// request belongs to is only known from the repository registry.
 pub type ChallengeSelector = Arc<dyn Fn(&Parts) -> Challenge + Send + Sync>;
 
-/// Accepts a bearer the authenticator chain does not recognise, on `/v2` only.
+/// Judges the bearers of the OCI registry, on `/v2` only.
 ///
-/// The OCI registry token is not an API token and not an internal session JWT. The chain
-/// answers `None` for it. This hook turns a token it can verify into a principal. A token it
-/// cannot verify is a refusal (`Err`), never an anonymous caller: the client did present a
-/// credential. The hook is not asked on any other path, so a registry token does not open
-/// `/api/v1`.
+/// The registry token is not an API token, not an internal session JWT and not a token of an
+/// identity provider. The authenticator chain does not know it and refuses it, so on `/v2` this
+/// hook is asked before the chain. It claims a token by its structure, and what it claims it
+/// decides for good: a token it cannot accept is a refusal (`Err`), never an anonymous caller and
+/// never a second chance with the chain. Every other bearer it leaves to the chain (`Ok(None)`).
+/// The hook is not asked on any other path, so a registry token does not open `/api/v1`.
 #[async_trait]
 pub trait RegistryBearerTokens: Send + Sync {
-    /// Verifies `token` and returns the principal it names.
+    /// Verifies `token` and returns the principal it names, or `None` when it is not a token of
+    /// the registry at all.
     ///
     /// # Errors
-    /// The token is not acceptable, or the account behind it cannot be read.
-    async fn accept(&self, token: &str) -> Result<Principal, AuthError>;
+    /// It is a token of the registry that is not acceptable, or what it rests on (the account, the
+    /// API token) cannot be read.
+    async fn accept(&self, token: &str) -> Result<Option<Principal>, AuthError>;
 }
 
 /// Says whether a request signs in with a password in its body.
@@ -206,7 +209,7 @@ pub struct AppState {
     challenge: ChallengeSelector,
     sessions: Option<Arc<SessionManager>>,
     origins: Arc<OriginPolicy>,
-    /// Registry bearers on `/v2`. Absent means an unrecognised bearer stays a 401.
+    /// Registry bearers on `/v2`. Absent means the chain judges every bearer there too.
     registry_bearer: Option<Arc<dyn RegistryBearerTokens>>,
     /// Names the requests that sign in with a password in their body. Absent means none does.
     body_sign_in: Option<BodySignIn>,
@@ -322,7 +325,8 @@ impl AppState {
         self
     }
 
-    /// Installs the registry-token acceptor used on `/v2` when the chain does not claim a bearer.
+    /// Installs the registry-token acceptor, which is asked about a bearer on `/v2` before the
+    /// chain.
     #[must_use]
     pub fn with_registry_bearer(mut self, bearer: Arc<dyn RegistryBearerTokens>) -> Self {
         self.registry_bearer = Some(bearer);

@@ -9,15 +9,17 @@
 //! * the algorithm is fixed: the header must say `HS256`, `none` and everything else are
 //!   refused, and nothing in the header (`jku`, `x5u`, `kid`, `jwk`) is ever followed;
 //! * the signature is checked, in constant time, BEFORE the payload is parsed, so an
-//!   unauthenticated payload is never interpreted;
-//! * `exp`, `nbf` and `iat` are checked against the clock the caller passes, with a 5 second
-//!   leeway for clock skew between nodes, and the audience and issuer must match exactly;
+//!   unauthenticated payload is never interpreted. The one exception grants nothing:
+//!   `recognizes` reads `alg` and `iss` to say whose token it is, and `verify` then judges it;
+//! * `exp`, `nbf` and `iat` are checked against the clock the caller passes. `nbf` and `iat` get a
+//!   5 second leeway for clock skew between nodes, `exp` gets none. The audience and issuer must
+//!   match exactly;
 //! * a token longer than 8 KiB is refused before it is decoded.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit, Mac};
-use rustryx_core::ids::UserId;
+use rustryx_core::ids::{ApiTokenId, UserId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -100,6 +102,9 @@ impl TokenIssuer for HmacTokenCodec {
         if let Some(id) = claims.subject_id {
             payload["uid"] = Value::String(id.to_string());
         }
+        if let Some(id) = claims.api_token_id {
+            payload["api_token"] = Value::String(id.to_string());
+        }
         let payload = URL_SAFE_NO_PAD.encode(payload.to_string());
         let signing_input = format!("{header}.{payload}");
         let mut mac = self.mac()?;
@@ -110,16 +115,24 @@ impl TokenIssuer for HmacTokenCodec {
 }
 
 impl TokenVerifier for HmacTokenCodec {
-    fn verify(&self, token: &str, now: OffsetDateTime) -> Result<RegistryTokenClaims, TokenError> {
-        if token.len() > MAX_TOKEN_LEN {
-            return Err(TokenError::Malformed);
+    fn recognizes(&self, token: &str) -> bool {
+        #[derive(Deserialize)]
+        struct IssuerOnly {
+            iss: String,
         }
-        let mut parts = token.split('.');
-        let (Some(header), Some(payload), Some(signature), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return Err(TokenError::Malformed);
+        let Ok([header, payload, _]) = split(token) else {
+            return false;
         };
+        check_header(header).is_ok()
+            && URL_SAFE_NO_PAD
+                .decode(payload)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<IssuerOnly>(&bytes).ok())
+                .is_some_and(|claims| claims.iss == self.issuer)
+    }
+
+    fn verify(&self, token: &str, now: OffsetDateTime) -> Result<RegistryTokenClaims, TokenError> {
+        let [header, payload, signature] = split(token)?;
         check_header(header)?;
         let signature = URL_SAFE_NO_PAD
             .decode(signature)
@@ -167,14 +180,8 @@ impl HmacTokenCodec {
             .into_iter()
             .map(RawGrant::into_grant)
             .collect::<Result<Vec<_>, _>>()?;
-        let subject_id = match raw.uid.as_deref() {
-            None => None,
-            Some(text) => Some(
-                Uuid::parse_str(text)
-                    .map(UserId::from_uuid)
-                    .map_err(|_| TokenError::Malformed)?,
-            ),
-        };
+        let subject_id = optional_uuid(raw.uid.as_deref())?.map(UserId::from_uuid);
+        let api_token_id = optional_uuid(raw.api_token.as_deref())?.map(ApiTokenId::from_uuid);
         Ok(RegistryTokenClaims {
             issuer: raw.iss,
             subject: raw.sub,
@@ -184,9 +191,28 @@ impl HmacTokenCodec {
             not_before,
             expires_at,
             token_id: raw.jti,
+            api_token_id,
             access,
         })
     }
+}
+
+/// The header, the payload and the signature of a token that is not too long to look at.
+fn split(token: &str) -> Result<[&str; 3], TokenError> {
+    if token.len() > MAX_TOKEN_LEN {
+        return Err(TokenError::Malformed);
+    }
+    let mut parts = token.split('.');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(header), Some(payload), Some(signature), None) => Ok([header, payload, signature]),
+        _ => Err(TokenError::Malformed),
+    }
+}
+
+fn optional_uuid(text: Option<&str>) -> Result<Option<Uuid>, TokenError> {
+    text.map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| TokenError::Malformed)
 }
 
 fn check_header(header: &str) -> Result<(), TokenError> {
@@ -227,6 +253,7 @@ struct RawClaims {
     exp: i64,
     jti: String,
     uid: Option<String>,
+    api_token: Option<String>,
     access: Vec<RawGrant>,
 }
 

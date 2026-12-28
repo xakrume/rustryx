@@ -23,7 +23,9 @@ pub use claims::{
     AccessGrant, GrantResource, RegistryTokenClaims, TokenError, TokenIssuer, TokenVerifier,
 };
 pub use codec::{HmacTokenCodec, MIN_KEY_LEN};
-pub use endpoint::{bearer_challenge, challenge_scope, ping_challenge, ping_ok, token_response};
+pub use endpoint::{
+    bearer_challenge, challenge_scope, ping_challenge, ping_ok, sign_in_again, token_response,
+};
 pub use service::{
     IssuedToken, OciTokenService, TokenRequest, TokenRequestError, TokenServiceConfig,
 };
