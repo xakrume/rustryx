@@ -9,7 +9,9 @@
 
 use std::time::{Duration, Instant};
 
-use rustryx_testserver::{TempProject, run_program};
+use rustryx_testserver::{
+    TempProject, run_program, run_program_with_answers, run_program_with_stdin,
+};
 
 const LONG: Duration = Duration::from_secs(20);
 
@@ -65,6 +67,175 @@ async fn a_client_that_reads_stdin_does_not_hang() {
     let output = sh("cat; echo done", &[]).await;
     assert_eq!(output.stdout, "done\n");
     assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn feeds_the_bytes_the_caller_wrote_to_stdin() {
+    let project = TempProject::new();
+    let output = run_program_with_stdin(
+        "sh",
+        &["-c", "cat; echo done"],
+        &[],
+        project.path(),
+        LONG,
+        b"alice\nsecret\n",
+    )
+    .await;
+    assert!(output.success(), "{}", output.combined());
+    assert_eq!(output.stdout, "alice\nsecret\ndone\n");
+    assert!(!output.command.contains("secret"));
+}
+
+#[tokio::test]
+async fn must_not_put_stdin_on_the_command_line() {
+    let project = TempProject::new();
+    let output = run_program_with_stdin(
+        "sh",
+        &["-c", "cat >/dev/null"],
+        &[],
+        project.path(),
+        LONG,
+        b"password-must-not-appear",
+    )
+    .await;
+    assert!(output.success(), "{}", output.combined());
+    assert!(!output.command.contains("password-must-not-appear"));
+    assert!(!output.stdout.contains("password-must-not-appear"));
+    assert!(!output.stderr.contains("password-must-not-appear"));
+}
+
+/// A client that asks twice: after the first answer it throws away whatever else is already
+/// in stdin, then prints the second prompt. `npm login` behaves this way, so writing both
+/// answers at once loses the password.
+const PROMPT_CLIENT: &str = r#"
+use std::io::Write;
+use std::os::fd::AsRawFd;
+
+fn main() {
+    let mut out = std::io::stdout();
+    write!(out, "Username:").unwrap();
+    out.flush().unwrap();
+    let fd = std::io::stdin().as_raw_fd();
+    // Read the raw descriptor: a BufReader would keep the second line after the first
+    // answer, and the drain below would not see it.
+    let user = read_line(fd);
+    drain(fd);
+    write!(out, "Password:").unwrap();
+    out.flush().unwrap();
+    let pass = read_line(fd);
+    writeln!(out, "user={}", user.trim_end()).unwrap();
+    writeln!(out, "pass={}", pass.trim_end()).unwrap();
+}
+
+fn read_line(fd: i32) -> String {
+    unsafe extern "C" {
+        fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
+    }
+    let mut bytes = Vec::new();
+    loop {
+        let mut byte = [0_u8; 1];
+        let n = unsafe { read(fd, byte.as_mut_ptr(), 1) };
+        if n <= 0 || byte[0] == b'\n' {
+            break;
+        }
+        bytes.push(byte[0]);
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
+fn drain(fd: i32) {
+    unsafe extern "C" {
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
+    }
+    const F_GETFL: i32 = 3;
+    const F_SETFL: i32 = 4;
+    #[cfg(target_os = "macos")]
+    const O_NONBLOCK: i32 = 0x0004;
+    #[cfg(not(target_os = "macos"))]
+    const O_NONBLOCK: i32 = 0x800;
+    unsafe {
+        let flags = fcntl(fd, F_GETFL);
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        let mut buf = [0_u8; 256];
+        loop {
+            let n = read(fd, buf.as_mut_ptr(), buf.len());
+            if n <= 0 {
+                break;
+            }
+        }
+        fcntl(fd, F_SETFL, flags);
+    }
+}
+"#;
+
+async fn prompt_client(project: &TempProject) -> std::path::PathBuf {
+    let src = project.path().join("prompt_client.rs");
+    let bin = project.path().join("prompt_client");
+    std::fs::write(&src, PROMPT_CLIENT).unwrap();
+    let built = run_program(
+        "rustc",
+        &[
+            "--edition",
+            "2021",
+            src.to_str().unwrap(),
+            "-o",
+            bin.to_str().unwrap(),
+        ],
+        &[],
+        project.path(),
+        LONG,
+    )
+    .await;
+    assert!(built.success(), "{}", built.combined());
+    bin
+}
+
+#[tokio::test]
+async fn answers_each_prompt_after_it_appears() {
+    let project = TempProject::new();
+    let bin = prompt_client(&project).await;
+    let output = run_program_with_answers(
+        bin.to_str().unwrap(),
+        &[],
+        &[],
+        project.path(),
+        LONG,
+        &[
+            ("Username:", "alice"),
+            ("Password:", "secret-must-not-leak"),
+        ],
+    )
+    .await;
+    assert!(output.success(), "{}", output.combined());
+    assert!(output.stdout.contains("user=alice"), "{}", output.stdout);
+    assert!(
+        output.stdout.contains("pass=secret-must-not-leak"),
+        "{}",
+        output.stdout
+    );
+    assert!(!output.command.contains("secret-must-not-leak"));
+    assert!(!output.command.contains("alice"));
+}
+
+#[tokio::test]
+async fn must_not_feed_the_second_answer_before_its_prompt() {
+    let project = TempProject::new();
+    let bin = prompt_client(&project).await;
+    let output = run_program_with_stdin(
+        bin.to_str().unwrap(),
+        &[],
+        &[],
+        project.path(),
+        LONG,
+        b"alice\nsecret-must-not-leak\n",
+    )
+    .await;
+    assert!(
+        !output.stdout.contains("pass=secret-must-not-leak"),
+        "writing every answer at once must not satisfy a client that drops unread stdin: {}",
+        output.combined()
+    );
 }
 
 #[tokio::test]

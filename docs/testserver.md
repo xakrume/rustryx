@@ -372,13 +372,23 @@ runner sets `PIP_CONFIG_FILE=/dev/null`, `PIP_NO_INPUT=1` and
 ```rust
 pub async fn run(tool: Tool, args: &[&str], env: &[(&str, &str)], workdir: &Path) -> Output;
 pub async fn run_with_timeout(tool, args, env, workdir, timeout) -> Output;
+pub async fn run_with_stdin(tool, args, env, workdir, stdin) -> Output;
+pub async fn run_with_answers(tool, args, env, workdir, answers) -> Output;
 pub async fn run_program(program: &str, args, env, workdir, timeout) -> Output;  // curl, sh, ...
+pub async fn run_program_with_stdin(program, args, env, workdir, timeout, stdin) -> Output;
+pub async fn run_program_with_answers(program, args, env, workdir, timeout, answers) -> Output;
 ```
 
 `Output { command, code: Option<i32>, stdout, stderr, timed_out }` with `success()`,
 `combined()` and `assert_success()` (panics with the command and both streams).
 
-* stdin is `/dev/null` (a prompt fails instead of hanging); stdout and stderr are captured.
+* stdin is `/dev/null` (a prompt fails instead of hanging), unless the caller uses
+  `run_with_stdin` / `run_program_with_stdin` or `run_with_answers` /
+  `run_program_with_answers`. The stream form writes the given bytes and closes stdin.
+  The answers form writes each answer with a newline after its prompt appears on stdout
+  or stderr, then closes stdin. A client such as `npm login` reads the next answer only
+  after the next prompt, so the stream form loses the password. The bytes are not logged
+  and not part of `Output.command`. stdout and stderr are captured.
 * The default timeout is 300 seconds (`RUSTRYX_IT_TIMEOUT_SECS`); the client is killed on
   expiry, and `timed_out` is set.
 * `CI=1` is set for every client.
@@ -540,7 +550,7 @@ run(Tool::DartDocker,
 | `tests/oci.rs` | `/v2/` ping, token endpoint, OAuth2 grant, anonymous tokens, expiry, both doors, scope in the challenge |
 | `tests/memory.rs` | 256 MiB streams through upload, download, proxy fill and cache hit with an RSS growth under 64 MiB (`RUSTRYX_MEMTEST_MIB` changes the size) |
 | `tests/upstream.rs` | the stub, redirects, a truncated upstream body is neither served as complete nor cached |
-| `tests/runner.rs` | the runner (output, exit code, env, stdin, timeout, spawn failure, redaction), `TempProject` |
+| `tests/runner.rs` | the runner (output, exit code, env, stdin closed, fed as a stream or answered per prompt, timeout, spawn failure, redaction), `TempProject` |
 | `tests/clients.rs` | gated: every available client runs; mvn deploy; skopeo, helm and docker login; the Dart container and pub's token |
 
 Negative requirements are tests whose name starts with `must_not_`.
