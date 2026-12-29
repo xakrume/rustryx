@@ -99,11 +99,18 @@ def main() -> int:
         row = (advisory["id"], package["name"], package["version"], score, advisory.get("title", ""))
         (blocking if score is None or score >= threshold else lower).append(row)
 
-    warnings = [
-        (kind, w["advisory"]["id"], w["package"]["name"], w["package"]["version"], w["advisory"].get("title", ""))
-        for kind, entries in report.get("warnings", {}).items()
-        for w in entries
-    ]
+    warnings = []
+    for kind, entries in report.get("warnings", {}).items():
+        for w in entries:
+            # Yanked warnings carry no advisory: cargo-audit sets it to null.
+            advisory = w.get("advisory") or {}
+            warnings.append((
+                kind,
+                advisory.get("id") or kind,
+                w["package"]["name"],
+                w["package"]["version"],
+                advisory.get("title", ""),
+            ))
 
     lines = [
         f"cargo audit scanned {crates} crates against {advisories} advisories "

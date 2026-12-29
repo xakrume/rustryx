@@ -67,6 +67,10 @@ class Gate(unittest.TestCase):
         warn = {"unmaintained": [{"advisory": {"id": "RUSTSEC-2", "title": "gone"}, "package": {"name": "y", "version": "0.1.0"}}]}
         self.assertEqual(run_gate(report(warnings=warn)), 0)
 
+    def test_yanked_warning_without_an_advisory_does_not_crash(self):
+        warn = {"yanked": [{"advisory": None, "package": {"name": "serde", "version": "1.0.229"}}]}
+        self.assertEqual(run_gate(report(warnings=warn)), 0)
+
     def test_must_not_report_green_when_nothing_was_scanned(self):
         self.assertEqual(run_gate(report(crates=0)), 3)
 

@@ -58,7 +58,7 @@ variables:
   CARGO_INCREMENTAL: "0"
   # Findings below CRITICAL: "false" warns, "true" blocks HIGH and above. CRITICAL
   # blocks in both modes. Change it in a merge request of its own.
-  SECURITY_GATES_ENFORCE: "false"
+  SECURITY_GATES_ENFORCE: "true"
   # keyless | kms | both: chosen by whoever publishes the release. Override as a
   # CI/CD variable (never a key, only the mode and a KMS reference).
   RUSTRYX_SIGNING: keyless
@@ -279,7 +279,6 @@ coverage-gate:
   script:
     - python3 ci/coverage-gate.py --save-summary coverage-current.json coverage-summary.json
   coverage: '/workspace line coverage ([0-9.]+)%/'
-  allow_failure: true # OBSERVATION MODE (DSO-17): remove this line to make the coverage gate blocking
   artifacts:
     expire_in: 30 days
     paths: [coverage-current.json]
@@ -323,7 +322,6 @@ cargo-audit:
       set +e
       cargo audit --json >audit.json 2>audit.err
       python3 ci/audit-gate.py --fail-on high audit.json
-  allow_failure: true # OBSERVATION MODE (DSO-17): remove this line to make the gate blocking
   artifacts:
     when: always
     expire_in: 30 days
@@ -336,7 +334,6 @@ cargo-deny:
     - cargo deny check
     - python3 ci/check-exceptions.py
     - ci/tests/deny-negative.sh
-  allow_failure: true # OBSERVATION MODE (DSO-17): remove this line to make the gate blocking
 
 secret-detection:
   extends: .code-security
@@ -365,7 +362,6 @@ secret-detection:
         mv -- "$artifact" . || rc=1
       done
       exit "$rc"
-  allow_failure: true # OBSERVATION MODE (DSO-17): remove this line to make the gate blocking
   artifacts:
     when: always
     expire_in: 30 days
