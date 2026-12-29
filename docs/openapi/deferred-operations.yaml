@@ -156,10 +156,6 @@ deferred:
   - resetUserPassword
   - signOutUser
   - setUserRoles
-# API-05: deleting an asset (1)
-- issue: 62
-  operations:
-  - deleteAsset
 # API-06: routing rules, anonymous access, group mappings (13)
 - issue: 63
   operations:

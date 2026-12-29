@@ -4,7 +4,6 @@ import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { resetRepositories } from '@/features/repositories/mock-state'
 import { repositories } from '@/mocks/store'
-import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import { AttributeList } from './attribute-list'
 import { ownComponents, resetContent } from './mock-content'
@@ -15,7 +14,6 @@ configure({ asyncUtilTimeout: 10_000 })
 beforeEach(() => {
   resetRepositories()
   resetContent()
-  serveDeferred('deleteAsset')
 })
 
 const first = (repository: string) =>

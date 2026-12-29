@@ -6827,6 +6827,11 @@
    "path": "/api/v1/assets/{asset_id}"
   },
   {
+   "operationId": "deleteAsset",
+   "method": "delete",
+   "path": "/api/v1/assets/{asset_id}"
+  },
+  {
    "operationId": "getRepositoryTree",
    "method": "get",
    "path": "/api/v1/repositories/{name}/tree"
@@ -7193,12 +7198,6 @@
    "method": "post",
    "path": "/api/v1/repositories/{name}/actions/set-blocked",
    "issue": 59
-  },
-  {
-   "operationId": "deleteAsset",
-   "method": "delete",
-   "path": "/api/v1/assets/{asset_id}",
-   "issue": 62
   },
   {
    "operationId": "createRoutingRule",

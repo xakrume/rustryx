@@ -118,6 +118,13 @@ async fn every_port_reports_a_closed_pool_as_unavailable() {
             .delete_checked(ComponentId::generate(), &write)
             .await,
     );
+    unavailable_mutation(
+        "component delete if only",
+        store
+            .components
+            .delete_if_only(ComponentId::generate(), &[], &write)
+            .await,
+    );
 
     // Assets.
     unavailable(

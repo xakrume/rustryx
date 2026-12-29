@@ -43,6 +43,7 @@ mod client_setup;
 mod compat;
 mod component_listing;
 mod component_upload;
+mod content_delete;
 mod dashboard;
 mod database;
 mod dedup;
@@ -390,6 +391,7 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         base_url.clone(),
         &pool,
         &blob_registry,
+        formats.engine.clone(),
     ));
     modules.push(Arc::new(upload_schema::UploadSchemaModule::new(
         config.limits.max_blob_bytes,
@@ -461,6 +463,7 @@ fn assets_module(
     base_url: Option<url::Url>,
     pool: &sqlx::PgPool,
     stores: &Arc<rustryx_blob::BlobStoreRegistry>,
+    engine: rustryx_format_core::FormatEngine,
 ) -> Arc<dyn RouteModule> {
     Arc::new(assets::AssetsModule::new(assets::AssetsDeps {
         repositories: Arc::clone(&repos.repositories),
@@ -470,6 +473,7 @@ fn assets_module(
         users: Arc::clone(&repos.users),
         downloads: Arc::new(PgDownloadStatsRepo::new(pool.clone())),
         rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
+        engine,
         stores: Arc::new(blobs::FormatStores::new(Arc::clone(stores))),
         base_url,
         require_https: config.server.require_https,

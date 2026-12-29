@@ -6,7 +6,7 @@ use std::str::FromStr;
 use async_trait::async_trait;
 use rustryx_core::StoreError;
 use rustryx_core::error::MutationError;
-use rustryx_core::ids::{ComponentId, RepositoryId, UserId};
+use rustryx_core::ids::{AssetId, ComponentId, RepositoryId, UserId};
 use rustryx_core::model::{Component, NewComponent, RepoFormat, WriteOptions};
 use rustryx_core::ports::{ComponentFilter, ComponentRepo, ContentStats, Page, PageRequest};
 use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
@@ -363,5 +363,49 @@ impl ComponentRepo for PgComponentRepo {
             return Err(StoreError::NotFound("component".to_owned()).into());
         }
         write::commit(tx, options, CONTEXT).await
+    }
+
+    /// Three statements on purpose. A publish into the component holds a key share lock on its
+    /// row until it commits (the foreign key check), so `FOR UPDATE` waits for it, and the
+    /// statement after the lock takes a new snapshot that shows its file. One
+    /// `DELETE .. WHERE NOT EXISTS` would judge by the snapshot from before the wait and cascade
+    /// the new file away. A publish that comes later waits for this transaction and then finds
+    /// no component: a `Conflict` for the publisher.
+    async fn delete_if_only(
+        &self,
+        id: ComponentId,
+        known: &[AssetId],
+        options: &WriteOptions,
+    ) -> Result<bool, MutationError> {
+        const CONTEXT: &str = "delete component with known files";
+        let mut tx = write::begin(&self.pool, options, CONTEXT).await?;
+        let locked: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM components WHERE id = $1 FOR UPDATE")
+                .bind(id.as_uuid())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| map_mutation_err(CONTEXT, e))?;
+        if locked.is_none() {
+            return Ok(false);
+        }
+        let known: Vec<Uuid> = known.iter().map(AssetId::as_uuid).collect();
+        let others: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM assets WHERE component_id = $1 AND id <> ALL($2))",
+        )
+        .bind(id.as_uuid())
+        .bind(known)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| map_mutation_err(CONTEXT, e))?;
+        if others {
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM components WHERE id = $1")
+            .bind(id.as_uuid())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_mutation_err(CONTEXT, e))?;
+        write::commit(tx, options, CONTEXT).await?;
+        Ok(true)
     }
 }

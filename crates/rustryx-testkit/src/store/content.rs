@@ -19,6 +19,7 @@ use super::asset_search;
 use super::outbox::validate_drafts;
 use super::paging::paginate;
 use super::publish::{Incoming, publish_locked, settle_after_delete};
+use super::state::State;
 use super::{MemStore, not_found};
 
 fn same_coordinate(component: &Component, new: &NewComponent) -> bool {
@@ -181,7 +182,8 @@ impl ComponentRepo for MemStore {
     }
 
     async fn delete(&self, id: ComponentId) -> Result<(), StoreError> {
-        self.delete_component(id, &WriteOptions::new())
+        let mut state = self.tables()?;
+        self.delete_component(&mut state, id, &WriteOptions::new())
             .map_err(MutationError::into_store_error)
     }
 
@@ -190,7 +192,28 @@ impl ComponentRepo for MemStore {
         id: ComponentId,
         options: &WriteOptions,
     ) -> Result<(), MutationError> {
-        self.delete_component(id, options)
+        let mut state = self.tables()?;
+        self.delete_component(&mut state, id, options)
+    }
+
+    async fn delete_if_only(
+        &self,
+        id: ComponentId,
+        known: &[AssetId],
+        options: &WriteOptions,
+    ) -> Result<bool, MutationError> {
+        // The check and the delete run under one lock, as they do under the row lock of
+        // PostgreSQL.
+        let mut state = self.tables()?;
+        let others = state
+            .assets
+            .values()
+            .any(|a| a.component_id == Some(id) && !known.contains(&a.id));
+        if others || !state.components.contains_key(&id) {
+            return Ok(false);
+        }
+        self.delete_component(&mut state, id, options)?;
+        Ok(true)
     }
 }
 
@@ -198,12 +221,12 @@ impl MemStore {
     /// One transaction: guards, then the component with its assets, then the events.
     fn delete_component(
         &self,
+        state: &mut State,
         id: ComponentId,
         options: &WriteOptions,
     ) -> Result<(), MutationError> {
         validate_drafts(&options.events)?;
         let now = self.now();
-        let mut state = self.tables()?;
         let component = state
             .components
             .get(&id)
@@ -222,7 +245,7 @@ impl MemStore {
         state.push_events(&options.events, now);
         if let Some(repository) = &repository {
             let scopes = state.scopes_of(repository);
-            settle_after_delete(&mut state, &scopes);
+            settle_after_delete(state, &scopes);
         }
         Ok(())
     }

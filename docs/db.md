@@ -285,6 +285,10 @@ that does not exist.
   row, and only from that position.
 * `ComponentRepo::find_or_create` reads first and inserts with `ON CONFLICT DO NOTHING`, so the
   common case is one indexed read and no write, and concurrent creators converge on one row.
+* `ComponentRepo::delete_if_only` locks the component row `FOR UPDATE`, looks for assets the
+  caller did not name in a second statement and deletes in a third. A publish holds a key share lock on that row (the
+  foreign key check), so the lock waits for it and the second statement sees its file; a single
+  `DELETE .. WHERE NOT EXISTS` would judge by a snapshot from before the wait.
 * Login counters are one `INSERT .. ON CONFLICT DO UPDATE` with the increment inside the
   statement. Sixty concurrent failures yield counts 1 to 60 exactly once each.
 * The role graph is serialised by one advisory transaction lock, taken as the FIRST statement of

@@ -320,6 +320,22 @@ pub trait ComponentRepo: Send + Sync {
         id: ComponentId,
         options: &WriteOptions,
     ) -> Result<(), MutationError>;
+    /// Deletes the component with its assets only while every asset it has is one of `known`,
+    /// for a caller that decided about those files; with none, only while it is empty. `true`
+    /// when the component is gone through this call, `false` when it has another asset or does
+    /// not exist. The check and the delete are one step against a concurrent publish: a file
+    /// that arrives in between is never cascaded away, which "list, then `delete_checked`"
+    /// cannot promise. Same guards and events as `delete_checked`; no event is written for
+    /// `false`. Cancel safe (one transaction).
+    /// Provided: fails with `StoreError::Invalid`, like `repository_stats`.
+    async fn delete_if_only(
+        &self,
+        _id: ComponentId,
+        _known: &[AssetId],
+        _options: &WriteOptions,
+    ) -> Result<bool, MutationError> {
+        Err(StoreError::Invalid("delete_if_only is not supported by this store".to_owned()).into())
+    }
 }
 
 /// Assets.

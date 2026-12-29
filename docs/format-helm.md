@@ -93,6 +93,8 @@ A unit test of the merger, separate from the engine, checks that the first membe
 
 Deleting the hosted chart file (`DELETE` is 204, and that repository's index no longer lists it) does not drop the claim. The component row remains, so a later `GET charts/web-9.9.9.tgz` on the group is still 404 and the upstream is not called.
 
+Deleting the file through `DELETE /api/v1/assets/{asset_id}` does more: a component that loses its last file is removed with it, as the API contract says. When it was the last version of the chart in the repository, the name is no longer claimed, and the group may ask the upstream for it.
+
 ## What this crate does not do
 
 * It does not shell out to Helm.

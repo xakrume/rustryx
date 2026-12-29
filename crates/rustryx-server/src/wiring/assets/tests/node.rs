@@ -9,14 +9,15 @@
 //! | `all-raw` | a group of the three, as `open-raw` |
 //!
 //! Two more accounts browse a part of `hidden-raw` through a content selector: `docs-only`
-//! what lies below `/docs/`, `no-docs` everything else.
+//! what lies below `/docs/`, `no-docs` everything else. `docs-keeper` sees what `docs-only`
+//! sees and may delete it. `maintainer` maintains the project `team`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
-use http::StatusCode;
+use http::{Method, StatusCode};
 use rustryx_api::{ApiSettings, AppState, RouterBuilder};
 use rustryx_core::error::{AuthError, BlobError};
 use rustryx_core::identity::{
@@ -24,7 +25,8 @@ use rustryx_core::identity::{
     PrivilegeGrant, ROLE_NX_ADMIN, Role, RoleRef, UserSource,
 };
 use rustryx_core::ids::{
-    BlobStoreId, ComponentId, ContentSelectorId, PrivilegeId, ProjectMemberId, RoleId, UserId,
+    AssetId, BlobStoreId, ComponentId, ContentSelectorId, PrivilegeId, ProjectMemberId, RoleId,
+    UserId,
 };
 use rustryx_core::model::{Asset, NewAsset, NewComponent, RepoFormat, RepoType, Repository};
 use rustryx_core::names::RepoName;
@@ -34,7 +36,8 @@ use rustryx_core::ports::{
     SystemClock, UserRepo,
 };
 use rustryx_core::project::{ProjectMember, ProjectRole, ProjectSubject};
-use rustryx_format_core::context::BlobStoreRegistry;
+use rustryx_format_core::FormatEngine;
+use rustryx_format_core::context::{BlobStoreRegistry, Ports};
 use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
 use rustryx_testkit::fixtures::{blob_record, principal_with_roles, project, repository, user};
 use rustryx_testkit::{MemAuditSink, MemBlobStore, MemStore};
@@ -44,6 +47,7 @@ use tower::ServiceExt;
 
 use crate::wiring::assets::{AssetsDeps, AssetsModule, ScanBudget};
 use crate::wiring::authorizer::{AuthorizerStores, authorizer};
+use crate::wiring::formats;
 use crate::wiring::repositories::{RepoHttp, RepositoriesModule};
 
 struct Tokens(HashMap<&'static str, Principal>);
@@ -75,6 +79,8 @@ pub(super) struct Node {
     router: axum::Router,
     pub(super) store: MemStore,
     pub(super) objects: Arc<MemBlobStore>,
+    /// What the format engine records.
+    pub(super) audit: MemAuditSink,
     pub(super) guest: UserId,
 }
 
@@ -105,9 +111,28 @@ impl Reply {
 impl Node {
     /// `who` is `admin`, `guest`, `nobody`, or `None` for an anonymous caller.
     pub(super) async fn get(&self, uri: &str, who: Option<&str>) -> Reply {
-        let mut request = http::Request::builder().uri(uri);
+        self.send(Method::GET, uri, who, None).await
+    }
+
+    /// `DELETE` of the file `id`, with `If-Match` when `tag` is given.
+    pub(super) async fn delete(&self, id: AssetId, who: Option<&str>, tag: Option<&str>) -> Reply {
+        let uri = format!("/api/v1/assets/{id}");
+        self.send(Method::DELETE, &uri, who, tag).await
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        uri: &str,
+        who: Option<&str>,
+        if_match: Option<&str>,
+    ) -> Reply {
+        let mut request = http::Request::builder().method(method).uri(uri);
         if let Some(who) = who {
             request = request.header("authorization", format!("Bearer {who}"));
+        }
+        if let Some(tag) = if_match {
+            request = request.header("if-match", tag);
         }
         let response = self
             .router
@@ -166,7 +191,7 @@ impl Node {
 
     pub(super) async fn component(&self, repository: &str, name: &str) -> ComponentId {
         let repository = self.repository(repository).await;
-        let mut new = NewComponent::new(repository.id, RepoFormat::Raw, name);
+        let mut new = NewComponent::new(repository.id, repository.format, name);
         new.group_id = Some("org.example".to_owned());
         new.version = Some("1.0".to_owned());
         ComponentRepo::find_or_create(&self.store, &new)
@@ -185,8 +210,14 @@ async fn account(store: &MemStore, name: &str) -> Principal {
     principal
 }
 
-/// An account whose one role browses the part of `hidden-raw` that `expression` matches.
-async fn selective(store: &MemStore, name: &str, expression: &str) -> Principal {
+/// An account whose one role grants `actions` on the part of `hidden-raw` that `expression`
+/// matches.
+async fn selective(
+    store: &MemStore,
+    name: &str,
+    expression: &str,
+    actions: &[Action],
+) -> Principal {
     let selector = ContentSelector {
         id: ContentSelectorId::generate(),
         name: name.to_owned(),
@@ -206,7 +237,7 @@ async fn selective(store: &MemStore, name: &str, expression: &str) -> Principal 
             repository: "hidden-raw".to_owned(),
             selector_id: selector.id,
         },
-        actions: vec![Action::Browse, Action::Read],
+        actions: actions.to_vec(),
     };
     PrivilegeRepo::create(store, &privilege)
         .await
@@ -248,23 +279,25 @@ async fn repositories(store: &MemStore) {
     RepositoryRepo::create(store, &group).await.expect("group");
 }
 
-/// The private project `team` with `team-raw`, and `guest` as its limited guest.
-async fn team(store: &MemStore, guest: UserId) {
+/// The private project `team` with `team-raw`, and its members.
+async fn team(store: &MemStore, members: &[(UserId, ProjectRole)]) {
     let team = project("team");
     let owner = account(store, "owner").await.user_id;
     ProjectRepo::create(store, &team, owner)
         .await
         .expect("project");
-    let member = ProjectMember::new(
-        ProjectMemberId::generate(),
-        team.id,
-        ProjectSubject::User { user_id: guest },
-        ProjectRole::LimitedGuest,
-        OffsetDateTime::now_utc(),
-    );
-    ProjectMemberRepo::add(store, &member)
-        .await
-        .expect("member");
+    for (user_id, role) in members {
+        let member = ProjectMember::new(
+            ProjectMemberId::generate(),
+            team.id,
+            ProjectSubject::User { user_id: *user_id },
+            *role,
+            OffsetDateTime::now_utc(),
+        );
+        ProjectMemberRepo::add(store, &member)
+            .await
+            .expect("member");
+    }
     let attached = RepositoryRepo::get_by_name(store, &RepoName::parse("team-raw").expect("name"))
         .await
         .expect("read")
@@ -292,26 +325,40 @@ async fn node_over(store: MemStore, blob_stores: Arc<dyn BlobStoreRepo>, anonymo
     repositories(&store).await;
     let guest = account(&store, "guest").await;
     let guest_id = guest.user_id.expect("stored");
-    team(&store, guest_id).await;
+    let maintainer = account(&store, "maintainer").await;
+    let members = [
+        (guest_id, ProjectRole::LimitedGuest),
+        (maintainer.user_id.expect("stored"), ProjectRole::Maintainer),
+    ];
+    team(&store, &members).await;
+    let see = [Action::Browse, Action::Read];
+    let keep = [Action::Browse, Action::Read, Action::Delete];
     let tokens = HashMap::from([
         ("admin", principal_with_roles(&[ROLE_NX_ADMIN])),
         ("guest", guest),
+        ("maintainer", maintainer),
         ("nobody", account(&store, "nobody").await),
         (
             "docs-only",
-            selective(&store, "docs-only", r#"path =~ "^/docs/.*""#).await,
+            selective(&store, "docs-only", r#"path =~ "^/docs/.*""#, &see).await,
+        ),
+        (
+            "docs-keeper",
+            selective(&store, "docs-keeper", r#"path =~ "^/docs/.*""#, &keep).await,
         ),
         (
             "no-docs",
-            selective(&store, "no-docs", r#"!(path =~ "^/docs/.*")"#).await,
+            selective(&store, "no-docs", r#"!(path =~ "^/docs/.*")"#, &see).await,
         ),
     ]);
     let objects = Arc::new(MemBlobStore::new());
-    let router = router(&store, blob_stores, &objects, tokens, anonymous);
+    let audit = MemAuditSink::new();
+    let router = router(&store, blob_stores, (&objects, &audit), tokens, anonymous);
     Node {
         router,
         store,
         objects,
+        audit,
         guest: guest_id,
     }
 }
@@ -337,10 +384,29 @@ fn repositories_module(
     )
 }
 
+/// The engine of the node, with every format it serves.
+fn engine(
+    store: &MemStore,
+    rbac: &Arc<dyn RbacChecker>,
+    stores: Arc<dyn BlobStoreRegistry>,
+    audit: &MemAuditSink,
+) -> FormatEngine {
+    let ports = Ports::from_store(
+        Arc::new(store.clone()),
+        Arc::clone(rbac),
+        Arc::new(audit.clone()),
+        Arc::new(SystemClock),
+        stores,
+    );
+    FormatEngine::builder(ports, formats::registry().expect("formats"))
+        .build()
+        .expect("engine")
+}
+
 fn router(
     store: &MemStore,
     blob_stores: Arc<dyn BlobStoreRepo>,
-    objects: &Arc<MemBlobStore>,
+    (objects, audit): (&Arc<MemBlobStore>, &MemAuditSink),
     tokens: HashMap<&'static str, Principal>,
     anonymous: bool,
 ) -> axum::Router {
@@ -353,6 +419,7 @@ fn router(
         },
         anonymous,
     ));
+    let stores: Arc<dyn BlobStoreRegistry> = Arc::new(OneStore(Arc::clone(objects)));
     let assets = AssetsModule::new(AssetsDeps {
         repositories: shared(),
         assets: shared(),
@@ -361,7 +428,8 @@ fn router(
         users: shared(),
         downloads: shared(),
         rbac: Arc::clone(&rbac),
-        stores: Arc::new(OneStore(Arc::clone(objects))),
+        engine: engine(store, &rbac, Arc::clone(&stores), audit),
+        stores,
         base_url: None,
         require_https: false,
         // Small, so a few files show what happens at its end.

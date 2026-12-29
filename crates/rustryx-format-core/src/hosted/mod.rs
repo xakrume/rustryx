@@ -29,6 +29,7 @@ pub use chunked::ChunkedSession;
 pub use download::{CacheStatus, X_RUSTRYX_CACHE};
 pub(crate) use download::{ServeOptions, serve_asset};
 pub use reservation::{UploadReservation, UploadReservations};
+pub(crate) use upload::remove_asset;
 
 use crate::checksum::ExpectedChecksum;
 use crate::context::FormatContext;

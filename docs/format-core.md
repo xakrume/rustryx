@@ -124,6 +124,8 @@ A real format overrides what is special:
     gives the session back on any node and refuses a token of another repository.
   * hosted delete: `cx.hosted().delete(&path)` returns the blob that lost its last
     reference, `None` when another asset (a linked copy) still references it.
+    `cx.proxy().evict(&path)` drops a cached copy of a proxy the same way, without asking
+    `write_policy` (a proxy is always `deny`).
   * hosted read: `cx.hosted().download(&req)` for stored files; for generated
     documents read `cx.ports().assets/components` and build the response yourself.
     Blob stores are reached with `cx.store().await` (new writes) and
