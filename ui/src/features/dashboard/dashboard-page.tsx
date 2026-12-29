@@ -7,27 +7,33 @@ import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { usePermissions } from '@/features/auth/use-permissions'
+import { repositoryStorageQuery, type RepositoryStorage } from '@/features/repositories/api'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { t } from '@/i18n'
 import { dashboardQuery, type DashboardSummary } from './api'
-import {
-  ActivityCard,
-  FailedTasksCard,
-  RepositoriesCard,
-  SetupCard,
-  StorageCard,
-  UnavailableCard,
-} from './dashboard-cards'
+import { ActivityBlock, FailedRunsBlock } from './event-blocks'
+import { FormatBlock } from './format-block'
+import { UnavailableSection } from './home-section'
+import { Shortcuts } from './shortcuts'
+import { BlobStoresBlock, SetupBlock } from './side-blocks'
+import { StateStrip } from './state-strip'
 
-function Summary({ summary }: { summary: DashboardSummary }) {
-  const permissions = usePermissions()
-  const open = summary.setup_checklist?.filter((step) => !step.done) ?? []
-  // A null card means "not for you" as well as "could not be read"; `degraded` is true only in
-  // the second case.
-  const degraded = summary.degraded === true
+/** The two columns under the state: they stand under each other where both do not fit. */
+const MAIN_COLUMN = 'min-w-0 flex-[2_1_30rem]'
+const SIDE_COLUMN = 'min-w-0 flex-[1_1_17.5rem]'
+
+function Notices({ summary }: { summary: DashboardSummary }) {
   return (
-    <div className="space-y-4">
-      {degraded ? (
+    <>
+      {summary.public_only ? (
+        <Alert variant="info">
+          {t('dashboard.publicOnly')}{' '}
+          <Link to="/login" className="font-medium underline underline-offset-2">
+            {t('shell.userMenu.signIn')}
+          </Link>
+        </Alert>
+      ) : null}
+      {summary.degraded === true ? (
         <Alert variant="warning">
           {t('home.widgetsFailed')}{' '}
           <Link to="/admin/system/status" className="font-medium underline underline-offset-2">
@@ -35,172 +41,83 @@ function Summary({ summary }: { summary: DashboardSummary }) {
           </Link>
         </Alert>
       ) : null}
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        <RepositoriesCard summary={summary.repositories} />
-        {summary.storage ? (
-          <StorageCard stores={summary.storage} />
-        ) : degraded ? (
-          <UnavailableCard title={t('dashboard.storage')} />
-        ) : null}
-        {open.length > 0 && summary.setup_checklist ? (
-          <SetupCard steps={summary.setup_checklist} />
-        ) : degraded && summary.setup_checklist === null ? (
-          <UnavailableCard title={t('dashboard.setup')} />
-        ) : null}
-        {summary.failed_tasks && summary.failed_tasks.length > 0 ? (
-          <FailedTasksCard runs={summary.failed_tasks} />
-        ) : null}
-        {summary.recent_activity ? (
-          <ActivityCard events={summary.recent_activity} showAll={permissions.can.view_audit} />
-        ) : degraded ? (
-          <UnavailableCard
-            title={t('dashboard.recentActivity')}
-            className="md:col-span-2 xl:col-span-3"
-          />
-        ) : null}
-      </div>
-    </div>
+    </>
   )
 }
 
-interface JobLink {
-  to:
-    | '/search'
-    | '/repositories'
-    | '/upload'
-    | '/admin/blob-stores'
-    | '/admin/cleanup-policies'
-    | '/admin/routing-rules'
-    | '/admin/tokens'
-    | '/admin/tasks'
-    | '/admin/users'
-  label: string
-  hint: string
-  search?: Record<string, never>
+interface PartProps {
+  summary: DashboardSummary
 }
 
-function JobGroup({ title, jobs }: { title: string; jobs: JobLink[] }) {
-  if (jobs.length === 0) return null
-  return (
-    <div>
-      <h3 className="text-sm font-semibold">{title}</h3>
-      <ul className="mt-2 space-y-3">
-        {jobs.map((job) => (
-          <li key={job.label}>
-            <Link
-              to={job.to}
-              search={job.search ?? {}}
-              className="font-medium text-link underline-offset-2 hover:underline"
-            >
-              {job.label}
-            </Link>
-            <p className="text-sm text-muted-foreground">{job.hint}</p>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
+/**
+ * A null part means "not for you" as well as "could not be read"; `degraded` is true only in
+ * the second case, and only then does something stand in its place.
+ */
+function Missing({ summary, title }: PartProps & { title: string }) {
+  return summary.degraded === true ? <UnavailableSection title={title} /> : null
 }
 
-/** The jobs an engineer has on both a package manager and an image registry, on the screens that exist. */
-function EngineerJobs() {
+function SetupPart({ summary }: PartProps) {
+  const steps = summary.setup_checklist
+  if (steps === null) return <Missing summary={summary} title={t('dashboard.setup')} />
+  return steps.some((step) => !step.done) ? <SetupBlock steps={steps} /> : null
+}
+
+function FailedRunsPart({ summary }: PartProps) {
+  const runs = summary.failed_tasks
+  if (runs === null) return <Missing summary={summary} title={t('home.failedTasks')} />
+  return runs.length > 0 ? <FailedRunsBlock runs={runs} /> : null
+}
+
+function ActivityPart({ summary }: PartProps) {
   const permissions = usePermissions()
-  if (!permissions.authenticated) return null
-  const find: JobLink[] = [
-    {
-      to: '/search',
-      label: t('dashboard.jobs.search'),
-      hint: t('dashboard.jobs.searchHint'),
-    },
-    {
-      to: '/repositories',
-      label: t('dashboard.jobs.repositories'),
-      hint: t('dashboard.jobs.repositoriesHint'),
-    },
-  ]
-  const publish: JobLink[] = [
-    ...(permissions.can.upload
-      ? [
-          {
-            to: '/upload' as const,
-            label: t('dashboard.jobs.upload'),
-            hint: t('dashboard.jobs.uploadHint'),
-          },
-        ]
-      : []),
-    {
-      to: '/repositories',
-      label: t('dashboard.jobs.setup'),
-      hint: t('dashboard.jobs.setupHint'),
-    },
-  ]
-  const run: JobLink[] = [
-    ...(permissions.hasArea('blobstores')
-      ? [
-          {
-            to: '/admin/blob-stores' as const,
-            label: t('dashboard.jobs.blobStores'),
-            hint: t('dashboard.jobs.blobStoresHint'),
-          },
-        ]
-      : []),
-    ...(permissions.isAdmin
-      ? [
-          {
-            to: '/admin/cleanup-policies' as const,
-            label: t('dashboard.jobs.cleanup'),
-            hint: t('dashboard.jobs.cleanupHint'),
-          },
-          {
-            to: '/admin/routing-rules' as const,
-            label: t('dashboard.jobs.routing'),
-            hint: t('dashboard.jobs.routingHint'),
-          },
-        ]
-      : []),
-    ...(permissions.hasArea('tokens')
-      ? [
-          {
-            to: '/admin/tokens' as const,
-            label: t('dashboard.jobs.tokens'),
-            hint: t('dashboard.jobs.tokensHint'),
-          },
-        ]
-      : []),
-    ...(permissions.hasArea('tasks')
-      ? [
-          {
-            to: '/admin/tasks' as const,
-            label: t('dashboard.jobs.tasks'),
-            hint: t('dashboard.jobs.tasksHint'),
-          },
-        ]
-      : []),
-    ...(permissions.hasArea('users')
-      ? [
-          {
-            to: '/admin/users' as const,
-            label: t('dashboard.jobs.users'),
-            hint: t('dashboard.jobs.usersHint'),
-          },
-        ]
-      : []),
-  ]
+  const events = summary.recent_activity
+  if (events === null) return <Missing summary={summary} title={t('dashboard.recentActivity')} />
+  return <ActivityBlock events={events} showAll={permissions.can.view_audit} />
+}
+
+function Overview({ summary, storage }: PartProps & { storage: RepositoryStorage | undefined }) {
   return (
-    <section
-      aria-labelledby="engineer-jobs"
-      className="mb-8 rounded-xl border border-border bg-card p-5 md:p-6"
-    >
-      <h2 id="engineer-jobs" className="text-base font-semibold">
-        {t('dashboard.jobs.title')}
-      </h2>
-      <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{t('dashboard.jobs.lead')}</p>
-      <div className="mt-4 grid gap-6 md:grid-cols-3">
-        <JobGroup title={t('dashboard.jobs.find')} jobs={find} />
-        <JobGroup title={t('dashboard.jobs.publish')} jobs={publish} />
-        <JobGroup title={t('dashboard.jobs.run')} jobs={run} />
+    <div className="flex flex-col gap-10">
+      <div className="flex flex-col gap-4">
+        <Notices summary={summary} />
+        <StateStrip summary={summary} />
       </div>
-    </section>
+      <div className="flex flex-wrap gap-10">
+        <div className={MAIN_COLUMN}>
+          <FormatBlock byFormat={summary.repositories.by_format} storage={storage} />
+        </div>
+        {/* Without a side part the column is gone, and the formats take the whole width. */}
+        <div className={`${SIDE_COLUMN} flex flex-col gap-10 empty:hidden`}>
+          {summary.storage ? (
+            <BlobStoresBlock stores={summary.storage} />
+          ) : (
+            <Missing summary={summary} title={t('dashboard.storage')} />
+          )}
+          <SetupPart summary={summary} />
+        </div>
+      </div>
+      <FailedRunsPart summary={summary} />
+      <ActivityPart summary={summary} />
+      <Shortcuts />
+    </div>
+  )
+}
+
+/** The shape of the page while the summary loads: the state strip and the two columns. */
+function OverviewSkeleton({ visible }: { visible: boolean }) {
+  return (
+    <div aria-busy="true" className="flex min-h-48 flex-col gap-10">
+      {visible ? (
+        <>
+          <Skeleton className="h-32" />
+          <div className="flex flex-wrap gap-10">
+            <Skeleton className={`h-96 ${MAIN_COLUMN}`} />
+            <Skeleton className={`h-96 ${SIDE_COLUMN}`} />
+          </div>
+        </>
+      ) : null}
+    </div>
   )
 }
 
@@ -239,23 +156,17 @@ function QuickActions() {
 
 export function DashboardPage() {
   const { data, isPending, error, refetch } = useQuery(dashboardQuery)
+  // Asked for next to the summary, not after it. Its failure is not an error of this page: the
+  // format block then works from the counts of the summary.
+  const { data: storage } = useQuery(repositoryStorageQuery)
   const showSkeleton = useDelayedFlag(isPending, 150)
   const permissions = usePermissions()
   return (
     <>
       <PageHeader
         title={t('pages.home')}
-        description={t('dashboard.description')}
         actions={permissions.authenticated ? <QuickActions /> : undefined}
       />
-      {data?.public_only ? (
-        <Alert variant="info" className="mb-4">
-          {t('dashboard.publicOnly')}{' '}
-          <Link to="/login" className="font-medium underline underline-offset-2">
-            {t('shell.userMenu.signIn')}
-          </Link>
-        </Alert>
-      ) : null}
       {error && !data ? (
         <ErrorPanel
           error={error}
@@ -263,20 +174,9 @@ export function DashboardPage() {
           title={t('dashboard.loadFailed')}
         />
       ) : data ? (
-        <>
-          <EngineerJobs />
-          <Summary summary={data} />
-        </>
+        <Overview summary={data} storage={storage} />
       ) : (
-        <div aria-busy="true" className="grid min-h-48 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {showSkeleton ? (
-            <>
-              <Skeleton className="h-48" />
-              <Skeleton className="h-48" />
-              <Skeleton className="h-48" />
-            </>
-          ) : null}
-        </div>
+        <OverviewSkeleton visible={showSkeleton} />
       )}
     </>
   )

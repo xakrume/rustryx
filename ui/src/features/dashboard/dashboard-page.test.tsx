@@ -2,27 +2,8 @@ import { configure, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
-import type { components } from '@/api/schema'
-import { repositories } from '@/mocks/store'
-import { renderApp } from '@/test/utils'
-
-type Summary = components['schemas']['DashboardSummary']
-
-const UNAVAILABLE = 'This part could not be loaded. The server log names the cause.'
-
-/** The summary of an administrator on a node where every widget was read. */
-const HEALTHY: Summary = {
-  public_only: false,
-  repositories: { total: 2, offline: 0, by_format: { npm: 2 }, by_type: { hosted: 2 } },
-  storage: [{ blob_store: 'fast', used_bytes: 1, quota_bytes: null, health: 'ok' }],
-  recent_activity: [],
-  failed_tasks: [],
-  setup_checklist: [{ id: 'create_token', done: false, link: '/me/tokens' }],
-  degraded: false,
-}
-
-const answer = (summary: Partial<Summary>) =>
-  http.get('/api/v1/dashboard/summary', () => HttpResponse.json({ ...HEALTHY, ...summary }))
+import { expectNoA11yViolations, renderApp } from '@/test/utils'
+import { answer, FAILED_RUN, FOR_A_DEVELOPER, UNAVAILABLE } from './summary-fixture'
 
 // The first renders of a file are slow when many test files run at once.
 configure({ asyncUtilTimeout: 10_000 })
@@ -32,31 +13,30 @@ describe('dashboard', () => {
     renderApp('/')
     expect(await screen.findByText(/You see public repositories only/)).toBeInTheDocument()
     const main = within(screen.getByRole('main'))
-    expect(await main.findByRole('heading', { name: 'Repositories' })).toBeInTheDocument()
-    expect(main.queryByRole('heading', { name: 'Storage' })).not.toBeInTheDocument()
+    expect(await main.findByRole('heading', { name: 'Content by format' })).toBeInTheDocument()
+    expect(main.queryByRole('heading', { name: 'Blob stores' })).not.toBeInTheDocument()
     expect(main.queryByRole('heading', { name: 'Recent activity' })).not.toBeInTheDocument()
-  })
-
-  it('must_not_count_a_repository_closed_to_anonymous_callers_for_an_anonymous_visitor', async () => {
-    const open = repositories.filter((r) => r.allow_anonymous).length
-    expect(open).toBeLessThan(repositories.length)
-    renderApp('/')
-    const main = within(await screen.findByRole('main'))
-    expect(await main.findByRole('link', { name: `${open} repositories` })).toBeInTheDocument()
+    expect(main.queryByRole('region', { name: 'Shortcuts' })).not.toBeInTheDocument()
   })
 
   it('shows an administrator storage, setup steps and recent activity', async () => {
     renderApp('/', { user: 'admin' })
-    // The navigation has headings of its own ("Storage"), so look inside the page.
     const main = within(await screen.findByRole('main'))
-    expect(await main.findByRole('heading', { name: 'Storage' })).toBeInTheDocument()
+    expect(await main.findByRole('heading', { name: 'Blob stores' })).toBeInTheDocument()
     expect(main.getByText('Degraded')).toBeInTheDocument()
+    expect(main.getByRole('link', { name: 'Manage' })).toHaveAttribute('href', '/admin/blob-stores')
+    expect(main.getByText('3 of 4 done')).toBeInTheDocument()
     expect(main.getByRole('link', { name: 'Create an access token' })).toHaveAttribute(
       'href',
       '/me/tokens',
     )
-    expect(main.getByRole('heading', { name: 'Engineer tasks' })).toBeInTheDocument()
-    expect(main.getByRole('link', { name: 'Routing rules' })).toHaveAttribute(
+    const shortcuts = within(main.getByRole('region', { name: 'Shortcuts' }))
+    expect(shortcuts.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
+      'Find',
+      'Publish',
+      'Run',
+    ])
+    expect(shortcuts.getByRole('link', { name: 'Routing rules' })).toHaveAttribute(
       'href',
       '/admin/routing-rules',
     )
@@ -114,6 +94,8 @@ describe('dashboard', () => {
       await main.findByRole('link', { name: 'Search packages and images' }),
     ).toBeInTheDocument()
     expect(main.queryByRole('link', { name: 'Routing rules' })).not.toBeInTheDocument()
+    // Nothing to run for a developer, so the group is not there either.
+    expect(main.queryByRole('heading', { name: 'Run' })).not.toBeInTheDocument()
     expect(main.queryByRole('link', { name: 'View audit log' })).not.toBeInTheDocument()
   })
 
@@ -128,35 +110,12 @@ describe('dashboard', () => {
     renderApp('/', {
       user: 'admin',
       overrides: [
-        http.get('/api/v1/dashboard/summary', () =>
-          HttpResponse.json({
-            public_only: false,
-            repositories: { total: 2, offline: 0, by_format: { npm: 2 }, by_type: { hosted: 2 } },
-            storage: [{ blob_store: 'fast', used_bytes: 95, quota_bytes: 100, health: 'ok' }],
-            recent_activity: [],
-            failed_tasks: [
-              {
-                id: '0192f6c4-5a1e-7000-8000-00000000008d',
-                task_id: '0192f6c4-5a1e-7000-8000-000000000097',
-                status: 'failed',
-                dry_run: false,
-                trigger: 'schedule',
-                triggered_by: null,
-                node: 'rustryx-0',
-                queued_at: '2026-10-24T09:00:00Z',
-                started_at: null,
-                finished_at: '2026-10-24T09:01:00Z',
-                duration_ms: null,
-                summary: {},
-                error_code: 'blob_store_unavailable',
-                log_available: false,
-                log_expires_at: null,
-              },
-            ],
-            setup_checklist: [],
-            degraded: true,
-          }),
-        ),
+        answer({
+          storage: [{ blob_store: 'fast', used_bytes: 95, quota_bytes: 100, health: 'ok' }],
+          failed_tasks: [FAILED_RUN],
+          setup_checklist: [],
+          degraded: true,
+        }),
       ],
     })
     const main = within(await screen.findByRole('main'))
@@ -167,7 +126,7 @@ describe('dashboard', () => {
       'href',
       '/admin/system/status',
     )
-    expect(main.getByRole('heading', { name: 'Failed tasks' })).toBeInTheDocument()
+    expect(main.getByRole('heading', { name: 'Failed task runs' })).toBeInTheDocument()
     expect(main.getByText('blob_store_unavailable')).toBeInTheDocument()
     expect(main.getByRole('progressbar', { name: 'Usage of fast' })).toHaveAttribute(
       'aria-valuenow',
@@ -176,11 +135,25 @@ describe('dashboard', () => {
     expect(main.getByText(/\(95%\)/)).toBeInTheDocument()
   })
 
+  it('must_not_show_a_list_of_failed_runs_when_there_are_none', async () => {
+    renderApp('/', { user: 'admin', overrides: [answer({ failed_tasks: [] })] })
+    const main = within(await screen.findByRole('main'))
+    expect(await main.findByRole('heading', { name: 'Recent activity' })).toBeInTheDocument()
+    expect(main.queryByRole('heading', { name: 'Failed task runs' })).not.toBeInTheDocument()
+  })
+
+  it('has no accessibility violations with every part on the page', async () => {
+    renderApp('/', { user: 'admin', overrides: [answer({ failed_tasks: [FAILED_RUN] })] })
+    const main = await screen.findByRole('main')
+    await within(main).findByRole('heading', { name: 'Failed task runs' })
+    await expectNoA11yViolations(main)
+  })
+
   it.each([
-    ['Storage', { storage: null }],
-    ['Setup checklist', { setup_checklist: null }],
+    ['Blob stores', { storage: null }],
+    ['Setup', { setup_checklist: null }],
     ['Recent activity', { recent_activity: null }],
-  ] as const)('says that %s could not be loaded and keeps the other cards', async (name, lost) => {
+  ] as const)('says that %s could not be loaded and keeps the other parts', async (name, lost) => {
     renderApp('/', { user: 'admin', overrides: [answer({ ...lost, degraded: true })] })
     const main = within(await screen.findByRole('main'))
     expect(
@@ -189,37 +162,33 @@ describe('dashboard', () => {
     expect(main.getAllByText(UNAVAILABLE)).toHaveLength(1)
     expect(main.queryByText('No recent activity.') === null).toBe(name === 'Recent activity')
     expect(main.getByRole('link', { name: '2 repositories' })).toBeInTheDocument()
-    // One heading each: the failed card carries its own title, not that of a neighbour.
-    for (const other of ['Storage', 'Setup checklist', 'Recent activity']) {
+    // One heading each: the failed part carries its own title, not that of a neighbour.
+    for (const other of ['Blob stores', 'Setup', 'Recent activity']) {
       expect(main.getByRole('heading', { name: other })).toBeInTheDocument()
     }
   })
 
-  it('must_not_call_a_card_the_caller_may_not_see_failed', async () => {
-    renderApp('/', {
-      user: 'alice',
-      overrides: [
-        answer({
-          storage: null,
-          recent_activity: null,
-          failed_tasks: null,
-          setup_checklist: null,
-          degraded: null,
-        }),
-      ],
-    })
+  it('must_not_call_a_part_the_caller_may_not_see_failed', async () => {
+    renderApp('/', { user: 'alice', overrides: [answer(FOR_A_DEVELOPER)] })
     const main = within(await screen.findByRole('main'))
     expect(await main.findByRole('link', { name: '2 repositories' })).toBeInTheDocument()
     expect(main.queryByText(UNAVAILABLE)).not.toBeInTheDocument()
-    expect(main.queryByRole('heading', { name: 'Storage' })).not.toBeInTheDocument()
+    expect(main.queryByRole('heading', { name: 'Blob stores' })).not.toBeInTheDocument()
     expect(main.queryByRole('heading', { name: 'Recent activity' })).not.toBeInTheDocument()
+  })
+
+  it('must_not_mark_a_store_healthy_when_nothing_is_reported_wrong', async () => {
+    renderApp('/', { user: 'admin', overrides: [answer({})] })
+    const main = within(await screen.findByRole('main'))
+    expect(await main.findByText('fast')).toBeInTheDocument()
+    expect(main.queryByText('Healthy')).not.toBeInTheDocument()
   })
 
   it('must_not_show_a_finished_checklist_as_failed', async () => {
     renderApp('/', { user: 'admin', overrides: [answer({ setup_checklist: [] })] })
     const main = within(await screen.findByRole('main'))
-    expect(await main.findByRole('heading', { name: 'Storage' })).toBeInTheDocument()
-    expect(main.queryByRole('heading', { name: 'Setup checklist' })).not.toBeInTheDocument()
+    expect(await main.findByRole('heading', { name: 'Blob stores' })).toBeInTheDocument()
+    expect(main.queryByRole('heading', { name: 'Setup' })).not.toBeInTheDocument()
     expect(main.queryByText(UNAVAILABLE)).not.toBeInTheDocument()
   })
 })
