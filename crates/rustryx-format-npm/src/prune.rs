@@ -16,7 +16,7 @@ use rustryx_format_core::FormatError;
 use semver::Version;
 
 use crate::blocking::Blocking;
-use crate::docstore::{Attempt, DocStore, MAX_ATTEMPTS, too_many_writers};
+use crate::docstore::{Attempt, DocStore, MAX_ATTEMPTS, Reason, too_many_writers};
 use crate::packument::Packument;
 
 impl DocStore<'_> {
@@ -61,7 +61,7 @@ impl DocStore<'_> {
             if bytes.len() as u64 > max_bytes {
                 return Err(FormatError::PayloadTooLarge { limit: max_bytes });
             }
-            match self.store_after(Some(current), bytes).await? {
+            match self.store_after(&read, bytes, Reason::Removal).await? {
                 // Whoever removed the document removed versions this write brought back, and
                 // which ones is not known here.
                 Attempt::Stored {

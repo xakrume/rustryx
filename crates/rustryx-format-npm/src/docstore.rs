@@ -18,8 +18,10 @@
 //!
 //! Older generations are deleted after a successful write, on a best effort basis: a refused or
 //! failed delete leaves a stale generation behind that readers ignore, because the highest number
-//! wins. The cost of the scheme is one asset listing per read, and one extra blob per change until
-//! the garbage collector removes the replaced ones.
+//! wins. The next write tries those again before it stores anything, because the quota gives it
+//! the room of the current document only when nothing older is left. The cost of the scheme is one
+//! asset listing per read, and one extra blob per change until the garbage collector removes the
+//! replaced ones.
 //!
 //! How versions leave a document, and the document with the last of them, is in `prune.rs`.
 
@@ -27,6 +29,7 @@ use std::sync::Arc;
 
 use axum_core::body::Body;
 use bytes::Bytes;
+use rustryx_core::ids::AssetId;
 use rustryx_core::model::Asset;
 use rustryx_core::ports::{BlobKey, PageRequest};
 use rustryx_format_core::stream::collect_bounded;
@@ -156,13 +159,23 @@ impl<'a> DocStore<'a> {
             .map_err(|error| FormatError::internal(format!("reading a package document: {error}")))
     }
 
-    async fn write(&self, generation: u64, bytes: Vec<u8>) -> Result<(), FormatError> {
+    /// Writes a generation. `replaces` is the one that goes afterwards: the quota gives its room
+    /// to this one.
+    async fn write(
+        &self,
+        generation: u64,
+        bytes: Vec<u8>,
+        reason: Reason,
+        replaces: Option<AssetId>,
+    ) -> Result<(), FormatError> {
         let path = NormalizedPath::parse(&generation_path(self.package, generation))?;
         let mut spec = UploadSpec::new(path);
         spec.content_type = Some("application/json".to_owned());
         spec.content_length = Some(bytes.len() as u64);
         // Create-only is the compare and set of the whole scheme.
         spec.overwrite = OverwriteRule::Never;
+        spec.replaces = replaces;
+        spec.after_removal = reason == Reason::Removal;
         self.cx
             .hosted()
             .upload(spec, Body::from(Bytes::from(bytes)))
@@ -208,16 +221,48 @@ impl<'a> DocStore<'a> {
         })
     }
 
-    /// Writes `bytes` as the generation after `base` and settles it.
+    /// The document whose room the quota may give to the next one: the last of `read`, which
+    /// [`Self::settle`] deletes after the write.
+    ///
+    /// Only when nothing older is left. An older generation means that a delete failed. Where
+    /// deletes are refused for good (a hold, an immutability rule) every change would leave one
+    /// more document behind, and the quota would not stop it, because each is no larger than the
+    /// one it names. So the older ones go first, and if they cannot, the write has to fit as it
+    /// is: a package passes a full quota by one document at most.
+    async fn making_room(&self, read: &[StoredDocument]) -> Option<AssetId> {
+        let (base, older) = read.split_last()?;
+        match self.remove(older).await {
+            Ok(()) => Some(base.asset.id),
+            Err(error) => {
+                tracing::warn!(%error, package = %self.package, "an old package document cannot be deleted, the next one gets no room for the one it replaces");
+                None
+            }
+        }
+    }
+
+    /// Whether the current document is another one than `base`.
+    async fn moved_on(&self, base: Option<&StoredDocument>) -> Result<bool, FormatError> {
+        let current = self.latest().await?.map(|document| document.asset.id);
+        Ok(current != base.map(|document| document.asset.id))
+    }
+
+    /// Writes `bytes` as the generation after the last of `read`, which are all generations of a
+    /// listing, and settles it.
     pub(crate) async fn store_after(
         &self,
-        base: Option<&StoredDocument>,
+        read: &[StoredDocument],
         bytes: Vec<u8>,
+        reason: Reason,
     ) -> Result<Attempt, FormatError> {
+        let base = read.last();
         let next = base.map_or(0, |document| document.generation) + 1;
-        let attempt = match self.write(next, bytes).await {
+        let replaces = self.making_room(read).await;
+        let attempt = match self.write(next, bytes, reason, replaces).await {
             Ok(()) => self.settle(next, base).await?,
             Err(FormatError::Conflict(_)) => Attempt::Lost,
+            // Once another writer has replaced the base, its room is gone or taken: that is the
+            // race lost, and says nothing about the change on top of the current document.
+            Err(FormatError::QuotaExceeded) if self.moved_on(base).await? => Attempt::Lost,
             Err(other) => return Err(other),
         };
         if !matches!(attempt, Attempt::Stored { current: true, .. }) {
@@ -318,8 +363,8 @@ impl<'a> DocStore<'a> {
         // True once a generation was written on top of one that had been removed.
         let mut repair = false;
         for _ in 0..MAX_ATTEMPTS {
-            let current = self.latest().await?;
-            let (bytes, current_digest) = self.content(current.as_ref(), max_bytes).await?;
+            let read = self.generations().await?;
+            let (bytes, current_digest) = self.content(read.last(), max_bytes).await?;
             let (outcome, stored) = self
                 .apply(blocking, bytes, Arc::clone(&change), applied_before)
                 .await?;
@@ -337,7 +382,7 @@ impl<'a> DocStore<'a> {
             if let Attempt::Stored {
                 current,
                 base_removed,
-            } = self.store_after(current.as_ref(), stored).await?
+            } = self.store_after(&read, stored, Reason::Change).await?
             {
                 repair |= base_removed;
                 if current {
@@ -419,6 +464,15 @@ impl<'a> DocStore<'a> {
             );
         }
     }
+}
+
+/// Why a generation is written. A full blob store takes a removal only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reason {
+    /// A client changes the document: a publish, a tag, a deprecation.
+    Change,
+    /// Versions whose content is gone leave the document.
+    Removal,
 }
 
 /// How the attempt to store the next generation ended.

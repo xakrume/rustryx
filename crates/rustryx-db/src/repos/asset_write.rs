@@ -52,12 +52,51 @@ struct Switch<'a> {
     created_by: Option<Uuid>,
     blob_id: Uuid,
     blob_size: i64,
+    /// `WriteOptions::replaces`.
+    replaces: Option<Uuid>,
 }
 
 /// An asset row that was created or switched.
 struct Switched {
     asset_id: Uuid,
     replaced_blob: Option<Uuid>,
+}
+
+/// Distinct blob bytes of a quota scope after the switch, read by one statement.
+#[derive(Debug, Clone, Copy, sqlx::FromRow)]
+struct ScopeBytes {
+    /// What the scope references.
+    used: i64,
+    /// The same without the asset of `WriteOptions::replaces`: what is left once the caller has
+    /// deleted it, and so what the limit applies to.
+    counted: i64,
+}
+
+impl ScopeBytes {
+    /// The refusal of a write that added `added` bytes to `used`, if the limit has one.
+    ///
+    /// The room of the replaced asset comes off the growth as well, so a write no larger than
+    /// that asset passes a scope that is over its limit already. The refusal reports the usage
+    /// before the write and the growth that did not fit.
+    fn refusal(self, scope: QuotaScope, limit: i64, added: i64) -> Option<PolicyViolation> {
+        let credit = self.used - self.counted;
+        let growth = added - credit;
+        if growth <= 0 || self.counted <= limit {
+            return None;
+        }
+        Some(PolicyViolation::QuotaExceeded(QuotaExceeded {
+            scope,
+            limit_bytes: u64::try_from(limit).unwrap_or(0),
+            used_bytes: u64::try_from(self.used - added).unwrap_or(0),
+            requested_bytes: u64::try_from(growth).unwrap_or(0),
+        }))
+    }
+}
+
+/// The asset the quota sums leave out. Never the one the write itself switched: its content is
+/// the new blob by now, and without it any size would pass.
+fn left_out(spec: &Switch<'_>, switched: &Switched) -> Option<Uuid> {
+    spec.replaces.filter(|id| *id != switched.asset_id)
 }
 
 /// Locks the repository row and applies the checks that do not depend on the path.
@@ -292,8 +331,15 @@ async fn referenced_in_repository(
 /// counts once). The delta of this write is `+size` when no other asset of the repository
 /// holds the new blob, minus the old blob's size when the replaced blob has no holder left.
 /// A write that does not grow the repository (`delta <= 0`) is never refused, so an
-/// overquota repository can still be shrunk and an idempotent re-publish never fails. This is
-/// the phase 1 sum the design keeps as the authority until the counters of the lifecycle
+/// overquota repository can still be shrunk and an idempotent re-publish never fails.
+///
+/// The asset of `WriteOptions::replaces` is left out of the sum that is compared with the limit.
+/// Both sums come from one statement on purpose: under read committed a second one would see
+/// another snapshot, and a delete of the asset between the two would credit it twice. An id of
+/// another repository or of a deleted asset matches no row here, and a blob that another asset
+/// shares is still counted through that one.
+///
+/// This is the phase 1 sum the design keeps as the authority until the counters of the lifecycle
 /// stream are ready; the sum is a scan of the repository, which the advisory lock of
 /// [`lock_repository`] makes exact and which only repositories WITH a quota pay.
 async fn enforce_repository_quota(
@@ -322,28 +368,27 @@ async fn enforce_repository_quota(
     if delta <= 0 {
         return Ok(());
     }
-    let used_after: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(b.size_bytes), 0)::bigint FROM blobs b \
-         WHERE b.id IN (SELECT a.blob_id FROM assets a WHERE a.repository_id = $1)",
+    let bytes: ScopeBytes = sqlx::query_as(
+        "SELECT COALESCE(SUM(held.size_bytes), 0)::bigint AS used, \
+                COALESCE(SUM(held.size_bytes) FILTER (WHERE held.counted), 0)::bigint AS counted \
+         FROM (SELECT b.size_bytes, bool_or(a.id IS DISTINCT FROM $2) AS counted \
+               FROM assets a JOIN blobs b ON b.id = a.blob_id \
+               WHERE a.repository_id = $1 GROUP BY b.id) held",
     )
     .bind(repository_id.as_uuid())
+    .bind(left_out(spec, switched))
     .fetch_one(&mut *conn)
     .await
     .map_err(|e| map_mutation_err("sum repository usage", e))?;
-    if used_after <= quota {
-        return Ok(());
+    match bytes.refusal(QuotaScope::Repository(repository_id), quota, delta) {
+        Some(violation) => Err(violation.into()),
+        None => Ok(()),
     }
-    Err(PolicyViolation::QuotaExceeded(QuotaExceeded {
-        scope: QuotaScope::Repository(repository_id),
-        limit_bytes: u64::try_from(quota).unwrap_or(0),
-        used_bytes: u64::try_from(used_after - delta).unwrap_or(0),
-        requested_bytes: u64::try_from(delta).unwrap_or(0),
-    })
-    .into())
 }
 
 /// Project quota: distinct blobs of every repository in the project. A write that does not
-/// grow the project is kept, and the counter is set to the sum so headroom matches.
+/// grow the project is kept, and the counter is set to the sum so headroom matches: the real
+/// sum, with the asset of `WriteOptions::replaces`, which is still there.
 async fn enforce_project_quota(
     conn: &mut PgConnection,
     project_id: Uuid,
@@ -366,25 +411,10 @@ async fn enforce_project_quota(
             .map_err(|e| map_mutation_err("read replaced blob size", e))?;
         delta -= old_size;
     }
-    let used_after: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(b.size_bytes), 0)::bigint FROM blobs b \
-         WHERE b.id IN ( \
-             SELECT a.blob_id FROM assets a \
-             JOIN repositories r ON r.id = a.repository_id \
-             WHERE r.project_id = $1)",
-    )
-    .bind(project_id)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(|e| map_mutation_err("sum project usage", e))?;
-    if delta > 0 && used_after > quota {
-        return Err(PolicyViolation::QuotaExceeded(QuotaExceeded {
-            scope: QuotaScope::Project(ProjectId::from_uuid(project_id)),
-            limit_bytes: u64::try_from(quota).unwrap_or(0),
-            used_bytes: u64::try_from(used_after - delta).unwrap_or(0),
-            requested_bytes: u64::try_from(delta).unwrap_or(0),
-        })
-        .into());
+    let bytes = project_bytes(conn, project_id, spec, switched).await?;
+    let scope = QuotaScope::Project(ProjectId::from_uuid(project_id));
+    if let Some(violation) = bytes.refusal(scope, quota, delta) {
+        return Err(violation.into());
     }
     sqlx::query(
         "INSERT INTO quota_usage (scope_kind, scope_id, used_bytes, recounted_at) \
@@ -393,11 +423,37 @@ async fn enforce_project_quota(
             SET used_bytes = EXCLUDED.used_bytes, recounted_at = now()",
     )
     .bind(project_id)
-    .bind(used_after)
+    .bind(bytes.used)
     .execute(&mut *conn)
     .await
     .map_err(|e| map_mutation_err("update project quota usage", e))?;
     Ok(())
+}
+
+/// The bytes of a project after the switch. The asset of `WriteOptions::replaces` must be in the
+/// repository of the write, another repository of the project does not count.
+async fn project_bytes(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    spec: &Switch<'_>,
+    switched: &Switched,
+) -> Result<ScopeBytes, MutationError> {
+    sqlx::query_as(
+        "SELECT COALESCE(SUM(held.size_bytes), 0)::bigint AS used, \
+                COALESCE(SUM(held.size_bytes) FILTER (WHERE held.counted), 0)::bigint AS counted \
+         FROM (SELECT b.size_bytes, \
+                      bool_or((a.id = $2 AND a.repository_id = $3) IS NOT TRUE) AS counted \
+               FROM assets a \
+               JOIN repositories r ON r.id = a.repository_id \
+               JOIN blobs b ON b.id = a.blob_id \
+               WHERE r.project_id = $1 GROUP BY b.id) held",
+    )
+    .bind(project_id)
+    .bind(left_out(spec, switched))
+    .bind(spec.repository_id.as_uuid())
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|e| map_mutation_err("sum project usage", e))
 }
 
 async fn referenced_in_project(
@@ -490,6 +546,7 @@ pub(super) async fn publish(
         created_by: new.created_by.map(|u| u.as_uuid()),
         blob_id: new.blob.id.as_uuid(),
         blob_size,
+        replaces: options.replaces.map(|id| id.as_uuid()),
     };
     let switched = switch_asset(&mut tx, &guard, &spec, options.mode, None).await?;
     if let Some(quota) = guard.quota_bytes {
@@ -537,6 +594,7 @@ pub(super) async fn link(
         created_by: link.created_by.map(|u| u.as_uuid()),
         blob_id: link.blob_id.as_uuid(),
         blob_size,
+        replaces: options.replaces.map(|id| id.as_uuid()),
     };
     let switched = switch_asset(&mut tx, &guard, &spec, options.mode, Some(link.blob_id)).await?;
     if let Some(quota) = guard.quota_bytes {
@@ -579,6 +637,32 @@ pub(super) async fn delete_by_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_replaced_asset_comes_off_the_sum_and_off_the_growth() {
+        let scope = QuotaScope::Repository(RepositoryId::generate());
+        // (used after the write, the same without the replaced asset, limit, bytes added)
+        let refused = |used, counted, limit, added| {
+            let bytes = ScopeBytes { used, counted };
+            match bytes.refusal(scope, limit, added)? {
+                PolicyViolation::QuotaExceeded(over) if over.scope == scope => {
+                    Some((over.limit_bytes, over.used_bytes, over.requested_bytes))
+                }
+                _ => Some((0, 0, 0)),
+            }
+        };
+        assert_eq!(refused(100, 100, 100, 40), None);
+        assert_eq!(refused(101, 101, 100, 41), Some((100, 60, 41)));
+        // An asset of 40 bytes is replaced by one of 40, then by one of 41.
+        assert_eq!(refused(140, 100, 100, 40), None);
+        assert_eq!(refused(141, 101, 100, 41), Some((100, 100, 1)));
+        // Over the limit already: no growth passes, growth does not.
+        assert_eq!(refused(140, 100, 10, 40), None);
+        assert_eq!(refused(141, 101, 10, 41), Some((10, 100, 1)));
+        // Nothing added, or nothing left out.
+        assert_eq!(refused(100, 60, 10, 0), None);
+        assert_eq!(refused(100, 100, 10, 0), None);
+    }
 
     #[test]
     fn policy_matrix() {
