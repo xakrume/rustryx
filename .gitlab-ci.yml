@@ -288,6 +288,29 @@ coverage-gate:
 # it needs a runner whose Docker daemon publishes ports on the job's own localhost:
 # a shell executor with docker compose, python3 and curl. Docker-in-docker does not
 # fit (its ports are on the `docker` host). The tag is a CI/CD variable.
+# Real format clients against a node built in this job. A missing client fails
+# the job. The runner disk is shared with `test` and the image builds.
+client-scenarios:
+  stage: test
+  image: $RUST_IMAGE
+  interruptible: true
+  resource_group: runner-disk
+  cache: *rust-cache
+  variables:
+    DOCKER_HOST: unix:///var/run/docker.sock
+    RUSTRYX_IT_NETWORK: bridge
+  script:
+    - rustup toolchain install --profile minimal
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates python3 docker.io tar gzip xz-utils >/dev/null
+    - ci/run-client-scenarios.sh
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - client-scenarios-report.txt
+      - oci-conformance-failed.txt
+      - oci-conformance/
+
 fixtures:
   stage: test
   image: $DOCKER_CLI_IMAGE
@@ -611,6 +634,7 @@ publish:
   needs:
     - job: lint
     - job: test
+    - job: client-scenarios
     - job: fixtures
     - job: cargo-deny
     - job: image-security

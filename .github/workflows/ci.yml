@@ -297,6 +297,32 @@ jobs:
   # (README 8.6): groups and audience in the token, membership change, LDAP bind
   # with the right and with an empty password. Blocking: it checks files of this
   # repository only, so a failure is always a real change.
+  client-scenarios:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Real clients against a built node
+        run: ci/run-client-scenarios.sh
+      - name: Save the client report and failed OCI checks
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client-scenarios
+          path: |
+            client-scenarios-report.txt
+            oci-conformance-failed.txt
+            oci-conformance/
+          if-no-files-found: warn
+          retention-days: 30
+
   fixtures:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -627,7 +653,7 @@ jobs:
   # sha-<short>-<variant>, both immutable here: an existing tag that points at a
   # different digest fails the job. `latest` is never written, a guard enforces it.
   publish:
-    needs: [meta, lint, ui, test, fixtures, code-security, build, image-security]
+    needs: [meta, lint, ui, test, client-scenarios, fixtures, code-security, build, image-security]
     if: needs.meta.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20

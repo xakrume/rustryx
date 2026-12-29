@@ -13,7 +13,9 @@
 //! * **Authorization per member.** The caller needs rights on the group (checked by
 //!   the engine) *and* on each member whose data is returned. A member the caller
 //!   may not read is skipped silently, so its content cannot leak through the
-//!   group, and its existence is indistinguishable from a 404.
+//!   group, and its existence is indistinguishable from a 404. Token scopes were
+//!   already applied to the repository the client addressed. They are not applied
+//!   again to a member: a registry token names that group, not the members behind it.
 //! * **A member's 404 is discarded**, and so are its 401 and 403: a group never
 //!   forwards a member's (or an upstream's) authentication errors.
 //! * **A member's 5xx is skipped but remembered.** If no member has the content and
@@ -229,7 +231,17 @@ impl<'a> GroupPipeline<'a> {
         } else {
             Action::Read
         };
-        match cx.ports().rbac.check(principal, action, &resource).await {
+        // The engine already required the token to cover the group. A registry
+        // bearer is scoped to that group, so checking the same scopes against a
+        // member would hide every member and turn a permitted pull into a 404.
+        let mut member_principal = principal.clone();
+        member_principal.token_scopes = None;
+        match cx
+            .ports()
+            .rbac
+            .check(&member_principal, action, &resource)
+            .await
+        {
             Ok(Decision::Allow) => Ok(true),
             Ok(Decision::Deny) => {
                 metrics::group_member_skipped("denied");

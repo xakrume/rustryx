@@ -153,6 +153,26 @@ async fn must_not_leak_data_through_group_without_member_rights() {
 }
 
 #[tokio::test]
+async fn a_token_scoped_to_the_group_still_reads_a_member() {
+    let Fixture {
+        world,
+        internal,
+        group,
+        ..
+    } = fixture().await;
+    world
+        .put(&internal, "lib/a.bin", &principal("alice"), SECRET)
+        .await;
+    // A registry bearer is scoped to the repository the client addressed. The
+    // member check must use the caller's rights on the member, not that scope.
+    let mut scoped = principal("alice");
+    scoped.token_scopes = Some(vec!["repo:all:read".into(), "repo:all:browse".into()]);
+    let response = world.get(&group, "lib/a.bin", &scoped).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(&body_bytes(response).await[..], SECRET);
+}
+
+#[tokio::test]
 async fn rights_on_a_member_alone_do_not_open_the_group() {
     let Fixture {
         world,

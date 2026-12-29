@@ -61,6 +61,7 @@ are never cancelled: cancelling one could leave a tag without an image.
 | `architecture` | `easement check` (full on `main`, `--diff origin/main` on pull requests) | blocking |
 | `test` | unit tests and in-process integration tests (nextest under llvm-cov), doc tests, JUnit, Cobertura. Docker/testcontainers tests are excluded | blocking |
 | `test`, coverage step | 80% workspace, 90% for `rustryx-auth`, `rustryx-rbac` and the format parser crates, no drop against main | observation |
+| `client-scenarios` | real `mvn`, `npm`, `pip`, `helm`, `dart pub` and `skopeo` against a built node; OCI distribution-spec suite; failed checks saved as an artifact | blocking |
 | `fixtures` | `ci/verify-fixtures.sh`: realm and LDIF behave as README 8.6 needs | blocking |
 | `code-security`, every step | exceptions record, `cargo deny`, deny.toml negative tests, `cargo audit` (high and above), gitleaks, Trivy on `Cargo.lock`, SBOM not empty | observation |
 | `semgrep` | `p/rust`, only when the repository variable `ENABLE_SEMGREP` is `true` | observation |
@@ -139,7 +140,8 @@ including a test for each "must not".
 | `check-gitlab-ci.py` | every stage used is declared, `allow_failure` only with the marker |
 | `check-toolchain-pin.sh` | compiler version and every `FROM` digest agree across files |
 | `release-check.sh` | tag, workspace version, `Chart.yaml` version and `appVersion` are equal |
-| `install-tool.sh`, `tools.lock` | installs hadolint, actionlint, gitleaks, trivy, cosign after a SHA-256 check |
+| `install-tool.sh`, `install-client.sh`, `tools.lock` | installs pinned CI tools and format clients after a SHA-256 check |
+| `run-client-scenarios.sh`, `client-scenarios.py` | builds a node and runs the real format clients; a missing client fails the job |
 | `test-image.sh`, `check-image-labels.sh` | image acceptance: user, labels, no shell, read-only root, linkage |
 | `verify-fixtures.sh`, `keycloak_checks.py` | boots the compose stack and checks the shared fixtures |
 | `tests/deny-negative.sh` | `deny.toml` rejects a GPL crate, a git dependency and `openssl-sys` |
@@ -334,7 +336,9 @@ are releases older than two weeks at the time of writing.
 | `slsa-framework/slsa-github-generator` | v2.1.0, **by tag**, required by the generator |
 
 Not installed by an action, pinned by SHA-256 in `ci/tools.lock`: hadolint,
-actionlint, gitleaks (and trivy, cosign for GitLab). Python tools: hash-pinned in
+actionlint, gitleaks (and trivy, cosign for GitLab), and the format clients of
+`client-scenarios` (Maven, the Temurin JRE, Helm, Node, the standalone Python,
+the Dart SDK, skopeo, Go and the distribution-spec source). Python tools: hash-pinned in
 `ci/requirements-lint.txt`. Container images (Semgrep, Docker, Alpine, Node 22 for
 the GitLab `ui` job, builders, distroless) by digest. To update, take the
 Dependabot pull request or repeat the resolution by hand and run
@@ -358,6 +362,7 @@ no second, shorter pipeline.
 | `ui` | lint | typecheck, lint, unit tests, production UI build |
 | `test` | test | workspace tests, including Docker integration tests (`RUSTRYX_IT=1`) |
 | `coverage-gate` | test | coverage report (observation until the marker is removed) |
+| `client-scenarios` | test | real format clients against a built node; failed OCI conformance checks are an artifact |
 | `fixtures` | test | compose fixtures through the runner's container socket |
 | `cargo-audit` | code-security | Rust advisories |
 | `cargo-deny` | code-security | licences and bans |
