@@ -89,7 +89,7 @@ async fn must_not_let_one_address_try_a_password_on_many_accounts() {
     assert_eq!(events.len(), 10, "no attempt was made, so none is recorded");
     assert!(events.iter().all(|e| e.kind == AuditKind::LoginFailure));
 
-    // The rule: a body has nothing the guard could remember as a good credential, so a correct
+    // The rule: a login remembers no password as a good one, so a correct
     // password from this address waits for the refill as well.
     assert_refused(&call(&env.router, login(CLIENT, "alice", RIGHT, &[])).await);
     assert_eq!(env.auth.authentications(), 10);

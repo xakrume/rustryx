@@ -39,7 +39,7 @@ async fn must_not_let_one_address_try_a_password_on_many_accounts() {
     let failures = with_action(&rows, "auth.login");
     assert_eq!(failures.len(), 10, "no attempt, no row: {rows:?}");
 
-    // The rule: a body has nothing the guard could remember as a good credential, so a correct
+    // The rule: a login remembers no password as a good one, so a correct
     // password from this address waits for the refill as well.
     assert_rate_limited(&node.login("alice", ALICE_PASSWORD, None).await);
     assert_eq!(chain.passwords(), 10);

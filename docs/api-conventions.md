@@ -360,7 +360,7 @@ Every error response, from every layer (router, authentication, extractors, hand
 | `invalid_query` | 400 | api | A query parameter is malformed, out of range, or unknown. |
 | `invalid_selector` | 400 | contract | A content selector expression does not compile (`details.compile_errors` with the offset, `details.fields` for `/expression`). |
 | `kind_not_local` | 400 | server | Hardlink deduplication was asked for a blob store that is not local. |
-| `oidc_callback_invalid` | 400 | contract | The OIDC callback cookie, state or ID token is invalid or expired. |
+| `oidc_callback_invalid` | 400 | contract | The OIDC callback cookie, state or ID token is invalid or expired, or the sessions of the account were ended during the callback. |
 | `query_too_short` | 400 | contract | A search term is shorter than the minimum prefix (`details.min_prefix`). |
 | `range_too_large` | 400 | contract | A time range exceeds the maximum the endpoint serves (`details.max_days`). |
 | `unsupported_sort` | 400 | contract | `sort` names a field the endpoint cannot order by. |
@@ -563,7 +563,7 @@ Keycloak authorization code with PKCE S256, confidential client `rustryx-ui`, re
 5. The node issues the internal JWT into `__Host-rustryx_session`, sets `__Host-rustryx_csrf`, clears the state cookie and answers 302 to `return_to`.
 6. The SPA calls `GET /auth/session` and `GET /me`.
 
-Callback failures: for a browser (`Accept` prefers `text/html`) every failure is a 302 to `/login?error=<code>&request_id=<id>` so the user sees the login page and not JSON; other callers get the envelope. Mapping: bad cookie, state or ID token is 400 `oidc_callback_invalid`; Keycloak refused the code 401 `invalid_credentials`; Keycloak down 503 `identity_provider_unavailable`; no role 403 `forbidden`; name clash 409 `username_conflict`. Offline tokens and `offline_access` are never requested.
+Callback failures: for a browser (`Accept` prefers `text/html`) every failure is a 302 to `/login?error=<code>&request_id=<id>` so the user sees the login page and not JSON; other callers get the envelope. Mapping: bad cookie, state or ID token is 400 `oidc_callback_invalid`; Keycloak refused the code 401 `invalid_credentials`; Keycloak down 503 `identity_provider_unavailable`; no role 403 `forbidden`; name clash 409 `username_conflict`. When the sessions of the account were ended while the callback was running (sign out everywhere), it is 400 `oidc_callback_invalid` as well: it is recorded as `login_failure` with `detail.reason` = `sessions_ended`, and the user can start the sign-in again. The time that counts is the start of the callback, not of the redirect to Keycloak. When the store cannot say whether they ended, it is 503 `store_unavailable`. Offline tokens and `offline_access` are never requested.
 
 Logout: `POST /api/v1/auth/logout` revokes `tid`, clears both cookies and returns `redirect_url` (the Keycloak end session URL when RP-initiated logout is configured, else null). Back-channel logout is not part of phase 1.
 

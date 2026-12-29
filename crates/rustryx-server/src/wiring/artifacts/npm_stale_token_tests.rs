@@ -62,6 +62,15 @@ struct Switched {
     switch: Arc<Chain>,
 }
 
+/// `chain` behind the switches of `switch`.
+pub(super) fn switched(
+    chain: Arc<dyn Authenticator>,
+    switch: &Arc<Chain>,
+) -> Arc<dyn Authenticator> {
+    let switch = Arc::clone(switch);
+    Arc::new(Switched { chain, switch })
+}
+
 #[async_trait]
 impl Authenticator for Switched {
     async fn authenticate(
@@ -110,7 +119,7 @@ pub(super) async fn node_with(mut config: AppConfig, anonymous: bool) -> (Node, 
         let switch = Arc::clone(&switch);
         Box::new(move |chain, rbac| {
             let components = Components {
-                authenticator: Some(Arc::new(Switched { chain, switch })),
+                authenticator: Some(switched(chain, &switch)),
                 rbac: Some(rbac),
                 ..Components::not_wired()
             };
@@ -489,9 +498,9 @@ async fn must_not_ignore_a_token_the_chain_could_not_check() {
 
 // ---- the guard of failed credentials -----------------------------------------------------------
 
-/// The login of a dead token ends in 201, and a 2xx is what makes the guard remember a header as
-/// a good credential of its address. A dead token must not be remembered: once the address has
-/// spent its failures, the guard refuses it like any other unknown credential.
+/// The login of a dead token ends in 201, and that status must not make the guard remember the
+/// header as a good credential of its address: once the address has spent its failures, the guard
+/// refuses the token like any other unknown credential.
 #[tokio::test]
 async fn must_not_remember_the_dead_token_of_a_login_as_a_good_credential() {
     let (node, _) = node().await;

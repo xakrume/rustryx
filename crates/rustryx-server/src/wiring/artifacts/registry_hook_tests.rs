@@ -27,10 +27,15 @@ async fn a_fresh_bearer_of_a_password_login_works() {
         assert_eq!(challenged.status, StatusCode::UNAUTHORIZED);
         let bearer = node.login(PASSWORD).await;
         node.assert_works(&bearer).await;
-        // Two requests with the bearer, one record each. The login itself is not counted here.
+        // The login, and two requests with the bearer: one record each.
+        let mut attempts = node.attempts();
+        attempts.sort_unstable();
         assert_eq!(
-            node.attempts(),
-            [r#"auth_attempts_total{method="token",result="ok"} 2"#]
+            attempts,
+            [
+                r#"auth_attempts_total{method="local",result="ok"} 1"#,
+                r#"auth_attempts_total{method="token",result="ok"} 2"#,
+            ]
         );
     }
 }

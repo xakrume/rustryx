@@ -225,6 +225,10 @@ test:
   stage: test
   image: $RUST_IMAGE
   interruptible: true
+  # One runner disk: two `test` jobs, or `test` next to `build-amd64`, filled it.
+  # The matrix jobs of `build-amd64` share this group, so glibc and musl also
+  # wait for each other. `coverage-gate` stays outside: it only reads the report.
+  resource_group: runner-disk
   cache: *rust-cache
   variables:
     DOCKER_HOST: unix:///var/run/docker.sock
@@ -518,6 +522,7 @@ sbom:
 
 build-amd64:
   extends: .build
+  resource_group: runner-disk
   parallel:
     matrix:
       - VARIANT: [glibc, musl]

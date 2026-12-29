@@ -153,12 +153,14 @@ impl RouterBuilder {
         });
 
         // Shares the on/off switch of the rate limit but has its own, slowly refilling
-        // bucket per client address (see `auth_failure_guard`). The limiter is the one of the
+        // bucket per client address (see `auth_failure_guard`). The buckets are the ones of the
         // state, so that a handler that verifies a password from a request body counts in the
-        // same buckets as the guard.
-        let guard = state
-            .auth_failure_limiter()
-            .map(|limiter| FailureGuardState::new(Arc::clone(limiter), state.metrics().cloned()));
+        // same ones as the guard.
+        let guard = state.auth_failures().map(|failures| FailureGuardState {
+            failures: Arc::clone(failures),
+            registry: state.registry_bearer().cloned(),
+            metrics: state.metrics().cloned(),
+        });
 
         // The 405 handler is set per group, before the group's layers are applied, so
         // that those layers wrap it: a CORS preflight (an `OPTIONS` request that no

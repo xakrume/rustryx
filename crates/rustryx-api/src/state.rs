@@ -22,7 +22,7 @@ use rustryx_observability::MetricsHandle;
 
 use crate::error::Challenge;
 use crate::https::OriginPolicy;
-use crate::rate_limit::{AUTH_FAILURE_BURST, AUTH_FAILURE_PER_MINUTE, RateLimiter};
+use crate::rate_limit::AuthFailures;
 use crate::readiness::{NotWiredProbe, ReadinessCache, ReadinessProbe};
 use crate::session::SessionManager;
 
@@ -40,6 +40,9 @@ pub type ChallengeSelector = Arc<dyn Fn(&Parts) -> Challenge + Send + Sync>;
 /// decides for good: a token it cannot accept is a refusal (`Err`), never an anonymous caller and
 /// never a second chance with the chain. Every other bearer it leaves to the chain (`Ok(None)`).
 /// The hook is not asked on any other path, so a registry token does not open `/api/v1`.
+///
+/// It answers a second, smaller question for the guard of failed credentials: did the registry sign
+/// this token ([`RegistryBearerTokens::is_signed`]).
 #[async_trait]
 pub trait RegistryBearerTokens: Send + Sync {
     /// Verifies `token` and returns the principal it names, or `None` when it is not a token of
@@ -49,6 +52,14 @@ pub trait RegistryBearerTokens: Send + Sync {
     /// It is a token of the registry that is not acceptable, or what it rests on (the account, the
     /// API token) cannot be read.
     async fn accept(&self, token: &str) -> Result<Option<Principal>, AuthError>;
+
+    /// Whether the registry of this node signed `token` and the token is within its lifetime.
+    ///
+    /// It reads no store and says nothing about the account or the API token behind the token, so
+    /// `true` is not a login: only [`Self::accept`] decides. An address that has no failed
+    /// credential check left may still present such a token on `/v2`, because a signature is not
+    /// something a client can guess.
+    fn is_signed(&self, token: &str) -> bool;
 }
 
 /// Says whether a request signs in with a password in its body.
@@ -213,11 +224,12 @@ pub struct AppState {
     registry_bearer: Option<Arc<dyn RegistryBearerTokens>>,
     /// Names the requests that sign in with a password in their body. Absent means none does.
     body_sign_in: Option<BodySignIn>,
-    /// The failed credential checks of every client address (see `rate_limit.rs`). The cell is
-    /// made once and shared by every clone and by every state derived from this one, whatever
-    /// the order of the `with_*` calls: the guard around the middleware and the handlers that
-    /// verify a password from a body must count in the same buckets.
-    auth_failures: Arc<OnceLock<Arc<RateLimiter>>>,
+    /// The failed credential checks of every client address, and the credentials that recently
+    /// verified from one (see `rate_limit.rs`). The cell is made once and shared by every clone
+    /// and by every state derived from this one, whatever the order of the `with_*` calls: the
+    /// guard around the middleware and the handlers that verify a password from a body must
+    /// count in the same buckets.
+    auth_failures: Arc<OnceLock<Arc<AuthFailures>>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -404,17 +416,13 @@ impl AppState {
             .is_some_and(|signs_in| signs_in(parts))
     }
 
-    /// The limiter of failed credential checks per client address, `None` while the rate limit
-    /// is off (the two share one switch). There is one per node: the router hands this very
-    /// limiter to the guard around the middleware.
-    pub(crate) fn auth_failure_limiter(&self) -> Option<&Arc<RateLimiter>> {
+    /// The failed credential checks per client address, `None` while the rate limit is off (the
+    /// two share one switch). There is one object per node: the router hands this very one to the
+    /// guard around the middleware.
+    pub(crate) fn auth_failures(&self) -> Option<&Arc<AuthFailures>> {
         self.settings.rate_limit.map(|_| {
-            self.auth_failures.get_or_init(|| {
-                Arc::new(RateLimiter::per_minute(
-                    AUTH_FAILURE_PER_MINUTE,
-                    AUTH_FAILURE_BURST,
-                ))
-            })
+            self.auth_failures
+                .get_or_init(|| Arc::new(AuthFailures::new()))
         })
     }
 }
@@ -464,11 +472,11 @@ mod tests {
 
     #[tokio::test]
     async fn there_is_no_failure_limiter_while_the_rate_limit_is_off() {
-        assert!(AppState::unwired().auth_failure_limiter().is_none());
+        assert!(AppState::unwired().auth_failures().is_none());
         let on = AppState::unwired().with_settings(limited());
-        assert!(on.auth_failure_limiter().is_some());
+        assert!(on.auth_failures().is_some());
         let off_again = on.with_settings(ApiSettings::default());
-        assert!(off_again.auth_failure_limiter().is_none());
+        assert!(off_again.auth_failures().is_none());
     }
 
     #[tokio::test]
@@ -481,14 +489,14 @@ mod tests {
             .with_settings(limited())
             .with_lifecycle(Lifecycle::new())
             .with_settings(limited());
-        let first = later.auth_failure_limiter().expect("limiter");
+        let first = later.auth_failures().expect("limiter");
         let again = later.clone();
-        let second = again.auth_failure_limiter().expect("limiter");
-        let third = early_clone.auth_failure_limiter().expect("limiter");
+        let second = again.auth_failures().expect("limiter");
+        let third = early_clone.auth_failures().expect("limiter");
         assert!(Arc::ptr_eq(first, second));
         assert!(Arc::ptr_eq(first, third));
         let other_node = AppState::unwired().with_settings(limited());
-        let foreign = other_node.auth_failure_limiter().expect("limiter");
+        let foreign = other_node.auth_failures().expect("limiter");
         assert!(!Arc::ptr_eq(first, foreign), "one limiter per node");
     }
 

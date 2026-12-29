@@ -299,7 +299,6 @@ fn artifacts(
         false,
         tokens,
         catalog,
-        None,
     );
     let state = state_of(Arc::clone(chain) as Arc<dyn Authenticator>, checker);
     let router = RouterBuilder::new(state).module(Arc::new(module)).build();

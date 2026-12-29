@@ -369,7 +369,6 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
     let mut modules = vec![native_auth_module(config, &identity, &repos, shared_bus)];
     modules.extend(route_modules(
         config,
-        &identity,
         &repos,
         &formats,
         base_url.clone(),
@@ -592,7 +591,6 @@ fn compat_module(
 
 fn route_modules(
     config: &AppConfig,
-    identity: &identity::Identity,
     repos: &Repos,
     formats: &formats::Formats,
     base_url: Option<url::Url>,
@@ -607,7 +605,6 @@ fn route_modules(
             config.server.require_https,
             tokens,
             catalog,
-            Some(Arc::clone(&identity.service) as Arc<dyn Authenticator>),
         )),
         Arc::new(rpm_sync::RpmSyncModule::new(
             formats.engine.clone(),

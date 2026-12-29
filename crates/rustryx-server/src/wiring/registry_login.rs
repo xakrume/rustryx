@@ -9,6 +9,9 @@
 //! A bearer obtained with an API token is good only while that token is: the token is read on
 //! every request, so a revocation holds from the next one on. Nothing between the bearer and this
 //! read is cached.
+//!
+//! Whether the registry signed a bearer is also asked alone, by the guard of failed credentials,
+//! for an address that has no failed check left. That answer reads no store and accepts nobody.
 
 use std::sync::Arc;
 
@@ -158,6 +161,10 @@ impl RegistryBearerTokens for RegistryLogin {
         // From here on the answer is final: the chain never sees a token of the registry.
         let claims = self.bearers.verify(token).map_err(token_error)?;
         self.principal(claims).await.map(Some)
+    }
+
+    fn is_signed(&self, token: &str) -> bool {
+        self.bearers.verify(token).is_ok()
     }
 }
 

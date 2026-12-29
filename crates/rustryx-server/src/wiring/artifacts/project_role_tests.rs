@@ -17,7 +17,8 @@ use rustryx_core::identity::{
 use rustryx_core::ids::{BlobStoreId, ProjectId, ProjectMemberId};
 use rustryx_core::model::{RepoFormat, RepoType};
 use rustryx_core::ports::{
-    BlobStore, ProjectMemberRepo, ProjectRepo, RbacChecker, RepositoryRepo, SystemClock, UserRepo,
+    Authenticator, BlobStore, ProjectMemberRepo, ProjectRepo, RbacChecker, RepositoryRepo,
+    SystemClock, UserRepo,
 };
 use rustryx_core::project::{Project, ProjectMember, ProjectName, ProjectRole, ProjectSubject};
 use rustryx_format_core::FormatEngine;
@@ -184,7 +185,6 @@ async fn node() -> axum::Router {
         false,
         registry_tokens,
         catalog,
-        None,
     );
     let state = AppState::unwired()
         .with_authenticator(Arc::new(tokens))

@@ -117,15 +117,7 @@ fn module(
 ) -> (ArtifactModule, Arc<RegistryLogin>) {
     let (tokens, catalog) = distribution(store);
     let login = Arc::new(RegistryLogin::in_memory(&tokens, store));
-    let module = ArtifactModule::new(
-        engine,
-        repos,
-        base_url,
-        require_https,
-        tokens,
-        catalog,
-        None,
-    );
+    let module = ArtifactModule::new(engine, repos, base_url, require_https, tokens, catalog);
     (module, login)
 }
 

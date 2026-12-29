@@ -4,8 +4,8 @@
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
-use axum::extract::Request;
-use http::header::WWW_AUTHENTICATE;
+use axum::extract::{ConnectInfo, Request};
+use http::header::{RETRY_AFTER, WWW_AUTHENTICATE};
 use rustryx_api::{ApiSettings, AppState, RouterBuilder, SessionIssuer, SessionRequest};
 use rustryx_auth::tokens::{IssuedToken, TokenSpec, create_token};
 use rustryx_config::AppConfig;
@@ -14,7 +14,7 @@ use rustryx_core::error::BlobError;
 use rustryx_core::identity::{ROLE_NX_ADMIN, RoleOrigin, User, UserSource};
 use rustryx_core::ids::BlobStoreId;
 use rustryx_core::model::{RepoFormat, RepoType};
-use rustryx_core::ports::{BlobStore, RbacChecker, RepositoryRepo, UserRepo};
+use rustryx_core::ports::{Authenticator, BlobStore, RbacChecker, RepositoryRepo, UserRepo};
 use rustryx_format_core::FormatEngine;
 use rustryx_format_core::context::{BlobStoreRegistry, Ports};
 use rustryx_format_oci::{CatalogService, OciConfig, OciTokenService};
@@ -25,15 +25,19 @@ use rustryx_testkit::{
     FixedClock, MemAuditSink, MemBlobStore, MemInvalidationBus, MemStore, builtin_role_id,
 };
 use serde_json::Value;
+use std::net::SocketAddr;
 use std::time::Duration;
 use time::OffsetDateTime;
 use time::macros::datetime;
 use tower::ServiceExt;
 
+use super::npm_stale_token_tests::{Chain, switched};
 use super::*;
+use crate::wiring::api_settings;
 use crate::wiring::catalog_search_tests::module as catalog_module;
 use crate::wiring::formats;
 use crate::wiring::identity::{self, Identity};
+use crate::wiring::if_match::test_client::peer;
 use crate::wiring::registry_login::RegistryLogin;
 use crate::wiring::sso::JwtSessionIssuer;
 use crate::wiring::store::Repos;
@@ -64,6 +68,8 @@ pub(super) struct Node {
     pub(super) identity: Identity,
     pub(super) clock: FixedClock,
     pub(super) alice: User,
+    /// The address the requests come from.
+    pub(super) peer: SocketAddr,
     metrics: MetricsHandle,
 }
 
@@ -83,7 +89,32 @@ pub(super) async fn nodes() -> [Node; 2] {
 }
 
 /// `alice` is an administrator with a password, and `images` a hosted Docker repository.
+///
+/// The rate limit is off, and with it the limit of failed credential checks.
 pub(super) async fn node_of(store: MemStore, api_tokens: MemStore, config: &AppConfig) -> Node {
+    let mut settings = ApiSettings::default();
+    settings.require_https = false;
+    node_behind(store, api_tokens, config, settings, |chain| chain).await
+}
+
+/// A node with the settings a node makes of `config`, so with the default one the limit of failed
+/// credential checks is on, and the switches of its chain.
+pub(super) async fn limited_node(config: &AppConfig) -> (Node, Arc<Chain>) {
+    let store = MemStore::with_builtin_roles().with_default_blob_store();
+    let switch = Arc::new(Chain::default());
+    let behind = |chain| switched(chain, &switch);
+    let node = node_behind(store.clone(), store, config, api_settings(config), behind).await;
+    (node, switch)
+}
+
+/// `behind` puts something in front of the authentication chain of the node.
+async fn node_behind(
+    store: MemStore,
+    api_tokens: MemStore,
+    config: &AppConfig,
+    settings: ApiSettings,
+    behind: impl FnOnce(Arc<dyn Authenticator>) -> Arc<dyn Authenticator>,
+) -> Node {
     let hosted = repository("images", RepoFormat::Docker, RepoType::Hosted);
     RepositoryRepo::create(&store, &hosted)
         .await
@@ -102,9 +133,39 @@ pub(super) async fn node_of(store: MemStore, api_tokens: MemStore, config: &AppC
         Arc::new(store.clone()),
         &RbacConfig::default(),
     ));
+    let (bearers, login) = registry_tokens(&store, &api_tokens, &rbac, &clock);
+    let metrics = MetricsHandle::new().expect("metrics");
+    let chain = behind(Arc::clone(&identity.service) as Arc<dyn Authenticator>);
+    let module = artifacts(&store, Arc::clone(&rbac), &bearers, &clock);
+    let state = AppState::unwired()
+        .with_settings(settings)
+        .with_metrics(metrics.clone())
+        .with_authenticator(chain)
+        .with_rbac(rbac)
+        .with_registry_bearer(Arc::new(login));
+    Node {
+        router: router(&store, state, module),
+        store,
+        api_tokens,
+        bearers,
+        identity,
+        clock,
+        alice,
+        peer: peer().0,
+        metrics,
+    }
+}
+
+/// The service that signs the bearers of `/v2/token`, and the acceptor of them.
+fn registry_tokens(
+    store: &MemStore,
+    api_tokens: &MemStore,
+    rbac: &Arc<Rbac>,
+    clock: &FixedClock,
+) -> (OciTokenService, RegistryLogin) {
     let bearers = formats::token_service(
         Arc::new(store.clone()),
-        Arc::clone(&rbac) as Arc<dyn RbacChecker>,
+        Arc::clone(rbac) as Arc<dyn RbacChecker>,
         Arc::new(clock.clone()),
         &Secret::new("test-cookie-key"),
     )
@@ -115,37 +176,10 @@ pub(super) async fn node_of(store: MemStore, api_tokens: MemStore, config: &AppC
         Arc::new(api_tokens.clone()),
         Arc::new(clock.clone()),
     );
-    let metrics = MetricsHandle::new().expect("metrics");
-    let module = artifacts(&store, Arc::clone(&rbac), &bearers, &identity, &clock);
-    let router = router(&store, rbac, login, &identity, &metrics, module);
-    Node {
-        router,
-        store,
-        api_tokens,
-        bearers,
-        identity,
-        clock,
-        alice,
-        metrics,
-    }
+    (bearers, login)
 }
 
-fn router(
-    store: &MemStore,
-    rbac: Arc<Rbac>,
-    login: RegistryLogin,
-    identity: &Identity,
-    metrics: &MetricsHandle,
-    module: ArtifactModule,
-) -> axum::Router {
-    let mut settings = ApiSettings::default();
-    settings.require_https = false;
-    let state = AppState::unwired()
-        .with_settings(settings)
-        .with_metrics(metrics.clone())
-        .with_authenticator(Arc::clone(&identity.service) as Arc<dyn Authenticator>)
-        .with_rbac(rbac)
-        .with_registry_bearer(Arc::new(login));
+fn router(store: &MemStore, state: AppState, module: ArtifactModule) -> axum::Router {
     RouterBuilder::new(state)
         .module(Arc::new(module))
         .module(Arc::new(catalog_module(
@@ -175,7 +209,6 @@ fn artifacts(
     store: &MemStore,
     rbac: Arc<Rbac>,
     bearers: &OciTokenService,
-    identity: &Identity,
     clock: &FixedClock,
 ) -> ArtifactModule {
     let ports = Ports::from_store(
@@ -201,7 +234,6 @@ fn artifacts(
         false,
         bearers.clone(),
         catalog,
-        Some(Arc::clone(&identity.service) as Arc<dyn Authenticator>),
     )
 }
 
@@ -209,6 +241,7 @@ fn artifacts(
 pub(super) struct Reply {
     pub(super) status: StatusCode,
     pub(super) challenge: Option<String>,
+    pub(super) retry_after: Option<String>,
     pub(super) body: Value,
 }
 
@@ -236,6 +269,7 @@ impl Node {
         let mut request = Request::builder()
             .method(method)
             .uri(uri)
+            .extension(ConnectInfo(self.peer))
             .header("host", "node.test")
             .header("content-type", "application/x-www-form-urlencoded");
         if let Some(authorization) = authorization {
@@ -249,16 +283,18 @@ impl Node {
             .await
             .expect("response");
         let status = response.status();
-        let challenge = response
-            .headers()
-            .get(WWW_AUTHENTICATE)
-            .map(|value| value.to_str().expect("text").to_owned());
+        let header = |name| {
+            let value = response.headers().get(name);
+            value.map(|value| value.to_str().expect("text").to_owned())
+        };
+        let (challenge, retry_after) = (header(WWW_AUTHENTICATE), header(RETRY_AFTER));
         let bytes = to_bytes(response.into_body(), 64 * 1024)
             .await
             .expect("body");
         Reply {
             status,
             challenge,
+            retry_after,
             body: serde_json::from_slice(&bytes).unwrap_or_default(),
         }
     }

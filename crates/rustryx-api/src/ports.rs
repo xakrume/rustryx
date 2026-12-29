@@ -114,8 +114,8 @@ pub trait SessionIssuer: Send + Sync {
     ///
     /// `good_at` is a time at which the credential behind the question was good, in whole
     /// microseconds: the issue time of a token that is to be renewed, or the time before the
-    /// password of a login was checked. Sessions that were ended at `good_at` itself do not count,
-    /// as they do not for a token issued at that time.
+    /// password or the SSO callback of a login was checked. Sessions that were ended at `good_at`
+    /// itself do not count, as they do not for a token issued at that time.
     ///
     /// Read from the store, never from a cache: the caller asks because the sessions may have been
     /// ended while its request was running.

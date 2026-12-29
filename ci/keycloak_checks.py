@@ -172,8 +172,10 @@ class Checker:
                 issuer = f"{self.base}/realms/{REALM}"
                 self.check("alice: groups carries /rustryx/admins", "/rustryx/admins" in groups)
                 self.check("alice: iss equals the public issuer", claims.get("iss") == issuer, str(claims.get("iss")))
-                self.check("alice: access token lives 300 s", claims["exp"] - claims["iat"] == 300,
-                           str(claims["exp"] - claims["iat"]))
+                # The two claims can be a second further apart than the setting, probably because
+                # each is a clock reading of its own. check_realm_settings holds the exact value.
+                lifetime = claims["exp"] - claims["iat"]
+                self.check("alice: access token lives 300 s", lifetime in (300, 301), str(lifetime))
                 self.check("alice: no refresh token of type Offline",
                            self.claims(token.get("refresh_token", "x.e30.x")).get("typ", "Refresh") != "Offline"
                            if token.get("refresh_token") else True)

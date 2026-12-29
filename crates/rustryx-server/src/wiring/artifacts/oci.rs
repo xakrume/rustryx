@@ -10,10 +10,13 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
 use http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
+use http::request::Parts;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
-use rustryx_api::{ApiError, current_request_id, record_repo};
+use rustryx_api::{
+    ApiError, BodyPasswordRefusal, current_request_id, record_repo, verify_body_basic,
+};
 use rustryx_core::Secret;
-use rustryx_core::identity::{AuthContext, Credentials, Principal};
+use rustryx_core::identity::Principal;
 use rustryx_core::names::RepoName;
 use rustryx_format_core::{ClientInfo, RequestHead, RequestLabels as FormatLabels};
 use rustryx_format_oci::parse::scope::Action;
@@ -58,7 +61,7 @@ pub(super) async fn token(
     }
     let (parts, body) = request.into_parts();
     if post {
-        return token_post(state, body).await;
+        return token_post(state, &parts, body).await;
     }
     // The bearer verified, but it carries less than the rights of its user, an image or the catalog
     // left out. A token issued to its holder could carry the rest.
@@ -73,7 +76,11 @@ pub(super) async fn token(
     token_response(&state.tokens, &principal, &request, false).await
 }
 
-async fn token_post(state: &ArtifactState, body: Body) -> Response {
+/// The password grant. The pair in the form is judged as the same pair in a `Basic` header on
+/// `GET /v2/token` is: HTTPS, the failure limit of the client address, the metrics and what the
+/// chain learns about the request (`verify_body_basic`). A form that is not a password grant is
+/// refused first, and is no attempt.
+async fn token_post(state: &ArtifactState, parts: &Parts, body: Body) -> Response {
     let Ok(bytes) = axum::body::to_bytes(body, MAX_TOKEN_FORM_BYTES).await else {
         return OciError::unsupported(StatusCode::BAD_REQUEST, "unreadable token request")
             .into_response();
@@ -91,26 +98,12 @@ async fn token_post(state: &ArtifactState, body: Body) -> Response {
     }
     let username = field(&fields, "username").unwrap_or("");
     let password = field(&fields, "password").unwrap_or("");
-    let Some(authenticator) = &state.authenticator else {
-        return OciError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            OciErrorCode::Unavailable,
-            "authentication is not available",
-        )
-        .with_header(http::header::RETRY_AFTER, HeaderValue::from_static("1"))
-        .into_response();
-    };
-    let credentials = Credentials::Basic {
-        username: username.to_owned(),
-        password: Secret::new(password),
-    };
-    let principal = match authenticator
-        .authenticate(&credentials, &AuthContext::new())
-        .await
-    {
-        Ok(Some(principal)) => principal,
-        Ok(None) => return ApiError::unauthenticated().into_response(),
-        Err(error) => return ApiError::from(error).into_response(),
+    let verified = verify_body_basic(&state.api, parts, username, Secret::new(password)).await;
+    let principal = match verified {
+        Ok(principal) => principal,
+        Err(BodyPasswordRefusal::NotAttempted(error)) => return error.into_response(),
+        // A refused credential stays a 401: the guard of the header charges that status.
+        Err(BodyPasswordRefusal::Failed(error)) => return ApiError::from(error).into_response(),
     };
     token_response(&state.tokens, &principal, &form, true).await
 }

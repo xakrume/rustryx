@@ -32,10 +32,15 @@
 //! - A bearer on `/v2` is offered to the registry hook ([`crate::RegistryBearerTokens`]) before the
 //!   chain. What the hook claims it decides for good: a registry token it refuses, or could not
 //!   check, never reaches the chain. A bearer that is not a registry token goes to the chain as
-//!   on any other path. Elsewhere the hook is not asked, and a registry token is a 401.
+//!   on any other path. Elsewhere the hook is not asked, and a registry token is a 401. The guard
+//!   of failed credentials asks the hook on `/v2` too, but only whether a token is signed, and only
+//!   for an address with no failed check left (`rate_limit.rs`). The verdict stays here.
 //! - Credentials are read from the `Authorization` header and the session cookie only. A token
 //!   in the query string is ignored, because URLs end up in logs, proxies and history.
 //! - Credentials presented while no authenticator is wired are a 503, never accepted.
+//! - The response to a request whose header was verified, by the chain or the registry hook, is
+//!   marked for the guard of failed credentials ([`VerifiedHeader`]). Only this module knows
+//!   that; the status of the answer does not tell it.
 //! - HTTP Basic is refused unless the request is HTTPS (`server.require_https`): 403
 //!   `https_required`, and the authenticator is not called, so a refused request cannot be used
 //!   to test a password.
@@ -62,7 +67,7 @@ use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use http::header::{AUTHORIZATION, SET_COOKIE};
 use http::request::Parts;
-use http::{HeaderValue, Method, StatusCode};
+use http::{HeaderValue, Method, StatusCode, Uri};
 use rustryx_core::AuthError;
 use rustryx_core::Secret;
 use rustryx_core::identity::{AuthContext, AuthMethod, Credentials, Principal};
@@ -121,21 +126,27 @@ fn parse_basic(payload: &str) -> Result<Credentials, AuthError> {
         .map_err(|_| AuthError::InvalidCredentials)?;
     let text = String::from_utf8(decoded).map_err(|_| AuthError::InvalidCredentials)?;
     let (username, password) = text.split_once(':').ok_or(AuthError::InvalidCredentials)?;
-    // An empty or NUL-bearing password is refused here as well as in the LDAP and
-    // local authenticators: for LDAP an empty password makes a simple bind
-    // anonymous, which some servers accept as success.
-    let unusable = password.trim().is_empty()
-        || username.len() > MAX_USERNAME_BYTES
-        || password.len() > MAX_PASSWORD_BYTES
-        || username.contains('\0')
-        || password.contains('\0');
-    if unusable {
+    if !is_usable_pair(username, password) {
         return Err(AuthError::InvalidCredentials);
     }
     Ok(Credentials::Basic {
         username: username.to_owned(),
         password: Secret::new(password),
     })
+}
+
+/// Whether the chain may see this user name and password, from a `Basic` header or from a body
+/// that stands in for one (`password.rs`).
+///
+/// An empty or NUL-bearing password is refused here as well as in the LDAP and local
+/// authenticators: for LDAP an empty password makes a simple bind anonymous, which some servers
+/// accept as success.
+pub(crate) fn is_usable_pair(username: &str, password: &str) -> bool {
+    !password.trim().is_empty()
+        && username.len() <= MAX_USERNAME_BYTES
+        && password.len() <= MAX_PASSWORD_BYTES
+        && !username.contains('\0')
+        && !password.contains('\0')
 }
 
 /// RFC 6750 `b64token`: `[A-Za-z0-9._~+/=-]+`.
@@ -174,6 +185,17 @@ pub(crate) struct ActiveSession(pub(crate) CookieSession);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RejectedBearer(());
 
+/// Marks the response to a request whose `Authorization` header was verified: the chain or the
+/// registry hook returned a principal for it. The guard of failed credentials remembers the
+/// headers of these responses and no others (`rate_limit.rs`).
+///
+/// The guard cannot read this from the status. A 403 may be the refusal of a password over plain
+/// HTTP, which nobody looked at, and a 500 may be the answer to a header that verified. So an
+/// answer of the middleware itself, a request that a cookie authenticates and a request without
+/// a header carry no mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VerifiedHeader(());
+
 /// What the credential of a request resolved to.
 struct Resolved {
     principal: Principal,
@@ -181,6 +203,8 @@ struct Resolved {
     lost: Option<SessionProblem>,
     /// The request carried a bearer that was refused and ignored ([`RejectedBearer`]).
     rejected_bearer: bool,
+    /// The principal is the one of the `Authorization` header ([`VerifiedHeader`]).
+    verified_header: bool,
 }
 
 impl Resolved {
@@ -190,6 +214,7 @@ impl Resolved {
             session: None,
             lost: None,
             rejected_bearer: false,
+            verified_header: false,
         }
     }
 
@@ -207,12 +232,19 @@ impl Resolved {
         }
     }
 
-    fn named(principal: Principal) -> Self {
+    fn by_header(principal: Principal) -> Self {
         Self {
             principal,
-            session: None,
-            lost: None,
-            rejected_bearer: false,
+            verified_header: true,
+            ..Self::anonymous()
+        }
+    }
+
+    fn by_cookie(principal: Principal, session: CookieSession) -> Self {
+        Self {
+            principal,
+            session: Some(session),
+            ..Self::anonymous()
         }
     }
 }
@@ -230,6 +262,7 @@ pub(crate) async fn authenticate(
             session,
             lost,
             rejected_bearer,
+            verified_header,
         }) => {
             Span::current().record("user", principal.username.as_str());
             parts.extensions.insert(principal);
@@ -246,6 +279,9 @@ pub(crate) async fn authenticate(
             if rejected_bearer {
                 // Whatever the route answered, the header did not authenticate this request.
                 response.extensions_mut().insert(RejectedBearer(()));
+            }
+            if verified_header {
+                response.extensions_mut().insert(VerifiedHeader(()));
             }
             if let Some(session) = session {
                 reissue_if_due(&state, &session, &mut response).await;
@@ -328,7 +364,7 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Resolved, ApiError> 
     };
     if let Some(principal) = registry_bearer(state, parts, &credentials).await? {
         record_attempt(state.metrics(), Some(principal.auth_method), None);
-        return Ok(Resolved::named(principal));
+        return Ok(Resolved::by_header(principal));
     }
     let context = auth_context(state, parts);
     match authenticator
@@ -337,7 +373,7 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Resolved, ApiError> 
     {
         Ok(Some(principal)) => {
             record_attempt(state.metrics(), Some(principal.auth_method), None);
-            Ok(Resolved::named(principal))
+            Ok(Resolved::by_header(principal))
         }
         // No authenticator in the chain recognised the credentials. The client did present
         // some, so it is not anonymous.
@@ -354,8 +390,8 @@ async fn resolve(state: &AppState, parts: &Parts) -> Result<Resolved, ApiError> 
 }
 
 /// `/v2` and `/v2/...`: the distribution API, where a registry bearer is a credential.
-fn is_distribution_api(parts: &Parts) -> bool {
-    let path = parts.uri.path();
+pub(crate) fn is_distribution_api(uri: &Uri) -> bool {
+    let path = uri.path();
     path == "/v2" || path.starts_with("/v2/")
 }
 
@@ -370,7 +406,7 @@ async fn registry_bearer(
     let Credentials::Bearer(secret) = credentials else {
         return Ok(None);
     };
-    if !is_distribution_api(parts) {
+    if !is_distribution_api(&parts.uri) {
         return Ok(None);
     }
     let Some(registry) = state.registry_bearer() else {
@@ -455,10 +491,7 @@ async fn verify_session(
     {
         Ok(Some(principal)) if principal.auth_method == AuthMethod::InternalJwt => {
             record_attempt(state.metrics(), Some(principal.auth_method), None);
-            Ok(Resolved {
-                session: Some(session),
-                ..Resolved::named(principal)
-            })
+            Ok(Resolved::by_cookie(principal, session))
         }
         // Whatever the chain made of the cookie, an internal session token is what it must be.
         Ok(_) => Ok(Resolved::lost(SessionProblem::Malformed)),
