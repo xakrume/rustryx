@@ -6763,6 +6763,7 @@ export interface components {
          */
         BlobStoreView: components["schemas"]["BlobStoreDef"] & {
             usage: components["schemas"]["BlobStoreUsage"] | null;
+            /** @description Answer of the last health check, at most 30 seconds old. `ok`: the store answered. `unreachable`: it answered with an error, did not answer in time or could not be opened. `unknown`: the check could not be made. `degraded` is not produced yet. `checked_at` is the time of the last real check, not of this answer, and null when the state is `unknown`. */
             health: components["schemas"]["HealthState"];
             /** Format: int64 */
             repository_count: number;
@@ -9032,12 +9033,15 @@ export interface components {
                 used_bytes: number;
                 /** Format: int64 */
                 quota_bytes: number | null;
-                /** @enum {string} */
+                /**
+                 * @description Answer of the last health check, at most 30 seconds old. `ok`: the store answered. `unreachable`: it answered with an error, did not answer in time or could not be opened. `unknown`: the check could not be made. `degraded` is not produced yet. A store that is not `ok` does not make the summary `degraded`.
+                 * @enum {string}
+                 */
                 health: "ok" | "degraded" | "unreachable" | "unknown";
             }[] | null;
             /** @description Administrators only; the 10 newest events. Null otherwise and when the audit log could not be read. */
             recent_activity: components["schemas"]["AuditEvent"][] | null;
-            /** @description Administrators only; recent failed runs. */
+            /** @description Administrators only; the latest finished run of each task when it failed or was abandoned within the last 7 days, newest first, at most 10. Dry runs and skipped runs are left out. Null otherwise and when the runs could not be read. */
             failed_tasks: components["schemas"]["TaskRun"][] | null;
             /** @description Administrators only; shown while something is open. Null otherwise and when it could not be read. */
             setup_checklist: {

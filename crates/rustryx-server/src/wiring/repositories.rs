@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::mutation_audit::{AuditedCaller, Change};
+use super::store_health::StoreHealth;
 use super::visibility::{Sight, sight};
 
 mod listing;
@@ -88,6 +89,7 @@ impl RepositoriesModule {
                 scans: None,
                 blobs: None,
                 components: None,
+                store_health: None,
             },
         }
     }
@@ -96,6 +98,14 @@ impl RepositoriesModule {
     #[must_use]
     pub fn with_blobs(mut self, blobs: Arc<dyn BlobRepo>) -> Self {
         self.state.blobs = Some(blobs);
+        self
+    }
+
+    /// Checks how the blob stores are. Without it their state is `unknown`, so the composition
+    /// root always passes it.
+    #[must_use]
+    pub fn with_store_health(mut self, health: Arc<StoreHealth>) -> Self {
+        self.state.store_health = Some(health);
         self
     }
 
@@ -158,6 +168,7 @@ struct RepoApi {
     scans: Option<Arc<dyn ScanRepo>>,
     blobs: Option<Arc<dyn BlobRepo>>,
     components: Option<Arc<dyn ComponentRepo>>,
+    store_health: Option<Arc<StoreHealth>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -519,6 +530,8 @@ mod sight_tests;
 #[cfg(test)]
 mod store_filter_tests;
 #[cfg(test)]
+mod store_health_tests;
+#[cfg(test)]
 mod view_tests;
 #[cfg(test)]
 pub(super) mod tests {
@@ -541,7 +554,7 @@ pub(super) mod tests {
 
     use super::RepositoriesModule;
 
-    struct Gate;
+    pub(super) struct Gate;
 
     #[async_trait]
     impl RbacChecker for Gate {

@@ -31,6 +31,7 @@ use tower::ServiceExt;
 
 use crate::wiring::authorizer::{AuthorizerStores, authorizer};
 use crate::wiring::dashboard::{DashboardDeps, DashboardModule};
+use crate::wiring::store_health::doubles::healthy;
 
 /// Only what lies below `/public/`: the root of the repository does not match.
 const PUBLIC: &str = r#"path =~ "^/public/.*""#;
@@ -229,7 +230,9 @@ fn router(
         repositories: shared(),
         blob_stores: shared(),
         blobs: shared(),
+        store_health: healthy(Arc::new(SystemClock)),
         audit: shared(),
+        task_runs: shared(),
         tokens: shared(),
         rbac: Arc::clone(&rbac),
         clock: Arc::new(SystemClock),

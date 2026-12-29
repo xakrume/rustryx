@@ -1066,7 +1066,8 @@ fn parse_run_body(body: &[u8]) -> Result<bool, ApiError> {
     Ok(parsed.dry_run)
 }
 
-fn task_run_json(run: &TaskRun) -> Value {
+/// A run in the `TaskRun` shape of the contract.
+pub(super) fn task_run_json(run: &TaskRun) -> Value {
     json!({
         "id": run.id.as_uuid(),
         "task_id": run.task_id.map(|id| id.as_uuid()),
