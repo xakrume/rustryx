@@ -107,23 +107,25 @@ async fn a_component_goes_with_the_named_files_and_not_with_another_one() {
     let new = new_component(repo.id, None, "app", Some("1"));
     let component = store.components.find_or_create(&new).await.unwrap();
     let mut ids = Vec::new();
-    for (path, seed) in [("app-1.jar", 1), ("app-1.pom", 2)] {
+    for (path, seed) in [("app-1.jar", 1), ("app-1.pom", 2), ("app-1.zip", 3)] {
         let mut asset = new_asset(repo.id, path, blob(bs.id, seed));
         asset.component_id = Some(component.id);
         ids.push(store.assets.publish(&asset).await.unwrap().asset.id);
     }
     let components = &store.components;
-    let one = components
-        .delete_if_only(component.id, &ids[..1], &announced())
-        .await;
-    assert!(!one.unwrap(), "the caller did not name the second file");
-    let files = store.assets.list_by_component(component.id).await;
-    assert_eq!(files.unwrap().len(), 2, "nothing cascades");
+    for named in 1..=2 {
+        let some = components
+            .delete_if_only(component.id, &ids[..named], &announced())
+            .await;
+        assert!(!some.unwrap(), "{named} of three files are named");
+        let files = store.assets.list_by_component(component.id).await;
+        assert_eq!(files.unwrap().len(), 3, "nothing cascades");
+    }
     assert_eq!(events(&store).await, 0);
-    let both = components
+    let all = components
         .delete_if_only(component.id, &ids, &announced())
         .await;
-    assert!(both.unwrap());
+    assert!(all.unwrap());
     assert!(store.assets.get(ids[0]).await.unwrap().is_none());
     assert_eq!(events(&store).await, 1);
 }

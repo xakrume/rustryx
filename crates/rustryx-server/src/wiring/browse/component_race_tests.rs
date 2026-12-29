@@ -8,12 +8,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
-use http::StatusCode;
+use http::{HeaderValue, StatusCode};
 use rustryx_api::{ApiSettings, AppState, RouterBuilder};
 use rustryx_core::error::AuthError;
 use rustryx_core::identity::{Action, AuthContext, AuthMethod, Credentials, Principal, UserSource};
 use rustryx_core::ids::{ComponentId, RepositoryId};
-use rustryx_core::model::{NewAsset, NewComponent, RepoFormat, RepoType};
+use rustryx_core::model::{NewAsset, NewComponent, RepoFormat, RepoType, Repository};
 use rustryx_core::ports::{
     AssetRepo, Authenticator, ComponentRepo, Decision, RbacChecker, RepositoryRepo, ResourceRef,
 };
@@ -103,15 +103,30 @@ impl Authenticator for Anyone {
 }
 
 /// Deletes a component of one file while `count` more arrive in `folder`, one per question about
-/// a file. Returns the answer and the files that are left, `None` without the component.
-async fn deleted_while(folder: &'static str, count: usize) -> (StatusCode, Value, Option<usize>) {
-    let store = MemStore::with_builtin_roles().with_default_blob_store();
+/// a file. `with_tag` sends the tag of the component from before. Returns the answer and the files
+/// that are left, `None` without the component.
+async fn deleted_while(
+    folder: &'static str,
+    count: usize,
+    with_tag: bool,
+) -> (StatusCode, Value, Option<usize>) {
     let repo = repository("files", RepoFormat::Raw, RepoType::Hosted);
-    RepositoryRepo::create(&store, &repo).await.expect("repo");
-    let new = NewComponent::new(repo.id, RepoFormat::Raw, "bundle");
-    let created = ComponentRepo::find_or_create(&store, &new).await;
+    let store = MemStore::with_builtin_roles().with_default_blob_store();
+    deleted_from(&store, &repo, folder, count, with_tag).await
+}
+
+async fn deleted_from(
+    store: &MemStore,
+    repo: &Repository,
+    folder: &'static str,
+    count: usize,
+    with_tag: bool,
+) -> (StatusCode, Value, Option<usize>) {
+    RepositoryRepo::create(store, repo).await.expect("repo");
+    let new = NewComponent::new(repo.id, repo.format, "bundle");
+    let created = ComponentRepo::find_or_create(store, &new).await;
     let id = created.expect("component").id;
-    publish(&store, repo.id, id, "bundle/a.bin").await;
+    publish(store, repo.id, id, "bundle/a.bin").await;
     let rbac: Arc<dyn RbacChecker> = Arc::new(Publishing {
         store: store.clone(),
         repository: repo.id,
@@ -119,9 +134,15 @@ async fn deleted_while(folder: &'static str, count: usize) -> (StatusCode, Value
         folder,
         left: AtomicUsize::new(count),
     });
-    let (status, body) = delete(router(&store, rbac), id).await;
-    let found = ComponentRepo::get(&store, id).await.expect("read");
-    let files = AssetRepo::list_by_component(&store, id).await;
+    let router = router(store, rbac);
+    let tag = if with_tag {
+        tag_of(&router, id).await
+    } else {
+        None
+    };
+    let (status, body) = delete(router, id, tag).await;
+    let found = ComponentRepo::get(store, id).await.expect("read");
+    let files = AssetRepo::list_by_component(store, id).await;
     (status, body, found.map(|_| files.expect("read").len()))
 }
 
@@ -148,13 +169,29 @@ fn router(store: &MemStore, rbac: Arc<dyn RbacChecker>) -> axum::Router {
     RouterBuilder::new(state).module(Arc::new(module)).build()
 }
 
-async fn delete(router: axum::Router, id: ComponentId) -> (StatusCode, Value) {
-    let request = http::Request::builder()
-        .method("DELETE")
+fn request(method: &str, id: ComponentId) -> http::request::Builder {
+    http::Request::builder()
+        .method(method)
         .uri(format!("/api/v1/components/{id}"))
         .header("authorization", "Basic YWRtaW46eA==")
-        .body(Body::empty())
-        .expect("request");
+}
+
+async fn tag_of(router: &axum::Router, id: ComponentId) -> Option<HeaderValue> {
+    let request = request("GET", id).body(Body::empty()).expect("request");
+    let response = router.clone().oneshot(request).await.expect("response");
+    response.headers().get(http::header::ETAG).cloned()
+}
+
+async fn delete(
+    router: axum::Router,
+    id: ComponentId,
+    tag: Option<HeaderValue>,
+) -> (StatusCode, Value) {
+    let mut request = request("DELETE", id);
+    if let Some(tag) = tag {
+        request = request.header(http::header::IF_MATCH, tag);
+    }
+    let request = request.body(Body::empty()).expect("request");
     let response = router.oneshot(request).await.expect("response");
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 64 * 1024).await;
@@ -164,22 +201,41 @@ async fn delete(router: axum::Router, id: ComponentId) -> (StatusCode, Value) {
 
 #[tokio::test]
 async fn must_not_delete_a_new_file_the_caller_has_no_right_on() {
-    let (status, body, left) = deleted_while("secret", 1).await;
+    let (status, body, left) = deleted_while("secret", 1, false).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(left, Some(2), "both files are still there");
 }
 
 #[tokio::test]
 async fn a_new_file_the_caller_may_delete_goes_with_the_others() {
-    let (status, body, left) = deleted_while("bundle", 1).await;
+    let (status, body, left) = deleted_while("bundle", 1, false).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     assert_eq!(left, None);
 }
 
 #[tokio::test]
 async fn a_component_that_never_stops_changing_is_a_conflict() {
-    let (status, body, left) = deleted_while("bundle", 1000).await;
+    let (status, body, left) = deleted_while("bundle", 1000, false).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], "conflict");
     assert!(left.is_some_and(|files| files > 1), "nothing is deleted");
+}
+
+#[tokio::test]
+async fn must_not_take_a_new_file_when_the_caller_named_the_version_without_it() {
+    let (status, body, left) = deleted_while("bundle", 1, true).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+    assert_eq!(left, Some(2), "nothing is deleted");
+}
+
+#[tokio::test]
+async fn must_not_keep_files_out_of_a_synchronization_when_nothing_was_deleted() {
+    let proxy = repository("rpm-proxy", RepoFormat::Rpm, RepoType::Proxy);
+    let store = MemStore::with_builtin_roles().with_default_blob_store();
+    let (status, body, left) = deleted_from(&store, &proxy, "bundle", 1000, false).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(left.is_some());
+    let after = RepositoryRepo::get(&store, proxy.id).await.expect("read");
+    let after = after.expect("repository").format_config;
+    assert_eq!(after, proxy.format_config);
 }

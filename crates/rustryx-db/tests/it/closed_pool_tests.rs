@@ -58,6 +58,11 @@ async fn every_port_reports_a_closed_pool_as_unavailable() {
     unavailable("repo get", store.repositories.get(repo_id).await);
     unavailable("repo list", store.repositories.list().await);
     unavailable("repo update", store.repositories.update(&repository).await);
+    let config = serde_json::json!({});
+    let replaced = store
+        .repositories
+        .replace_format_config(repo_id, &config, &config);
+    unavailable("repo format config", replaced.await);
     unavailable("repo delete", store.repositories.delete(repo_id).await);
     let def = blob_store("closed-store");
     unavailable("store create", store.blob_stores.create(&def).await);

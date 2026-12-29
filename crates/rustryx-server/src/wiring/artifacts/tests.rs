@@ -77,6 +77,15 @@ impl RepositoryRepo for Counting {
         RepositoryRepo::update(&self.inner, repository).await
     }
 
+    async fn replace_format_config(
+        &self,
+        id: rustryx_core::ids::RepositoryId,
+        expected: &serde_json::Value,
+        next: &serde_json::Value,
+    ) -> Result<bool, StoreError> {
+        RepositoryRepo::replace_format_config(&self.inner, id, expected, next).await
+    }
+
     async fn delete(&self, id: rustryx_core::ids::RepositoryId) -> Result<(), StoreError> {
         RepositoryRepo::delete(&self.inner, id).await
     }

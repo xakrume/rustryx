@@ -17,12 +17,12 @@ use rustryx_core::model::{Asset, Component, RepoType};
 use rustryx_core::ports::RepositoryRepo;
 use rustryx_format_core::{FormatContext, FormatError};
 
-use super::component_routes::{etag_of, open};
+use super::component_routes::open;
 use super::{BrowseApi, ComponentPath};
 use crate::wiring::content_delete::{Caller, refusal, require_content, require_delete};
 use crate::wiring::if_match;
 use crate::wiring::public_url;
-use crate::wiring::rpm_sync::remember_sync_exclusion;
+use crate::wiring::rpm_sync::remember_sync_exclusions;
 
 /// How often the component is read while files keep arriving in it.
 const ATTEMPTS: usize = 3;
@@ -61,9 +61,10 @@ async fn approved(
     headers: &HeaderMap,
 ) -> Result<Deletion, ApiError> {
     let principal = &caller.principal;
+    // All of them, not the ones the caller may browse: the delete takes the others too. They are
+    // read first, so a file that arrives after them is in the tag or stops the delete.
+    let files = api.assets.list_by_component(path.component_id).await?;
     let opened = open(api, principal, path.component_id).await?;
-    // All of them, not the ones the caller may browse: the delete takes the others too.
-    let files = api.assets.list_by_component(opened.component.id).await?;
     let mut paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
     if paths.is_empty() {
         // Without a file the right on the repository itself decides.
@@ -71,7 +72,7 @@ async fn approved(
     }
     require_delete(api.rbac.as_ref(), principal, &opened.repository, &paths).await?;
     require_content(&opened.repository)?;
-    if_match::check_if_present(headers, &etag_of(&opened.component), "component")?;
+    if_match::check_if_present(headers, &opened.etag(), "component")?;
     let base = public_url::base(
         api.http.base_url.as_ref(),
         api.http.fallback_scheme,
@@ -117,11 +118,10 @@ impl Deletion {
     /// synchronization. A failure is logged, because the component is gone all the same.
     async fn exclude_from_sync(&self) {
         let id = self.cx.repository().id;
-        for file in &self.files {
-            let stored = remember_sync_exclusion(self.repositories.as_ref(), id, &file.path).await;
-            if let Err(error) = stored {
-                tracing::error!(%error, "sync exclusion was not stored");
-            }
+        let paths: Vec<&str> = self.files.iter().map(|file| file.path.as_str()).collect();
+        let stored = remember_sync_exclusions(self.repositories.as_ref(), id, &paths).await;
+        if let Err(error) = stored {
+            tracing::error!(%error, "sync exclusions were not stored");
         }
     }
 }

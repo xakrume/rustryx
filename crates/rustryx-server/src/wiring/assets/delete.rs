@@ -28,7 +28,7 @@ use super::detail::{AssetPath, asset_not_found, etag_of, load_visible};
 use crate::wiring::content_delete::{Caller, refusal, require_content, require_delete};
 use crate::wiring::if_match;
 use crate::wiring::public_url;
-use crate::wiring::rpm_sync::remember_sync_exclusion;
+use crate::wiring::rpm_sync::remember_sync_exclusions;
 
 pub(super) async fn delete_one(
     State(api): State<AssetsApi>,
@@ -133,8 +133,8 @@ impl Deletion {
     /// synchronization.
     async fn exclude_from_sync(&self) {
         let id = self.cx.repository().id;
-        let stored =
-            remember_sync_exclusion(self.repositories.as_ref(), id, self.path.as_str()).await;
+        let paths = [self.path.as_str()];
+        let stored = remember_sync_exclusions(self.repositories.as_ref(), id, &paths).await;
         if let Err(error) = stored {
             tracing::error!(%error, "sync exclusion was not stored");
         }

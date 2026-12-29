@@ -20,6 +20,7 @@ use super::visible_components::VisibleComponents;
 use super::{
     AssetItem, BrowseApi, ComponentPath, ComponentView, asset_item, component_view, visible,
 };
+use crate::wiring::if_match;
 
 /// The files `GET /api/v1/components/{id}` lists; the rest comes from `GET /assets`.
 const DETAIL_ASSET_CAP: usize = 200;
@@ -97,9 +98,20 @@ pub(super) async fn open(
     })
 }
 
-/// The `ETag` of a component, for its GET and the `If-Match` of its DELETE.
-pub(super) fn etag_of(component: &Component) -> String {
-    format!("\"{}\"", component.updated_at.unix_timestamp())
+impl Opened {
+    /// The `ETag` of a component, for its GET and the `If-Match` of its DELETE. No publish and no
+    /// delete of a file moves the time of the component, so the tag is made of its files. Those
+    /// the caller may not browse have no part in it: the tag would tell when they change.
+    pub(super) fn etag(&self) -> String {
+        let mut files: Vec<_> = self.files.iter().collect();
+        files.sort_unstable_by_key(|file| file.id);
+        let mut state = vec![self.component.updated_at.unix_timestamp_nanos().to_string()];
+        state.extend(files.iter().map(|file| {
+            let changed = file.updated_at.unix_timestamp_nanos();
+            format!("{}:{changed}", file.id)
+        }));
+        if_match::content_tag(state.join(";").as_bytes())
+    }
 }
 
 pub(super) async fn component(
@@ -108,18 +120,19 @@ pub(super) async fn component(
     ApiPath(path): ApiPath<ComponentPath>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let opened = open(&api, &principal, path.component_id).await?;
+    let etag = opened.etag();
     let Opened {
         component: found,
         repository,
         files: assets,
         counted,
-    } = open(&api, &principal, path.component_id).await?;
+    } = opened;
     let origin = crate::wiring::public_url::origin(
         api.http.base_url.as_ref(),
         api.http.fallback_scheme,
         &headers,
     )?;
-    let etag = etag_of(&found);
     let assets_truncated = assets.len() > DETAIL_ASSET_CAP;
     let items = assets
         .into_iter()

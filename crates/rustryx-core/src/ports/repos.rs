@@ -85,6 +85,16 @@ pub trait RepositoryRepo: Send + Sync {
     async fn list(&self) -> Result<Vec<Repository>, StoreError>;
     /// Replaces mutable fields. `NotFound` when absent.
     async fn update(&self, repository: &Repository) -> Result<(), StoreError>;
+    /// Replaces `format_config` alone, and only while it still equals `expected`. `false` when it
+    /// does not, or the repository is gone; then nothing was written. For a change that follows
+    /// from something else than an edit of the repository: [`Self::update`] writes the whole row
+    /// and would take back what an administrator saved since it was read.
+    async fn replace_format_config(
+        &self,
+        id: RepositoryId,
+        expected: &serde_json::Value,
+        next: &serde_json::Value,
+    ) -> Result<bool, StoreError>;
     /// Deletes the repository and its component and asset rows. Blobs are left for GC.
     async fn delete(&self, id: RepositoryId) -> Result<(), StoreError>;
 }

@@ -14,9 +14,7 @@ use futures::StreamExt;
 use http::{Method, StatusCode};
 use rustryx_api::{AdminGrant, ApiError, Authorized, Requires, RouteModule, RouteSet};
 use rustryx_core::audit::{AuditEvent, AuditKind};
-use rustryx_core::error::StoreError;
 use rustryx_core::identity::Principal;
-use rustryx_core::ids::RepositoryId;
 use rustryx_core::model::{RepoFormat, RepoType};
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{AssetRepo, AuditSink, RepositoryRepo};
@@ -26,6 +24,10 @@ use rustryx_format_raw::apt_index;
 use rustryx_format_raw::rpm_index::{self, IndexError};
 use serde::{Deserialize, Serialize};
 use url::Url;
+
+mod exclusion;
+
+pub(super) use exclusion::remember_sync_exclusions;
 
 const INDEX_LIMIT: usize = 200 * 1024 * 1024;
 const PARALLEL: usize = 4;
@@ -316,25 +318,6 @@ async fn filter_put(
     write_patterns(&mut repository.format_config, &include, &exclude);
     api.repositories.update(&repository).await?;
     Ok(Json(SyncFilterBody { include, exclude }))
-}
-
-/// After a cached file is deleted, keep its path out of the next synchronization.
-/// A repository that is not an RPM, APT, or APK proxy is left unchanged.
-pub(super) async fn remember_sync_exclusion(
-    repositories: &dyn RepositoryRepo,
-    id: RepositoryId,
-    path: &str,
-) -> Result<(), StoreError> {
-    let Some(mut repository) = repositories.get(id).await? else {
-        return Ok(());
-    };
-    if repository.repo_type != RepoType::Proxy || !syncable(repository.format) {
-        return Ok(());
-    }
-    if !push_exclusion(&mut repository.format_config, path) {
-        return Ok(());
-    }
-    repositories.update(&repository).await
 }
 
 async fn record_sync(
@@ -810,23 +793,6 @@ fn write_patterns(config: &mut serde_json::Value, include: &[String], exclude: &
     );
 }
 
-/// Returns whether `path` was newly stored. A path already covered by a pattern is not repeated.
-fn push_exclusion(config: &mut serde_json::Value, path: &str) -> bool {
-    let path = path.trim().trim_start_matches('/');
-    if path.is_empty() || path.len() > PATTERN_LEN || path.chars().any(char::is_control) {
-        return false;
-    }
-    let (_, exclude) = pattern_lists(config);
-    if exclude.iter().any(|pattern| glob_match(pattern, path)) {
-        return false;
-    }
-    let mut exclude = exclude;
-    exclude.push(path.to_owned());
-    let (include, _) = pattern_lists(config);
-    write_patterns(config, &include, &exclude);
-    true
-}
-
 fn string_list(config: &serde_json::Value, key: &str) -> Option<Vec<String>> {
     let value = config.get(key)?;
     if let Some(text) = value.as_str() {
@@ -894,18 +860,5 @@ mod tests {
         assert!(!path_selected("a/foo-debuginfo.rpm", &include, &exclude));
         assert!(!path_selected("a/foo.deb", &include, &exclude));
         assert!(path_selected("a/foo.deb", &[], &[]));
-    }
-
-    #[test]
-    fn a_deleted_path_is_stored_once_and_a_covered_path_is_not_repeated() {
-        let mut config = serde_json::json!({ "distribution": "stable" });
-        assert!(push_exclusion(&mut config, "/x86_64/foo.rpm"));
-        assert!(!push_exclusion(&mut config, "x86_64/foo.rpm"));
-        assert!(push_exclusion(&mut config, "x86_64/bar.rpm"));
-        let patterns = config.get("sync_exclude").unwrap().as_array().unwrap();
-        assert_eq!(patterns.len(), 2);
-        assert_eq!(config.get("distribution").unwrap(), "stable");
-        let mut covered = serde_json::json!({ "sync_exclude": ["*.rpm"] });
-        assert!(!push_exclusion(&mut covered, "a/b.rpm"));
     }
 }

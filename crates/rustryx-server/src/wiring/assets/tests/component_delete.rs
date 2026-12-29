@@ -185,6 +185,18 @@ async fn if_match_is_the_tag_of_the_component_and_binds_only_when_sent() {
     assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED);
     assert_eq!(stale.code(), "precondition_failed");
     assert_eq!(files_of(&node, id).await, Some(1));
+    let added = node.publish("hidden-raw", "lib/b.jar", Some(id)).await;
+    let changed = node.delete_component(id, Some("admin"), Some(&tag)).await;
+    assert_eq!(changed.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(files_of(&node, id).await, Some(2), "a file was added");
+    // Losing a file does not move the time of the component in any store.
+    let tag = node.get(&uri, Some("admin")).await.etag.expect("etag");
+    let gone = node.delete(added.id, Some("admin"), None).await;
+    assert_eq!(gone.status, GONE, "{}", gone.body);
+    let changed = node.delete_component(id, Some("admin"), Some(&tag)).await;
+    assert_eq!(changed.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(files_of(&node, id).await, Some(1), "a file was taken away");
+    let tag = node.get(&uri, Some("admin")).await.etag.expect("etag");
     let reply = node.delete_component(id, Some("admin"), Some(&tag)).await;
     assert_eq!(reply.status, GONE, "{}", reply.body);
 }
@@ -285,7 +297,12 @@ async fn every_file_stays_out_of_the_next_synchronization_once_it_is_deleted() {
     RepositoryRepo::create(&node.store, &proxy)
         .await
         .expect("repository");
-    let id = component_with(&node, "rpm-proxy", &["pool/a.rpm", "pool/b.rpm"]).await;
+    let id = component_with(
+        &node,
+        "rpm-proxy",
+        &["pool/a.rpm", "repodata/repomd.xml", "pool/b.rpm"],
+    )
+    .await;
     node.store.set_read_only(true, "backup").expect("switch");
     let unavailable = StatusCode::SERVICE_UNAVAILABLE;
     refused(&node, id, unavailable, "read_only_mode").await;
@@ -294,11 +311,14 @@ async fn every_file_stays_out_of_the_next_synchronization_once_it_is_deleted() {
     node.store.set_read_only(false, "").expect("switch");
     let reply = node.delete_component(id, Some("admin"), None).await;
     assert_eq!(reply.status, GONE, "{}", reply.body);
-    let after = node.repository("rpm-proxy").await.format_config.to_string();
-    assert!(
-        after.contains("pool/a.rpm") && after.contains("pool/b.rpm"),
-        "{after}"
-    );
+    let after = node.repository("rpm-proxy").await.format_config;
+    let mut excluded: Vec<_> = after["sync_exclude"]
+        .as_array()
+        .expect("list")
+        .iter()
+        .collect();
+    excluded.sort_unstable_by_key(ToString::to_string);
+    assert_eq!(excluded, ["pool/a.rpm", "pool/b.rpm"], "and not the index");
 }
 
 /// The registry keeps an image in one component: the manifest, its tags and the referrer links it
