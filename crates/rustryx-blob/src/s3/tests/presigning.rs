@@ -242,8 +242,8 @@ async fn capabilities_say_what_this_store_can_do() {
         !caps.lists_staging,
         "S3 cannot list stale uploads: an empty answer means cannot tell"
     );
-    assert!(!caps.resumable);
-    assert!(signed.resumable().is_none());
+    assert!(caps.resumable);
+    assert!(signed.resumable().is_some());
 }
 
 #[tokio::test]

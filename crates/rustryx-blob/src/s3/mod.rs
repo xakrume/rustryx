@@ -11,11 +11,13 @@
 //! process that is killed in the middle of an upload cannot abort it, and
 //! `object_store` 0.14 offers no way to list open multipart uploads, so
 //! [`BlobStore::list_stale_staging`] cannot find them (`capabilities().lists_staging` is
-//! false). Without the rule the parts stay in the bucket (and on the bill) forever. See
-//! `docs/blob.md`.
+//! false). Abandoned resumable sessions are regular objects under `_uploads/` and are
+//! listed. Without the rule the multipart parts stay in the bucket (and on the bill)
+//! forever. See `docs/blob.md`.
 
 mod list;
 mod presign;
+mod resumable;
 mod sink;
 
 use std::sync::Arc;
@@ -34,7 +36,7 @@ use object_store::{
 use rustryx_core::model::BlobStoreKind;
 use rustryx_core::ports::{
     BlobKey, BlobMeta, BlobRead, BlobStore, BlobStoreCapabilities, BlobWriter, ByteRange, KeyPage,
-    PresignOptions, PresignedUrl,
+    PresignOptions, PresignedUrl, ResumableBlobStore,
 };
 use rustryx_core::{BlobError, Secret};
 use time::OffsetDateTime;
@@ -302,9 +304,13 @@ impl BlobStore for S3BlobStore {
         .await
     }
 
-    /// Deleting a missing key succeeds. Cancel safe.
+    /// Deleting a missing key succeeds. A staging key `_staging/uploads/<handle>`
+    /// removes that resumable session. Cancel safe.
     async fn delete(&self, key: &BlobKey) -> Result<(), BlobError> {
         self.metered(Op::Delete, async {
+            if let Some(handle) = resumable::handle_of_session_key(key) {
+                return self.remove_session_objects(handle).await;
+            }
             let path = self.object_path(key)?;
             let backend_handle = Arc::clone(&self.backend);
             let outcome = with_deadline("s3 delete", self.deadline(), async {
@@ -323,13 +329,14 @@ impl BlobStore for S3BlobStore {
         .await
     }
 
-    /// Always empty, and `capabilities().lists_staging` is false: an empty answer here
-    /// means "cannot tell", not "none". Incomplete multipart uploads are the S3
-    /// equivalent of staging, but `object_store` cannot list them, so they are reaped by
-    /// the bucket lifecycle rule `AbortIncompleteMultipartUpload`, which is mandatory (see
-    /// the module docs). Cancel safe.
-    async fn list_stale_staging(&self, _min_age: Duration) -> Result<Vec<BlobKey>, BlobError> {
-        Ok(Vec::new())
+    /// Lists abandoned resumable sessions as `_staging/uploads/<handle>`. Incomplete
+    /// multipart uploads of monolithic writes cannot be listed (`object_store` has no
+    /// API for them), so `capabilities().lists_staging` stays false: an empty answer
+    /// still means "cannot tell" about those uploads, and the bucket lifecycle rule
+    /// `AbortIncompleteMultipartUpload` remains mandatory. A non-empty answer is real
+    /// and `delete` accepts the keys. Cancel safe.
+    async fn list_stale_staging(&self, min_age: Duration) -> Result<Vec<BlobKey>, BlobError> {
+        self.metered(Op::List, self.stale_uploads(min_age)).await
     }
 
     /// Probes a key that never exists: `NotFound` means the bucket answered and the
@@ -350,14 +357,22 @@ impl BlobStore for S3BlobStore {
         .await
     }
 
-    /// Listing keys is real on S3. Listing stale uploads is not (see `list_stale_staging`).
-    /// Presigning needs a signer and `presign.enabled`.
+    /// Listing keys is real on S3. Listing stale multipart uploads is not (see
+    /// `list_stale_staging`). Presigning needs a signer and `presign.enabled`.
+    /// Resumable uploads are implemented.
     fn capabilities(&self) -> BlobStoreCapabilities {
         let mut capabilities = BlobStoreCapabilities::default();
         capabilities.lists_keys = true;
         capabilities.can_presign =
             self.backend.signer.is_some() && self.backend.settings.presign.enabled;
+        capabilities.resumable = true;
         capabilities
+    }
+
+    /// Chunked uploads that span requests. The session lives in the bucket, so a
+    /// restart of the process continues it.
+    fn resumable(&self) -> Option<&dyn ResumableBlobStore> {
+        Some(self)
     }
 
     /// Waits for the aborts that dropped writers left behind (architecture 1.4: unfinished

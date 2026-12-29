@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use bytes::Bytes;
 use futures::TryStreamExt;
 use object_store::memory::InMemory;
+use rustryx_core::BlobError;
 use rustryx_core::ports::BlobStore;
 
 use super::*;
@@ -534,7 +535,7 @@ async fn health_succeeds_when_the_probe_key_is_absent() {
 }
 
 #[tokio::test]
-async fn stale_listing_is_empty_because_s3_cannot_list_uploads() {
+async fn stale_listing_is_empty_because_s3_cannot_list_multipart_uploads() {
     let fx = fixture();
     let mut writer = fx.store.begin(&key("open"), None).await.unwrap();
     writer.write(pattern(PART * 2)).await.unwrap();
@@ -623,4 +624,132 @@ fn building_from_config_needs_no_network_and_validates() {
     bad.endpoint = Some("http://127.0.0.1:9000".into());
     bad.allow_http = false;
     assert!(S3BlobStore::new("unit", &bad, None).is_err());
+}
+
+#[tokio::test]
+async fn an_s3_resumable_upload_survives_a_new_store_on_the_same_bucket() {
+    let fx = fixture();
+    let resumable = fx.store.resumable().unwrap();
+    let handle = resumable.begin_resumable(&key("layer")).await.unwrap();
+    resumable
+        .append(&handle, 0, Bytes::from_static(b"hel"))
+        .await
+        .unwrap();
+    assert!(fx.store.head(&key("layer")).await.unwrap().is_none());
+
+    let again = S3BlobStore::from_backends(
+        Arc::clone(&fx.target) as Arc<dyn ObjectStore>,
+        Arc::clone(&fx.fake) as Arc<dyn MultipartStore>,
+        "",
+        settings(4),
+    )
+    .unwrap();
+    let resumable = again.resumable().unwrap();
+    assert_eq!(resumable.length(&handle).await.unwrap(), 3);
+    let wrong = resumable
+        .append(&handle, 9, Bytes::from_static(b"!"))
+        .await
+        .unwrap_err();
+    assert!(matches!(wrong, BlobError::RangeNotSatisfiable));
+    resumable
+        .append(&handle, 3, Bytes::from_static(b"lo"))
+        .await
+        .unwrap();
+    let commit = resumable.finalize(handle.clone()).await.unwrap();
+    assert_eq!(commit, digest(b"hello"));
+    assert_eq!(read_all(&again, "layer", None).await, b"hello");
+    assert!(matches!(
+        resumable.length(&handle).await,
+        Err(BlobError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn an_abandoned_s3_upload_is_listed_and_deleted_by_the_sweep() {
+    let fx = fixture();
+    let resumable = fx.store.resumable().unwrap();
+    let abandoned = resumable.begin_resumable(&key("left")).await.unwrap();
+    resumable
+        .append(&abandoned, 0, Bytes::from_static(b"x"))
+        .await
+        .unwrap();
+    let aborted = resumable.begin_resumable(&key("gone")).await.unwrap();
+    resumable.abort(aborted.clone()).await.unwrap();
+    resumable.abort(aborted).await.unwrap();
+
+    let stale = fx.store.list_stale_staging(Duration::ZERO).await.unwrap();
+    assert_eq!(stale.len(), 1);
+    assert!(stale[0].as_str().starts_with("_staging/uploads/"));
+    fx.store.delete(&stale[0]).await.unwrap();
+    fx.store.delete(&stale[0]).await.unwrap();
+    assert!(matches!(
+        resumable.length(&abandoned).await,
+        Err(BlobError::NotFound)
+    ));
+    assert!(fx.store.head(&key("left")).await.unwrap().is_none());
+    let leftover: Vec<_> = fx.target.list(None).try_collect().await.unwrap();
+    assert!(
+        leftover
+            .iter()
+            .all(|meta| !meta.location.as_ref().contains("_uploads/")),
+        "{leftover:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_session_whose_removal_stopped_early_must_not_replace_the_blob() {
+    let fx = fixture();
+    let resumable = fx.store.resumable().unwrap();
+    let handle = resumable.begin_resumable(&key("layer")).await.unwrap();
+    resumable
+        .append(&handle, 0, Bytes::from_static(b"hello"))
+        .await
+        .unwrap();
+    let key_object = ObjectPath::from(format!("_uploads/{}/key", handle.as_str()));
+    let saved = fx
+        .target
+        .get(&key_object)
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    resumable.finalize(handle.clone()).await.unwrap();
+    fx.target
+        .put(&key_object, object_store::PutPayload::from(saved))
+        .await
+        .unwrap();
+    let again = resumable.finalize(handle).await;
+    assert!(matches!(again, Err(BlobError::NotFound)), "{again:?}");
+    assert_eq!(read_all(&fx.store, "layer", None).await, b"hello");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_s3_finalizes_of_one_session_leave_the_published_blob() {
+    let fx = fixture();
+    let store = std::sync::Arc::new(fx.store);
+    let resumable = store.resumable().unwrap();
+    let handle = resumable.begin_resumable(&key("layer")).await.unwrap();
+    resumable
+        .append(&handle, 0, Bytes::from_static(b"hello"))
+        .await
+        .unwrap();
+    let first = {
+        let store = std::sync::Arc::clone(&store);
+        let handle = handle.clone();
+        tokio::spawn(async move { store.resumable().unwrap().finalize(handle).await })
+    };
+    let second = {
+        let store = std::sync::Arc::clone(&store);
+        let handle = handle.clone();
+        tokio::spawn(async move { store.resumable().unwrap().finalize(handle).await })
+    };
+    let outcomes = [first.await.unwrap(), second.await.unwrap()];
+    let wins = outcomes.iter().filter(|item| item.is_ok()).count();
+    let losses = outcomes
+        .iter()
+        .filter(|item| matches!(item, Err(BlobError::NotFound)))
+        .count();
+    assert_eq!((wins, losses), (1, 1), "{outcomes:?}");
+    assert_eq!(read_all(&store, "layer", None).await, b"hello");
 }

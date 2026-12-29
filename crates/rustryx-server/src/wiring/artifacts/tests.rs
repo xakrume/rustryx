@@ -26,18 +26,22 @@ use tower::ServiceExt;
 use super::*;
 use crate::wiring::blobs::FormatStores;
 
-/// Claims nothing. A request with no credential stays anonymous. A bearer is left for the
-/// registry hook, and is a 401 when that hook is not installed or rejects it.
+/// Claims nothing. A request with no credential stays anonymous. A bearer is refused the
+/// way the production chain refuses a token nobody claimed, so `/v2` has to ask the
+/// registry hook.
 struct Anonymous;
 
 #[async_trait]
 impl Authenticator for Anonymous {
     async fn authenticate(
         &self,
-        _credentials: &Credentials,
+        credentials: &Credentials,
         _context: &AuthContext,
     ) -> Result<Option<Principal>, AuthError> {
-        Ok(None)
+        match credentials {
+            Credentials::Bearer(_) => Err(AuthError::InvalidToken("unsupported bearer token")),
+            _ => Ok(None),
+        }
     }
 }
 

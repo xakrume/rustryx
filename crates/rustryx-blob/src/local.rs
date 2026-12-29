@@ -3,8 +3,9 @@
 //! Layout under the root (see also `docs/blob.md`):
 //!
 //! ```text
-//! <root>/_staging/<uuidv7>.part     in-flight writes, never served
-//! <root>/<b0>/<b1>/<key>            committed blobs (b0 b1 = shard, see crate::key)
+//! <root>/_staging/<uuidv7>.part              in-flight writes, never served
+//! <root>/_staging/uploads/<handle>/          resumable sessions, never served
+//! <root>/<b0>/<b1>/<key>                     committed blobs (b0 b1 = shard, see crate::key)
 //! ```
 //!
 //! A write goes to a temporary file in `_staging/`, which lives under the SAME root
@@ -30,6 +31,7 @@ use rustryx_core::BlobError;
 use rustryx_core::model::BlobStoreKind;
 use rustryx_core::ports::{
     BlobKey, BlobMeta, BlobRead, BlobStore, BlobStoreCapabilities, BlobWriter, ByteRange, KeyPage,
+    ResumableBlobStore, UploadHandle,
 };
 use time::OffsetDateTime;
 use tokio::fs::{self, File, OpenOptions};
@@ -46,6 +48,7 @@ use crate::metrics::{MeteredWriter, Op, StoreMetrics};
 use crate::read::{READ_CHUNK_BYTES, resolve_range};
 
 mod list;
+mod resumable;
 
 /// Buffer between the 64 KiB slices and the file. Fewer, larger writes mean fewer
 /// hops to the blocking pool; 256 KiB is the whole per-upload memory of this store.
@@ -242,6 +245,8 @@ impl LocalBlobStore {
         let name = key.as_str().strip_prefix(STAGING_DIR)?.strip_prefix('/')?;
         if is_staging_name(name) {
             Some(Ok(self.inner.staging.join(name)))
+        } else if let Some(handle) = resumable::handle_of_session_key(key) {
+            Some(Ok(self.uploads_dir().join(handle)))
         } else {
             Some(Err(BlobError::InvalidKey("malformed staging identifier")))
         }
@@ -417,11 +422,16 @@ impl BlobStore for LocalBlobStore {
     /// the free space floor: deleting is how a full disk recovers.
     async fn delete(&self, key: &BlobKey) -> Result<(), BlobError> {
         self.metered(Op::Delete, async {
+            if let Some(handle) = resumable::handle_of_session_key(key) {
+                let handle = UploadHandle::new(handle)?;
+                return self.remove_session(&handle).await;
+            }
             let path = match self.staging_path(key) {
                 Some(staging) => staging?,
                 None => self.blob_path(key)?,
             };
-            match fs::remove_file(&path).await {
+            let outcome = fs::remove_file(&path).await;
+            match outcome {
                 Ok(()) => Ok(()),
                 Err(err) if is_absent(err.kind()) => Ok(()),
                 Err(err) => Err(backend("delete blob", err)),
@@ -453,7 +463,14 @@ impl BlobStore for LocalBlobStore {
         let mut capabilities = BlobStoreCapabilities::default();
         capabilities.lists_staging = true;
         capabilities.lists_keys = true;
+        capabilities.resumable = true;
         capabilities
+    }
+
+    /// Chunked uploads that span requests. The session lives on disk, so a restart
+    /// of the process continues it.
+    fn resumable(&self) -> Option<&dyn ResumableBlobStore> {
+        Some(self)
     }
 
     /// Waits for the removals that dropped writers left behind and stops the disk monitor.
@@ -508,10 +525,13 @@ impl LocalBlobStore {
             }
         }
         names.sort_unstable();
-        Ok(names
+        let mut keys: Vec<BlobKey> = names
             .into_iter()
             .map(|n| BlobKey::new(format!("{STAGING_DIR}/{n}")))
-            .collect())
+            .collect();
+        keys.extend(self.stale_uploads(min_age).await?);
+        keys.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        Ok(keys)
     }
 
     async fn probe_root(&self) -> Result<(), BlobError> {

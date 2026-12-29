@@ -288,9 +288,11 @@ pub trait ResumableBlobStore: Send + Sync {
     /// Bytes staged so far. Cancel safe.
     async fn length(&self, handle: &UploadHandle) -> Result<u64, BlobError>;
 
-    /// Joins, hashes and commits. Abandoned handles are removed by the staging sweep after
-    /// `gc.min_age_secs`. Not cancel safe: if cancelled, the object may or may not be visible,
-    /// so the caller must not publish metadata for it.
+    /// Joins, hashes and commits. The first call takes the session; a second call of the
+    /// same handle is `NotFound`. A call that fails after taking the session cannot be
+    /// retried. Abandoned handles are removed by the staging sweep after `gc.min_age_secs`.
+    /// Not cancel safe: if cancelled, the object may or may not be visible, so the caller
+    /// must not publish metadata for it.
     async fn finalize(&self, handle: UploadHandle) -> Result<BlobCommit, BlobError>;
 
     /// Discards the staged chunks. Idempotent.

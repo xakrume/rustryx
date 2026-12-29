@@ -45,10 +45,13 @@ impl Authenticator for Tokens {
         credentials: &Credentials,
         _context: &AuthContext,
     ) -> Result<Option<Principal>, AuthError> {
-        Ok(match credentials {
-            Credentials::Bearer(token) => self.0.get(token.expose()).cloned(),
-            _ => None,
-        })
+        match credentials {
+            Credentials::Bearer(token) => match self.0.get(token.expose()).cloned() {
+                Some(principal) => Ok(Some(principal)),
+                None => Err(AuthError::InvalidToken("unsupported bearer token")),
+            },
+            _ => Ok(None),
+        }
     }
 }
 
