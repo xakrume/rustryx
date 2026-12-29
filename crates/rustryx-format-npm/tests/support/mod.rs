@@ -20,6 +20,7 @@
 )]
 
 pub mod interrupt;
+pub mod package;
 
 use std::sync::Arc;
 

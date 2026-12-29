@@ -12,7 +12,7 @@ use rustryx_core::ids::{ComponentId, ImmutabilityRuleId, LifecycleHoldId, Projec
 use rustryx_core::lifecycle::{
     HoldKind, HoldTarget, ImmutabilityRule, ItemKind, NameSelector, PolicyScope,
 };
-use rustryx_core::model::{Asset, Component, Repository, WritePolicy};
+use rustryx_core::model::{Asset, Component, Repository, WriteOptions, WritePolicy};
 use rustryx_core::quota::{QuotaExceeded, QuotaScope};
 use time::OffsetDateTime;
 
@@ -279,25 +279,58 @@ impl State {
         plus - minus
     }
 
+    /// Bytes a scope gets back when the caller deletes `named`, the asset of
+    /// `WriteOptions::replaces`: its size when nothing else in the scope holds the blob once
+    /// `incoming` is in place of `replaced`.
+    fn quota_credit(
+        &self,
+        scope: QuotaScope,
+        incoming: &rustryx_core::model::BlobRecord,
+        replaced: Option<&Asset>,
+        named: &Asset,
+    ) -> i128 {
+        let shared = named.blob_id == incoming.id
+            || self
+                .assets
+                .values()
+                .filter(|a| a.id != named.id && Some(a.id) != replaced.map(|r| r.id))
+                .any(|a| a.blob_id == named.blob_id && self.in_scope(a, scope));
+        if shared {
+            0
+        } else {
+            i128::from(named.size_bytes)
+        }
+    }
+
     /// `RX006`: refuses a write whose delta would push a limited scope over its limit.
+    ///
+    /// The asset of `WriteOptions::replaces` is credited when it is in the repository of the
+    /// write, and not when it is the one the write overwrites, which the delta has already.
     pub(crate) fn check_quota(
         &self,
         repository: &Repository,
         incoming: &rustryx_core::model::BlobRecord,
         replaced: Option<&Asset>,
+        options: &WriteOptions,
     ) -> Result<(), PolicyViolation> {
+        let named = options
+            .replaces
+            .filter(|id| Some(*id) != replaced.map(|r| r.id))
+            .and_then(|id| self.assets.get(&id))
+            .filter(|asset| asset.repository_id == repository.id);
         for scope in self.scopes_of(repository) {
             let Some(limit) = self.scope_limit(scope) else {
                 continue;
             };
-            let delta = self.quota_delta(scope, incoming, replaced);
+            let credit = named.map_or(0, |n| self.quota_credit(scope, incoming, replaced, n));
+            let delta = self.quota_delta(scope, incoming, replaced) - credit;
             let (used, _) = self.scope_usage(scope);
             if delta > 0 && i128::from(used) + delta > i128::from(limit) {
                 return Err(PolicyViolation::QuotaExceeded(QuotaExceeded {
                     scope,
                     limit_bytes: limit,
                     used_bytes: used,
-                    requested_bytes: incoming.size_bytes,
+                    requested_bytes: u64::try_from(delta).unwrap_or(u64::MAX),
                 }));
             }
         }

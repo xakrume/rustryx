@@ -602,6 +602,15 @@ pub struct WriteOptions {
     /// request data; it is false by default and `with_override_immutable` is the only way to
     /// turn it on.
     pub override_immutable: bool,
+    /// The asset at ANOTHER path that this write takes the place of: the caller deletes it once
+    /// the write is through. The quota check leaves it out of the sum, so a full scope takes a
+    /// successor that is no larger. It must be in the repository of the write; an id of another
+    /// repository or of a deleted asset gives nothing, and content another asset shares counts.
+    ///
+    /// Set by format code only, never from request data. The transaction cannot see whether the
+    /// asset really goes, so the caller names one asset for one successful write. It is an id
+    /// because a path can hold another file by the time of the write.
+    pub replaces: Option<AssetId>,
     /// Who acts, for events and for the audit batch row. `None` means the system.
     pub actor: Option<ActorRef>,
     /// Request id for log correlation.
@@ -611,7 +620,7 @@ pub struct WriteOptions {
 }
 
 impl WriteOptions {
-    /// Upsert, no override, no actor, no request id, no events.
+    /// Upsert, no override, nothing replaced, no actor, no request id, no events.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -628,6 +637,14 @@ impl WriteOptions {
     #[must_use]
     pub fn with_override_immutable(mut self, value: bool) -> Self {
         self.override_immutable = value;
+        self
+    }
+
+    /// Names the asset at another path this write takes the place of. See the field docs: format
+    /// code only.
+    #[must_use]
+    pub fn with_replaces(mut self, asset: Option<AssetId>) -> Self {
+        self.replaces = asset;
         self
     }
 

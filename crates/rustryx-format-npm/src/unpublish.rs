@@ -205,7 +205,8 @@ impl NpmHandler {
     /// The pipeline deletes the content first, so a refusal leaves the document as it is. After
     /// that the delete counts. When the document cannot be written (a full quota, a store that
     /// went away) the version stays listed without a tarball, which the log says at error level.
-    /// To repair it, make room if a quota was the reason, then run
+    /// A quota is the reason only while an old document cannot be deleted. To repair it, make room
+    /// or let the old document go (a hold, an immutability rule), then run
     /// `npm unpublish <package>@<version>`: [`Self::unpublish_by_document`] does not need the
     /// content to be there. While the version is listed, it cannot be published again.
     pub(crate) async fn delete_component_and_entry(

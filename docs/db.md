@@ -252,6 +252,18 @@ that does not exist.
   between reading and writing, so twenty concurrent publishes into a quota of 100 bytes with ten
   byte blobs succeed exactly ten times; repositories without a quota do not serialize. Project
   quotas and the counters belong to the lifecycle stream and replace this sum.
+* `WriteOptions::replaces` names an asset at another path that the caller deletes after the write
+  (the npm document before the new one). The sum compared with the repository and the project
+  limit leaves it out, and its room comes off the delta, so a write no larger than that asset
+  passes. One statement returns both sums, with and without the asset: two statements would see
+  two snapshots under `READ COMMITTED`, and a delete in between would be credited twice. The asset
+  must be in the repository of the write, also for the project quota; an id of another repository
+  or of a deleted asset matches no row, and a blob another asset shares still counts. An id equal
+  to the asset at the written path is ignored, the delta has that one already.
+  `quota_usage.used_bytes` is the real sum, with the old file. The transaction cannot see whether
+  the asset goes: every write that names it gets the credit while it is there. A write larger than
+  it is then stopped by the sum, one that is not larger is not, so the caller must name an asset
+  with one successful write only. `quota_replaces_tests` has the cases, `link` included.
 * Outbox events ride in the transaction of the write (`publish_with`, `link`,
   `delete_by_path_checked`, `delete_checked`): one `INSERT .. SELECT FROM unnest(..) WITH ORDINALITY
   ORDER BY ord`, so sequence numbers follow the order of the drafts, and one `pg_notify` of
