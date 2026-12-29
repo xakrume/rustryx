@@ -30,6 +30,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use tower::ServiceExt;
 
+use super::super::test_engine::engine;
 use super::super::{BrowseModule, Limits};
 use crate::wiring::authorizer::{AuthorizerStores, authorizer};
 use crate::wiring::client_setup::SetupHttp;
@@ -344,8 +345,10 @@ pub(super) async fn node_with(accounts: &[Account], limits: Limits) -> Node {
         fallback_scheme: "http",
         anonymous_enabled: false,
     };
-    let module = BrowseModule::new(shared(), shared(), shared(), Arc::clone(&rbac), http)
-        .with_limits(limits);
+    let engine = engine(&store, &rbac);
+    let checker = Arc::clone(&rbac);
+    let module =
+        BrowseModule::new(shared(), shared(), shared(), checker, engine, http).with_limits(limits);
     let mut settings = ApiSettings::default();
     settings.require_https = false;
     let state = AppState::unwired()

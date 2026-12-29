@@ -383,6 +383,7 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         base_url.clone(),
         pool.clone(),
         gc,
+        formats.engine.clone(),
     )?);
     modules.push(assets_module(
         config,
@@ -488,6 +489,7 @@ fn management_modules(
     base_url: Option<url::Url>,
     pool: sqlx::PgPool,
     gc: Arc<gc::start::GcStarter>,
+    engine: rustryx_format_core::FormatEngine,
 ) -> anyhow::Result<Vec<Arc<dyn RouteModule>>> {
     Ok(vec![
         repository_module(config, repos, rbac, base_url.clone())?,
@@ -497,6 +499,7 @@ fn management_modules(
             Arc::clone(&repos.assets),
             Arc::clone(&repos.components),
             Arc::clone(rbac) as Arc<dyn RbacChecker>,
+            engine,
             client_setup::SetupHttp {
                 base_url: base_url.clone(),
                 fallback_scheme: public_url::fallback_scheme(config.server.require_https),

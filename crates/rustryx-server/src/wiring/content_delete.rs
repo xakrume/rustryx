@@ -59,17 +59,19 @@ pub(super) struct Caller {
 impl Caller {
     /// The request as the format engine takes it, so its audit names the actor, the address and
     /// the request.
-    pub(super) fn request(self, path: String, base: Url, headers: &HeaderMap) -> RequestHead {
+    pub(super) fn request(&self, path: String, base: Url, headers: &HeaderMap) -> RequestHead {
         let user_agent = headers
             .get(USER_AGENT)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        RequestHead::new(Method::DELETE, path, self.principal, base).with_client(ClientInfo {
-            ip: self.ip,
-            user_agent,
-            request_id: current_request_id().map(|id| id.as_str().to_owned()),
-            ..ClientInfo::default()
-        })
+        RequestHead::new(Method::DELETE, path, self.principal.clone(), base).with_client(
+            ClientInfo {
+                ip: self.ip,
+                user_agent,
+                request_id: current_request_id().map(|id| id.as_str().to_owned()),
+                ..ClientInfo::default()
+            },
+        )
     }
 }
 

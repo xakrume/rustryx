@@ -10,7 +10,10 @@
 //!
 //! Two more accounts browse a part of `hidden-raw` through a content selector: `docs-only`
 //! what lies below `/docs/`, `no-docs` everything else. `docs-keeper` sees what `docs-only`
-//! sees and may delete it. `maintainer` maintains the project `team`.
+//! sees and may delete it, `docs-cleaner` sees everything there and may delete the same part.
+//! `maintainer` maintains the project `team`.
+//!
+//! The browse routes are there as well, for the components of these repositories.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -47,6 +50,8 @@ use tower::ServiceExt;
 
 use crate::wiring::assets::{AssetsDeps, AssetsModule, ScanBudget};
 use crate::wiring::authorizer::{AuthorizerStores, authorizer};
+use crate::wiring::browse::BrowseModule;
+use crate::wiring::client_setup::SetupHttp;
 use crate::wiring::formats;
 use crate::wiring::repositories::{RepoHttp, RepositoriesModule};
 
@@ -117,6 +122,17 @@ impl Node {
     /// `DELETE` of the file `id`, with `If-Match` when `tag` is given.
     pub(super) async fn delete(&self, id: AssetId, who: Option<&str>, tag: Option<&str>) -> Reply {
         let uri = format!("/api/v1/assets/{id}");
+        self.send(Method::DELETE, &uri, who, tag).await
+    }
+
+    /// `DELETE` of the component `id`, with `If-Match` when `tag` is given.
+    pub(super) async fn delete_component(
+        &self,
+        id: ComponentId,
+        who: Option<&str>,
+        tag: Option<&str>,
+    ) -> Reply {
+        let uri = format!("/api/v1/components/{id}");
         self.send(Method::DELETE, &uri, who, tag).await
     }
 
@@ -259,6 +275,15 @@ async fn selective(
     principal
 }
 
+/// Sees all of `hidden-raw` and may delete what lies below `/docs/`.
+async fn cleaner(store: &MemStore) -> Principal {
+    let docs = r#"path =~ "^/docs/.*""#;
+    let mut cleaner = selective(store, "docs-cleaner", docs, &[Action::Delete]).await;
+    let sees = selective(store, "all-seeing", "true", &[Action::Browse, Action::Read]).await;
+    cleaner.roles.extend(sees.roles);
+    cleaner
+}
+
 async fn repositories(store: &MemStore) {
     for (name, anonymous) in [
         ("open-raw", true),
@@ -346,6 +371,7 @@ async fn node_over(store: MemStore, blob_stores: Arc<dyn BlobStoreRepo>, anonymo
             "docs-keeper",
             selective(&store, "docs-keeper", r#"path =~ "^/docs/.*""#, &keep).await,
         ),
+        ("docs-cleaner", cleaner(&store).await),
         (
             "no-docs",
             selective(&store, "no-docs", r#"!(path =~ "^/docs/.*")"#, &see).await,
@@ -384,6 +410,22 @@ fn repositories_module(
     )
 }
 
+fn browse_module(
+    store: &MemStore,
+    rbac: &Arc<dyn RbacChecker>,
+    engine: FormatEngine,
+    anonymous: bool,
+) -> BrowseModule {
+    let shared = || Arc::new(store.clone());
+    let http = SetupHttp {
+        base_url: None,
+        fallback_scheme: "http",
+        anonymous_enabled: anonymous,
+    };
+    let rbac = Arc::clone(rbac);
+    BrowseModule::new(shared(), shared(), shared(), rbac, engine, http)
+}
+
 /// The engine of the node, with every format it serves.
 fn engine(
     store: &MemStore,
@@ -420,6 +462,7 @@ fn router(
         anonymous,
     ));
     let stores: Arc<dyn BlobStoreRegistry> = Arc::new(OneStore(Arc::clone(objects)));
+    let engine = engine(store, &rbac, Arc::clone(&stores), audit);
     let assets = AssetsModule::new(AssetsDeps {
         repositories: shared(),
         assets: shared(),
@@ -428,7 +471,7 @@ fn router(
         users: shared(),
         downloads: shared(),
         rbac: Arc::clone(&rbac),
-        engine: engine(store, &rbac, Arc::clone(&stores), audit),
+        engine: engine.clone(),
         stores,
         base_url: None,
         require_https: false,
@@ -439,6 +482,7 @@ fn router(
         },
     });
     let repositories = repositories_module(store, &rbac, anonymous);
+    let browse = browse_module(store, &rbac, engine, anonymous);
     let mut settings = ApiSettings::default();
     settings.require_https = false;
     settings.anonymous_enabled = anonymous;
@@ -449,5 +493,6 @@ fn router(
     RouterBuilder::new(state)
         .module(Arc::new(assets))
         .module(Arc::new(repositories))
+        .module(Arc::new(browse))
         .build()
 }

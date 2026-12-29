@@ -125,7 +125,9 @@ A real format overrides what is special:
   * hosted delete: `cx.hosted().delete(&path)` returns the blob that lost its last
     reference, `None` when another asset (a linked copy) still references it.
     `cx.proxy().evict(&path)` drops a cached copy of a proxy the same way, without asking
-    `write_policy` (a proxy is always `deny`).
+    `write_policy` (a proxy is always `deny`). `delete_component` and `evict_component` do
+    the same for a component and the files the caller decided about: `false`, and nothing
+    deleted, when it has another file by then.
   * hosted read: `cx.hosted().download(&req)` for stored files; for generated
     documents read `cx.ports().assets/components` and build the response yourself.
     Blob stores are reached with `cx.store().await` (new writes) and

@@ -158,9 +158,18 @@ pub(super) async fn refused(
     path: &NormalizedPath,
     error: MutationError,
 ) -> FormatError {
+    rejected(cx, target(cx, path), error).await
+}
+
+/// [`refused`] for something that is not one path.
+pub(super) async fn rejected(
+    cx: &FormatContext,
+    target: String,
+    error: MutationError,
+) -> FormatError {
     if let MutationError::Violation(violation) = &error {
         metrics::policy_violation(cx.repository().format, violation.label());
-        cx.audit_rejection(target(cx, path), violation).await;
+        cx.audit_rejection(target, violation).await;
     }
     error.into()
 }

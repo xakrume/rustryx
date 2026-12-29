@@ -33,7 +33,7 @@ use axum_core::body::Body;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, header};
 use rustryx_core::error::UpstreamError as CoreUpstreamError;
-use rustryx_core::model::{Asset, BlobRecord, ProxyConfig, RepoType};
+use rustryx_core::model::{Asset, BlobRecord, Component, ProxyConfig, RepoType};
 use rustryx_core::ports::BlobKey;
 use time::OffsetDateTime;
 use tokio::sync::oneshot;
@@ -51,7 +51,8 @@ use crate::conditional::{etag_from_checksums, format_http_date};
 use crate::context::FormatContext;
 use crate::error::{FormatError, UpstreamFailureKind};
 use crate::hosted::{
-    CacheStatus, ComponentSpec, ServeOptions, X_RUSTRYX_CACHE, remove_asset, serve_asset,
+    CacheStatus, ComponentSpec, ServeOptions, X_RUSTRYX_CACHE, remove_asset, remove_component,
+    serve_asset,
 };
 use crate::metrics;
 use crate::path::NormalizedPath;
@@ -266,10 +267,30 @@ impl<'a> ProxyPipeline<'a> {
     /// `MethodNotAllowed` when the repository is not a proxy, `NotFound` when there is no such
     /// copy, `Policy` when immutability, a hold or read only mode refuses.
     pub async fn evict(&self, path: &NormalizedPath) -> Result<Option<BlobRecord>, FormatError> {
-        if self.cx.repository().repo_type != RepoType::Proxy {
-            return Err(FormatError::MethodNotAllowed { allow: "GET, HEAD" });
-        }
+        self.require_proxy()?;
         remove_asset(self.cx, path).await
+    }
+
+    /// Deletes the cached copies of a whole component: [`Self::evict`] with the rules of
+    /// [`HostedPipeline::delete_component`](crate::hosted::HostedPipeline::delete_component).
+    ///
+    /// # Errors
+    /// As [`Self::evict`]. `NotFound` for a component of another repository.
+    pub async fn evict_component(
+        &self,
+        component: &Component,
+        files: &[Asset],
+    ) -> Result<bool, FormatError> {
+        self.require_proxy()?;
+        remove_component(self.cx, component, files).await
+    }
+
+    fn require_proxy(&self) -> Result<(), FormatError> {
+        if self.cx.repository().repo_type == RepoType::Proxy {
+            Ok(())
+        } else {
+            Err(FormatError::MethodNotAllowed { allow: "GET, HEAD" })
+        }
     }
 
     /// Serves an artifact: from the cache when fresh, otherwise by filling the cache
