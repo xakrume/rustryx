@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use bytes::Bytes;
 use futures::TryStreamExt;
 use object_store::memory::InMemory;
+use rustryx_core::BlobError;
 use rustryx_core::ports::BlobStore;
 
 use super::*;
@@ -693,4 +694,62 @@ async fn an_abandoned_s3_upload_is_listed_and_deleted_by_the_sweep() {
             .all(|meta| !meta.location.as_ref().contains("_uploads/")),
         "{leftover:?}"
     );
+}
+
+#[tokio::test]
+async fn a_session_whose_removal_stopped_early_must_not_replace_the_blob() {
+    let fx = fixture();
+    let resumable = fx.store.resumable().unwrap();
+    let handle = resumable.begin_resumable(&key("layer")).await.unwrap();
+    resumable
+        .append(&handle, 0, Bytes::from_static(b"hello"))
+        .await
+        .unwrap();
+    let key_object = ObjectPath::from(format!("_uploads/{}/key", handle.as_str()));
+    let saved = fx
+        .target
+        .get(&key_object)
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    resumable.finalize(handle.clone()).await.unwrap();
+    fx.target
+        .put(&key_object, object_store::PutPayload::from(saved))
+        .await
+        .unwrap();
+    let again = resumable.finalize(handle).await;
+    assert!(matches!(again, Err(BlobError::NotFound)), "{again:?}");
+    assert_eq!(read_all(&fx.store, "layer", None).await, b"hello");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_s3_finalizes_of_one_session_leave_the_published_blob() {
+    let fx = fixture();
+    let store = std::sync::Arc::new(fx.store);
+    let resumable = store.resumable().unwrap();
+    let handle = resumable.begin_resumable(&key("layer")).await.unwrap();
+    resumable
+        .append(&handle, 0, Bytes::from_static(b"hello"))
+        .await
+        .unwrap();
+    let first = {
+        let store = std::sync::Arc::clone(&store);
+        let handle = handle.clone();
+        tokio::spawn(async move { store.resumable().unwrap().finalize(handle).await })
+    };
+    let second = {
+        let store = std::sync::Arc::clone(&store);
+        let handle = handle.clone();
+        tokio::spawn(async move { store.resumable().unwrap().finalize(handle).await })
+    };
+    let outcomes = [first.await.unwrap(), second.await.unwrap()];
+    let wins = outcomes.iter().filter(|item| item.is_ok()).count();
+    let losses = outcomes
+        .iter()
+        .filter(|item| matches!(item, Err(BlobError::NotFound)))
+        .count();
+    assert_eq!((wins, losses), (1, 1), "{outcomes:?}");
+    assert_eq!(read_all(&store, "layer", None).await, b"hello");
 }

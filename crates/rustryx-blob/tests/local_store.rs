@@ -742,3 +742,55 @@ async fn an_abandoned_local_upload_is_listed_and_deleted_by_the_sweep() {
     ));
     assert!(store.head(&key("left")).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn a_chunk_left_half_written_does_not_block_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("blobs");
+    let store = LocalBlobStore::open(&root).await.unwrap();
+    let resumable = store.resumable().unwrap();
+    let handle = resumable.begin_resumable(&key("layer")).await.unwrap();
+    resumable
+        .append(&handle, 0, Bytes::from_static(b"hel"))
+        .await
+        .unwrap();
+    let session = root.join("_staging/uploads").join(handle.as_str());
+    std::fs::write(session.join(".00000001.tmp"), b"l").unwrap();
+    assert_eq!(resumable.length(&handle).await.unwrap(), 3);
+    resumable
+        .append(&handle, 3, Bytes::from_static(b"lo"))
+        .await
+        .unwrap();
+    let commit = resumable.finalize(handle).await.unwrap();
+    assert_eq!(commit, digest(b"hello"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_finalizes_of_one_session_leave_the_published_blob() {
+    let (_dir, store) = open().await;
+    let store = std::sync::Arc::new(store);
+    let resumable = store.resumable().unwrap();
+    let handle = resumable.begin_resumable(&key("layer")).await.unwrap();
+    resumable
+        .append(&handle, 0, Bytes::from_static(b"hello"))
+        .await
+        .unwrap();
+    let first = {
+        let store = std::sync::Arc::clone(&store);
+        let handle = handle.clone();
+        tokio::spawn(async move { store.resumable().unwrap().finalize(handle).await })
+    };
+    let second = {
+        let store = std::sync::Arc::clone(&store);
+        let handle = handle.clone();
+        tokio::spawn(async move { store.resumable().unwrap().finalize(handle).await })
+    };
+    let outcomes = [first.await.unwrap(), second.await.unwrap()];
+    let wins = outcomes.iter().filter(|item| item.is_ok()).count();
+    let losses = outcomes
+        .iter()
+        .filter(|item| matches!(item, Err(BlobError::NotFound)))
+        .count();
+    assert_eq!((wins, losses), (1, 1), "{outcomes:?}");
+    assert_eq!(read_all(&store, "layer", None).await, b"hello");
+}

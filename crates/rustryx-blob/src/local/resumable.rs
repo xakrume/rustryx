@@ -35,6 +35,7 @@ use crate::read::READ_CHUNK_BYTES;
 /// Directory of resumable sessions inside `_staging`.
 pub(super) const UPLOADS_DIR: &str = "uploads";
 const KEY_FILE: &str = "key";
+const CLAIM_FILE: &str = "claimed";
 const PART_SUFFIX: &str = ".part";
 const TMP_SUFFIX: &str = ".tmp";
 /// Sequence numbers are eight decimal digits: enough for a layer cut into 1 MiB
@@ -122,10 +123,52 @@ impl LocalBlobStore {
         if !meta.is_dir() {
             return Err(BlobError::NotFound);
         }
+        if claimed(&dir).await? {
+            return Err(BlobError::NotFound);
+        }
+        self.read_session(&dir).await
+    }
+
+    async fn read_session(
+        &self,
+        dir: &std::path::Path,
+    ) -> Result<(BlobKey, Vec<(u64, std::path::PathBuf)>, u64), BlobError> {
         let key = read_key_file(&dir.join(KEY_FILE)).await?;
-        let parts = list_parts(&dir).await?;
+        let parts = list_parts(dir).await?;
         let length = parts.iter().map(|(size, _)| *size).sum();
         Ok((key, parts, length))
+    }
+
+    /// Takes the session for one `finalize`. The loser of two concurrent calls sees
+    /// `NotFound`, so it cannot publish the same key and then delete the winner's blob.
+    async fn claim_session(&self, handle: &UploadHandle) -> Result<std::path::PathBuf, BlobError> {
+        let dir = self.session_dir(handle)?;
+        let meta = match fs::symlink_metadata(&dir).await {
+            Ok(meta) => meta,
+            Err(err) if is_absent(err.kind()) => return Err(BlobError::NotFound),
+            Err(err) => return Err(backend("stat upload session", err)),
+        };
+        if !meta.is_dir() {
+            return Err(BlobError::NotFound);
+        }
+        let path = dir.join(CLAIM_FILE);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await
+        {
+            Ok(file) => {
+                file.sync_all()
+                    .await
+                    .map_err(|e| io_write("fsync upload claim", e))?;
+                sync_dir(&dir).await;
+                Ok(dir)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(BlobError::NotFound),
+            Err(err) if is_absent(err.kind()) => Err(BlobError::NotFound),
+            Err(err) => Err(io_write("claim upload session", err)),
+        }
     }
 
     async fn remove_session(&self, handle: &UploadHandle) -> Result<(), BlobError> {
@@ -185,7 +228,11 @@ impl ResumableBlobStore for LocalBlobStore {
             )
         })?;
         let part_name = format!("{seq:0SEQ_DIGITS$}{PART_SUFFIX}");
-        let tmp_name = format!(".{seq:0SEQ_DIGITS$}{TMP_SUFFIX}");
+        // A unique name: a cancelled write leaves a file the next append does not reopen.
+        let tmp_name = format!(
+            ".{seq:0SEQ_DIGITS$}.{}{TMP_SUFFIX}",
+            Uuid::now_v7().simple()
+        );
         let tmp_path = dir.join(&tmp_name);
         let part_path = dir.join(&part_name);
         write_chunk_file(&tmp_path, &chunk).await?;
@@ -212,7 +259,8 @@ impl ResumableBlobStore for LocalBlobStore {
     }
 
     async fn finalize(&self, handle: UploadHandle) -> Result<BlobCommit, BlobError> {
-        let (key, parts, length) = self.load_session(&handle).await?;
+        let dir = self.claim_session(&handle).await?;
+        let (key, parts, length) = self.read_session(&dir).await?;
         let mut writer = self.begin(&key, Some(length)).await?;
         for (_, path) in &parts {
             if let Err(err) = stream_file(writer.as_mut(), path).await {
@@ -232,6 +280,14 @@ impl ResumableBlobStore for LocalBlobStore {
             return Ok(());
         }
         self.remove_session(&handle).await
+    }
+}
+
+async fn claimed(dir: &std::path::Path) -> Result<bool, BlobError> {
+    match fs::symlink_metadata(dir.join(CLAIM_FILE)).await {
+        Ok(_) => Ok(true),
+        Err(err) if is_absent(err.kind()) => Ok(false),
+        Err(err) => Err(backend("stat upload claim", err)),
     }
 }
 

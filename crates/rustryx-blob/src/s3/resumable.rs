@@ -6,6 +6,7 @@
 //! ```text
 //! <prefix>_uploads/<handle>/key
 //! <prefix>_uploads/<handle>/00000000
+//! <prefix>_uploads/<handle>/claimed   taken by `finalize`, kept until the sweep
 //! ```
 //!
 //! `finalize` streams the objects in order through the normal writer. Incomplete
@@ -35,6 +36,7 @@ use crate::read::{READ_CHUNK_BYTES, cap_chunks};
 const UPLOADS_PREFIX: &str = "_uploads/";
 const UPLOADS_DIR: &str = "uploads";
 const KEY_OBJECT: &str = "key";
+const CLAIM_OBJECT: &str = "claimed";
 const SEQ_DIGITS: usize = 8;
 
 pub(super) fn session_key(handle: &str) -> BlobKey {
@@ -76,11 +78,72 @@ impl S3BlobStore {
         if !is_handle(handle.as_str()) {
             return Err(BlobError::NotFound);
         }
+        if self.session_claimed(handle.as_str()).await? {
+            return Err(BlobError::NotFound);
+        }
+        self.read_session(handle).await
+    }
+
+    async fn read_session(
+        &self,
+        handle: &UploadHandle,
+    ) -> Result<(BlobKey, Vec<(u64, ObjectPath)>, u64), BlobError> {
         let key_path = self.upload_object(handle.as_str(), KEY_OBJECT)?;
         let key = self.read_key_object(&key_path).await?;
         let parts = self.list_parts(handle.as_str()).await?;
         let length = parts.iter().map(|(size, _)| *size).sum();
         Ok((key, parts, length))
+    }
+
+    async fn session_claimed(&self, handle: &str) -> Result<bool, BlobError> {
+        let path = self.upload_object(handle, CLAIM_OBJECT)?;
+        let backend_handle = std::sync::Arc::clone(&self.backend);
+        match with_deadline("s3 head upload claim", self.deadline(), async {
+            backend_handle
+                .store
+                .head(&path)
+                .await
+                .map(|_| ())
+                .map_err(|e| store_error("head upload claim", e))
+        })
+        .await
+        {
+            Ok(()) => Ok(true),
+            Err(BlobError::NotFound) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Takes the session for one `finalize`. The loser of two concurrent calls sees
+    /// `NotFound`, so it cannot publish the same key and then delete the winner's blob.
+    async fn claim_session(&self, handle: &UploadHandle) -> Result<(), BlobError> {
+        if !is_handle(handle.as_str()) {
+            return Err(BlobError::NotFound);
+        }
+        let key_path = self.upload_object(handle.as_str(), KEY_OBJECT)?;
+        self.read_key_object(&key_path).await?;
+        let path = self.upload_object(handle.as_str(), CLAIM_OBJECT)?;
+        let backend_handle = std::sync::Arc::clone(&self.backend);
+        let options = PutOptions {
+            mode: PutMode::Create,
+            ..PutOptions::default()
+        };
+        match with_deadline("s3 claim upload session", self.deadline(), async {
+            backend_handle
+                .store
+                .put_opts(&path, PutPayload::from_static(b""), options)
+                .await
+                .map(|_| ())
+                .map_err(|e| match e {
+                    object_store::Error::AlreadyExists { .. } => BlobError::NotFound,
+                    other => store_error("claim upload session", other),
+                })
+        })
+        .await
+        {
+            Ok(()) => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
     async fn read_key_object(&self, path: &ObjectPath) -> Result<BlobKey, BlobError> {
@@ -174,6 +237,20 @@ impl S3BlobStore {
     }
 
     pub(super) async fn remove_session_objects(&self, handle: &str) -> Result<(), BlobError> {
+        self.remove_session_objects_except(handle, false).await
+    }
+
+    /// After a successful `finalize` the claim stays, so a leftover `key` cannot look like
+    /// an empty session and publish over the blob. The sweep deletes the claim with the rest.
+    async fn retire_session(&self, handle: &str) -> Result<(), BlobError> {
+        self.remove_session_objects_except(handle, true).await
+    }
+
+    async fn remove_session_objects_except(
+        &self,
+        handle: &str,
+        keep_claim: bool,
+    ) -> Result<(), BlobError> {
         if !is_handle(handle) {
             return Ok(());
         }
@@ -190,7 +267,20 @@ impl S3BlobStore {
             Ok(locations)
         })
         .await?;
+        // `key` first, the claim last: a removal that stops early must not look like an
+        // empty session that `finalize` could publish over the blob.
+        let mut locations = locations;
+        locations.sort_by_key(
+            |path| match path.as_ref().rsplit('/').next().unwrap_or("") {
+                KEY_OBJECT => 0,
+                CLAIM_OBJECT => 2,
+                _ => 1,
+            },
+        );
         for path in locations {
+            if keep_claim && path.as_ref().rsplit('/').next() == Some(CLAIM_OBJECT) {
+                continue;
+            }
             let backend_handle = std::sync::Arc::clone(&self.backend);
             let outcome = with_deadline("s3 delete upload object", self.deadline(), async {
                 backend_handle
@@ -324,7 +414,8 @@ impl ResumableBlobStore for S3BlobStore {
     }
 
     async fn finalize(&self, handle: UploadHandle) -> Result<BlobCommit, BlobError> {
-        let (key, parts, length) = self.load_session(&handle).await?;
+        self.claim_session(&handle).await?;
+        let (key, parts, length) = self.read_session(&handle).await?;
         let mut writer = self.begin(&key, Some(length)).await?;
         for (_, path) in &parts {
             if let Err(err) = self.stream_object(writer.as_mut(), path).await {
@@ -333,7 +424,7 @@ impl ResumableBlobStore for S3BlobStore {
             }
         }
         let commit = writer.commit().await?;
-        if let Err(err) = self.remove_session_objects(handle.as_str()).await {
+        if let Err(err) = self.retire_session(handle.as_str()).await {
             tracing::warn!(error = %err, "upload session remained after finalize");
         }
         Ok(commit)

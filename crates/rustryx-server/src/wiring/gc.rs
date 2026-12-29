@@ -238,7 +238,7 @@ impl GcRunner {
         if let Flow::Halt(status) = self.sweep(run, &stores, cutoff, &mut tally, lease).await? {
             return Ok(status);
         }
-        if let Flow::Halt(status) = self.sweep_staging(run, &stores, lease).await? {
+        if let Flow::Halt(status) = self.sweep_staging(run, &stores, lease, &mut tally).await? {
             return Ok(status);
         }
         Ok(if tally.counts.failed > 0 {
@@ -342,6 +342,7 @@ impl GcRunner {
         run: &GcRun,
         stores: &[BlobStoreDef],
         lease: &mut dyn LockGuard,
+        tally: &mut Tally,
     ) -> Result<Flow, StoreError> {
         let min_age = std::time::Duration::from_secs(run.options.min_age_secs);
         for store in stores {
@@ -350,21 +351,25 @@ impl GcRunner {
             }
             if let Err(error) = self.objects.ready(store.id).await {
                 tracing::error!(store = %store.name, %error, "gc skips staging of a store it cannot open");
+                tally.counts.failed += 1;
                 continue;
             }
             let stale = match self.objects.list_stale_staging(store.id, min_age).await {
                 Ok(keys) => keys,
                 Err(error) => {
                     tracing::warn!(store = %store.name, %error, "gc could not list stale staging");
+                    tally.counts.failed += 1;
                     continue;
                 }
             };
             for key in stale {
                 if let Err(error) = self.objects.delete(store.id, &key).await {
                     tracing::warn!(store = %store.name, key = key.as_str(), %error, "gc could not delete stale staging");
+                    tally.counts.failed += 1;
                 }
             }
         }
+        self.progress(run, tally).await?;
         Ok(Flow::Continue)
     }
 

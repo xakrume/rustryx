@@ -41,6 +41,7 @@ struct Objects {
     candidates_at_first_delete: Mutex<Option<u64>>,
     run: Mutex<Option<GcRunId>>,
     fail: Mutex<HashSet<String>>,
+    stale: Mutex<Vec<String>>,
     link_on_ready: Mutex<Option<NewAssetLink>>,
     expire_on_delete: Mutex<Option<Arc<MemLockBackend>>>,
 }
@@ -56,6 +57,7 @@ impl Objects {
             candidates_at_first_delete: Mutex::new(None),
             run: Mutex::new(None),
             fail: Mutex::new(HashSet::new()),
+            stale: Mutex::new(Vec::new()),
             link_on_ready: Mutex::new(None),
             expire_on_delete: Mutex::new(None),
         })
@@ -80,6 +82,14 @@ impl ObjectStores for Objects {
 
     async fn delete(&self, _: BlobStoreId, key: &BlobKey) -> Result<(), BlobError> {
         let key = key.as_str().to_owned();
+        if self.stale.lock().unwrap().iter().any(|item| item == &key) {
+            if self.fail.lock().unwrap().contains(&key) {
+                return Err(BlobError::Unavailable("object store refused".to_owned()));
+            }
+            self.stale.lock().unwrap().retain(|item| item != &key);
+            self.deleted.lock().unwrap().push(key);
+            return Ok(());
+        }
         let id = self.ids.lock().unwrap().get(&key).copied().unwrap();
         if BlobRepo::get(&*self.store, id).await.unwrap().is_some() {
             self.object_before_row.lock().unwrap().push(key.clone());
@@ -112,7 +122,13 @@ impl ObjectStores for Objects {
         _: BlobStoreId,
         _: Duration,
     ) -> Result<Vec<BlobKey>, BlobError> {
-        Ok(Vec::new())
+        Ok(self
+            .stale
+            .lock()
+            .unwrap()
+            .iter()
+            .map(BlobKey::new)
+            .collect())
     }
 }
 
@@ -528,4 +544,56 @@ async fn a_scheduled_run_skips_when_gc_is_disabled() {
     assert!(outcome.skipped);
     assert_eq!(outcome.summary["reason"], "gc disabled");
     assert!(audit.events().is_empty());
+}
+
+#[tokio::test]
+async fn a_real_run_deletes_stale_staging_and_a_dry_run_leaves_it() {
+    let world = world(10);
+    world
+        .objects
+        .stale
+        .lock()
+        .unwrap()
+        .push("_staging/uploads/abcd".to_owned());
+
+    let dry = world.new_run(true).await;
+    let ended = world.execute(&dry).await;
+    assert_eq!(ended.status, TaskRunStatus::Succeeded);
+    assert!(world.objects.deleted().is_empty());
+    assert_eq!(
+        world.objects.stale.lock().unwrap().as_slice(),
+        ["_staging/uploads/abcd"]
+    );
+
+    let run = world.new_run(false).await;
+    let ended = world.execute(&run).await;
+    assert_eq!(ended.status, TaskRunStatus::Succeeded);
+    assert_eq!(world.objects.deleted(), ["_staging/uploads/abcd"]);
+    assert!(world.objects.stale.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_staging_delete_fails_the_run() {
+    let world = world(10);
+    world
+        .objects
+        .stale
+        .lock()
+        .unwrap()
+        .push("_staging/uploads/stuck".to_owned());
+    world
+        .objects
+        .fail
+        .lock()
+        .unwrap()
+        .insert("_staging/uploads/stuck".to_owned());
+
+    let run = world.new_run(false).await;
+    let ended = world.execute(&run).await;
+    assert_eq!(ended.status, TaskRunStatus::Failed);
+    assert_eq!(ended.counts.failed, 1);
+    assert_eq!(
+        world.objects.stale.lock().unwrap().as_slice(),
+        ["_staging/uploads/stuck"]
+    );
 }
