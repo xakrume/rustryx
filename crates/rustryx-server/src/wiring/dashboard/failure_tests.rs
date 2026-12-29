@@ -8,14 +8,19 @@ use std::sync::Arc;
 use http::StatusCode;
 use rustryx_core::ids::UserId;
 use rustryx_testkit::MemStore;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::DashboardDeps;
 use super::tests::{ADMIN, READER, deps, serve, stocked, summary};
 use crate::wiring::mutation_audit::tests::capture_errors;
 
 /// The widgets a failing port can take down.
-const WIDGETS: [&str; 3] = ["storage", "recent_activity", "setup_checklist"];
+const WIDGETS: [&str; 4] = [
+    "storage",
+    "recent_activity",
+    "failed_tasks",
+    "setup_checklist",
+];
 
 /// A store of its own that answers every call with an outage.
 fn down() -> Arc<MemStore> {
@@ -25,7 +30,7 @@ fn down() -> Arc<MemStore> {
 }
 
 /// Each port behind a widget, taken down alone: its name, the widget, and the ports.
-fn outages(store: &MemStore) -> [(&'static str, &'static str, DashboardDeps); 4] {
+fn outages(store: &MemStore) -> [(&'static str, &'static str, DashboardDeps); 5] {
     [
         (
             "blob stores",
@@ -48,6 +53,14 @@ fn outages(store: &MemStore) -> [(&'static str, &'static str, DashboardDeps); 4]
             "recent_activity",
             DashboardDeps {
                 audit: down(),
+                ..deps(store)
+            },
+        ),
+        (
+            "task runs",
+            "failed_tasks",
+            DashboardDeps {
+                task_runs: down(),
                 ..deps(store)
             },
         ),
@@ -77,7 +90,6 @@ async fn a_widget_that_fails_is_null_and_leaves_the_others_as_they_were() {
         assert_eq!(status, StatusCode::OK, "{port}: {body}");
         assert_eq!(body["degraded"], true, "{port}");
         assert_eq!(body["repositories"], healthy["repositories"], "{port}");
-        assert_eq!(body["failed_tasks"], json!([]), "{port}");
         for widget in WIDGETS {
             if widget == failed {
                 assert!(body[widget].is_null(), "{port}: {}", body[widget]);
@@ -95,6 +107,7 @@ async fn every_widget_can_fail_at_once() {
     let deps = DashboardDeps {
         blob_stores: down(),
         audit: down(),
+        task_runs: down(),
         tokens: down(),
         ..deps(&store)
     };

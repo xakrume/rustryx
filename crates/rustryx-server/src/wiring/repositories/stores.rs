@@ -19,6 +19,7 @@ use time::OffsetDateTime;
 use super::view::RedactedAuth;
 use super::{ListQuery, Page, RepoApi};
 use crate::wiring::if_match;
+use crate::wiring::store_health::StoreReport;
 
 /// Adds the blob store routes to `routes`.
 pub(super) fn mount(routes: RouteSet, state: RepoApi) -> RouteSet {
@@ -65,7 +66,7 @@ struct StoreView {
     #[serde(with = "rustryx_core::rfc3339")]
     created_at: OffsetDateTime,
     usage: Option<StoreUsage>,
-    health: Health,
+    health: StoreReport,
     repository_count: u64,
     credentials: Option<RedactedAuth>,
 }
@@ -80,14 +81,6 @@ struct StoreUsage {
     as_of: OffsetDateTime,
 }
 
-#[derive(Serialize)]
-struct Health {
-    state: &'static str,
-    #[serde(with = "rustryx_core::rfc3339")]
-    checked_at: OffsetDateTime,
-    last_error_code: Option<String>,
-}
-
 async fn list(
     State(api): State<RepoApi>,
     _proof: Authorized<AdminGrant>,
@@ -97,10 +90,11 @@ async fn list(
     let mut stores = api.blob_stores.list().await?;
     stores.retain(|store| store_matches(store, &query));
     stores.sort_by(|left, right| left.name.cmp(&right.name));
+    let health = health_of(&api, &stores).await;
     let now = api.clock.now();
     let mut items = Vec::with_capacity(stores.len());
-    for store in &stores {
-        items.push(store_view(&api, store, &repos, now).await);
+    for (store, health) in stores.iter().zip(health) {
+        items.push(store_view(&api, store, health, &repos, now).await);
     }
     Ok(Json(Page { items, next: None }))
 }
@@ -124,7 +118,7 @@ async fn get_one(
 ) -> Result<Response, ApiError> {
     let store = load_store(&api, &path.name).await?;
     let repos = api.repositories.list().await?;
-    let body = store_view(&api, &store, &repos, api.clock.now()).await;
+    let body = checked_view(&api, &store, &repos).await;
     let mut response = Json(body).into_response();
     if let Ok(value) = http::HeaderValue::from_str(&store_tag(&store)) {
         response.headers_mut().insert(ETAG, value);
@@ -205,7 +199,7 @@ async fn store_response(
     status: http::StatusCode,
 ) -> Result<Response, ApiError> {
     let repos = api.repositories.list().await?;
-    let body = store_view(api, store, &repos, api.clock.now()).await;
+    let body = checked_view(api, store, &repos).await;
     let mut response = (status, Json(body)).into_response();
     if let Ok(value) = http::HeaderValue::from_str(&store_tag(store)) {
         response.headers_mut().insert(ETAG, value);
@@ -269,6 +263,7 @@ async fn update(
     if let Err(error) = api.blob_stores.update(&next, current.version).await {
         return Err(update_refusal(&api, &current, error).await);
     }
+    forget_health(&api, current.id);
     let stored = api
         .blob_stores
         .get(current.id)
@@ -359,7 +354,10 @@ async fn delete(
     let store = load_store(&api, &path.name).await?;
     if_match::check_if_present(&headers, &store_tag(&store), "blob store")?;
     match api.blob_stores.delete(store.id).await {
-        Ok(()) => Ok(http::StatusCode::NO_CONTENT),
+        Ok(()) => {
+            forget_health(&api, store.id);
+            Ok(http::StatusCode::NO_CONTENT)
+        }
         Err(StoreError::Conflict(_)) => Err(ApiError::new(
             http::StatusCode::CONFLICT,
             "in_use",
@@ -399,9 +397,38 @@ async fn test_connection(
     })))
 }
 
+/// How `stores` are, in their order.
+async fn health_of(api: &RepoApi, stores: &[BlobStoreDef]) -> Vec<StoreReport> {
+    match &api.store_health {
+        Some(health) => health.check_all(stores.iter().map(|store| store.id)).await,
+        None => vec![StoreReport::UNCHECKED; stores.len()],
+    }
+}
+
+/// What was measured before a change of the definition is not the health of the store any more.
+fn forget_health(api: &RepoApi, id: BlobStoreId) {
+    if let Some(health) = &api.store_health {
+        health.forget(id);
+    }
+}
+
+/// The view of one store with its health.
+async fn checked_view(
+    api: &RepoApi,
+    store: &BlobStoreDef,
+    repositories: &[Repository],
+) -> StoreView {
+    let health = match &api.store_health {
+        Some(health) => health.check(store.id).await,
+        None => StoreReport::UNCHECKED,
+    };
+    store_view(api, store, health, repositories, api.clock.now()).await
+}
+
 async fn store_view(
     api: &RepoApi,
     store: &BlobStoreDef,
+    health: StoreReport,
     repositories: &[Repository],
     now: OffsetDateTime,
 ) -> StoreView {
@@ -417,11 +444,7 @@ async fn store_view(
         quota_bytes: store.quota_bytes,
         created_at: store.created_at,
         usage: store_usage(api, store, now).await,
-        health: Health {
-            state: "ok",
-            checked_at: now,
-            last_error_code: None,
-        },
+        health,
         repository_count,
         credentials: None,
     }

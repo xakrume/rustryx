@@ -1,5 +1,7 @@
 //! Task definitions and task runs.
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -196,6 +198,25 @@ impl State {
     }
 }
 
+/// Whether `run` ended without doing the work of its task.
+fn has_failed(run: &TaskRun) -> bool {
+    matches!(run.status, TaskRunStatus::Failed | TaskRunStatus::Abandoned)
+}
+
+/// Whether `run` says how its task is doing. A skipped run and a dry run did not do the work.
+fn has_result(run: &TaskRun) -> bool {
+    let ended = matches!(
+        run.status,
+        TaskRunStatus::Succeeded | TaskRunStatus::Cancelled
+    );
+    !run.dry_run && (ended || has_failed(run))
+}
+
+/// Orders finished runs; the id decides between runs that ended at the same instant.
+fn finished_key(run: &TaskRun) -> (Option<OffsetDateTime>, TaskRunId) {
+    (run.finished_at, run.id)
+}
+
 fn run_key(seq: u64) -> String {
     format!("{:020}", u64::MAX - seq)
 }
@@ -386,6 +407,31 @@ impl TaskRunRepo for MemStore {
             .map(|row| (run_key(row.seq), row.run.clone()))
             .collect();
         paginate(rows, page)
+    }
+
+    async fn failing(&self, since: OffsetDateTime, limit: u32) -> Result<Vec<TaskRun>, StoreError> {
+        let state = self.tables()?;
+        let mut latest: BTreeMap<(&str, &str), &TaskRun> = BTreeMap::new();
+        for run in state.task_runs.iter().map(|row| &row.run) {
+            if !has_result(run) {
+                continue;
+            }
+            let known = latest
+                .entry((run.kind.as_str(), run.scope_key.as_str()))
+                .or_insert(run);
+            if finished_key(run) > finished_key(known) {
+                *known = run;
+            }
+        }
+        let mut failing: Vec<TaskRun> = latest
+            .into_values()
+            .filter(|run| has_failed(run))
+            .filter(|run| run.finished_at.is_some_and(|at| at >= since))
+            .cloned()
+            .collect();
+        failing.sort_by_key(|run| Reverse(finished_key(run)));
+        failing.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok(failing)
     }
 
     async fn append_log(&self, id: TaskRunId, lines: &[TaskLogLine]) -> Result<(), StoreError> {

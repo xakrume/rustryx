@@ -68,6 +68,7 @@ mod scheduler;
 mod settings;
 mod sso;
 mod store;
+mod store_health;
 mod token_revocation;
 mod upload_schema;
 mod visibility;
@@ -366,6 +367,12 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
     ];
     background.extend(identity.background.iter().cloned());
 
+    // One for the node: the modules that report a health share its answers.
+    let store_health = Arc::new(store_health::StoreHealth::new(
+        Arc::clone(&blob_registry) as Arc<dyn store_health::StoreProbe>,
+        Arc::clone(&repos.clock),
+    ));
+
     let shared_bus = Arc::new(bus.clone());
     let mut modules = vec![native_auth_module(config, &identity, &repos, shared_bus)];
     modules.extend(route_modules(
@@ -384,6 +391,7 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         pool.clone(),
         gc,
         formats.engine.clone(),
+        &store_health,
     )?);
     modules.push(assets_module(
         config,
@@ -437,6 +445,7 @@ fn repository_module(
     repos: &Repos,
     rbac: &Arc<Rbac>,
     base_url: Option<url::Url>,
+    store_health: &Arc<store_health::StoreHealth>,
 ) -> anyhow::Result<Arc<dyn RouteModule>> {
     Ok(Arc::new(
         repositories::RepositoriesModule::new(
@@ -453,6 +462,7 @@ fn repository_module(
             },
         )
         .with_blobs(Arc::clone(&repos.blobs))
+        .with_store_health(Arc::clone(store_health))
         .with_components(Arc::clone(&repos.components)),
     ))
 }
@@ -490,9 +500,10 @@ fn management_modules(
     pool: sqlx::PgPool,
     gc: Arc<gc::start::GcStarter>,
     engine: rustryx_format_core::FormatEngine,
+    store_health: &Arc<store_health::StoreHealth>,
 ) -> anyhow::Result<Vec<Arc<dyn RouteModule>>> {
     Ok(vec![
-        repository_module(config, repos, rbac, base_url.clone())?,
+        repository_module(config, repos, rbac, base_url.clone(), store_health)?,
         compat_module(config, repos, rbac, base_url.clone())?,
         Arc::new(browse::BrowseModule::new(
             Arc::clone(&repos.repositories),
@@ -533,9 +544,11 @@ fn management_modules(
             blob_stores: Arc::clone(&repos.blob_stores),
             blobs: Arc::clone(&repos.blobs),
             audit: Arc::clone(&repos.audit_read),
+            task_runs: Arc::clone(&repos.task_runs),
             tokens: Arc::clone(&repos.tokens),
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
             clock: Arc::clone(&repos.clock),
+            store_health: Arc::clone(store_health),
             base_url_configured: config.server.base_url.is_some(),
         })),
         Arc::new(settings::SettingsModule::new(config)),
