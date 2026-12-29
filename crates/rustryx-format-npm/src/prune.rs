@@ -61,7 +61,7 @@ impl DocStore<'_> {
             if bytes.len() as u64 > max_bytes {
                 return Err(FormatError::PayloadTooLarge { limit: max_bytes });
             }
-            match self.store_after(Some(current), bytes).await? {
+            match self.store_after(&read, bytes).await? {
                 // Whoever removed the document removed versions this write brought back, and
                 // which ones is not known here.
                 Attempt::Stored {

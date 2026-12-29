@@ -59,6 +59,7 @@ mod project_member_tests;
 mod project_tests;
 mod promotion_tests;
 mod publish_with_tests;
+mod quota_replaces_tests;
 mod quota_tests;
 mod rbac_tests;
 mod repository_tests;

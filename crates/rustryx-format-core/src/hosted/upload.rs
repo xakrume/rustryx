@@ -7,11 +7,11 @@ use rustryx_core::audit::ActorRef;
 use rustryx_core::error::{MutationError, PolicyViolation};
 use rustryx_core::ids::BlobId;
 use rustryx_core::model::{
-    BlobRecord, NewAsset, NewComponent, PublishMode, WriteOptions, WritePolicy,
+    Asset, BlobRecord, NewAsset, NewComponent, PublishMode, WriteOptions, WritePolicy,
 };
 use rustryx_core::ports::{BlobCommit, BlobKey};
 
-use super::quota::{self, Budget};
+use super::quota::{self, Budget, Replaced};
 use super::{OverwriteRule, UploadOutcome, UploadReservation, UploadSpec};
 use crate::blobio::{BlobSink, SinkError, discard_committed};
 use crate::checksum::ExpectedChecksum;
@@ -52,8 +52,8 @@ async fn run_inner(
     precheck_write(cx, &spec, existing.as_ref(), spec.content_length).await?;
     let reservation = reserve(cx, &spec, restricted)?;
 
-    let replaced_size = existing.as_ref().map_or(0, |a| a.size_bytes);
-    let budget = quota::budget(cx, replaced_size).await?;
+    let replaced = replaced_by(cx, &spec, existing.as_ref()).await?;
+    let budget = quota::budget_replacing(cx, replaced).await?;
     budget.check_declared(spec.content_length)?;
 
     let store = cx.store().await?;
@@ -89,6 +89,29 @@ async fn run_inner(
             "upload finalizer failed: {join_error}"
         ))),
     }
+}
+
+/// The sizes of the files this upload replaces, for its budget. The asset the format named gives
+/// nothing when it is gone, in another repository, or the one at the path of the upload, which
+/// counts already. The transaction decides again.
+async fn replaced_by(
+    cx: &FormatContext,
+    spec: &UploadSpec,
+    existing: Option<&Asset>,
+) -> Result<Replaced, FormatError> {
+    let named = match spec.replaces {
+        Some(id) if existing.is_none_or(|asset| asset.id != id) => {
+            cx.ports().assets.get(id).await?
+        }
+        _ => None,
+    };
+    let repository = cx.repository().id;
+    Ok(Replaced {
+        here: existing.map_or(0, |asset| asset.size_bytes),
+        elsewhere: named
+            .filter(|asset| asset.repository_id == repository)
+            .map_or(0, |asset| asset.size_bytes),
+    })
 }
 
 /// Applies the write policy to this upload: whether the path is immutable (and so written
@@ -136,7 +159,7 @@ pub(super) fn reserve(
 pub(super) async fn precheck_write(
     cx: &FormatContext,
     spec: &UploadSpec,
-    existing: Option<&rustryx_core::model::Asset>,
+    existing: Option<&Asset>,
     declared_length: Option<u64>,
 ) -> Result<(), FormatError> {
     let mut intent = WriteIntent::new(cx.repository(), cx.principal(), &spec.path);
@@ -364,12 +387,8 @@ async fn publish(
     new.component_id = component_id;
     // The uploader id, never the client address (the audit record carries that).
     new.created_by = cx.principal().user_id;
-    let outcome = match cx
-        .ports()
-        .assets
-        .publish_with(&new, &write_options(cx, restricted))
-        .await
-    {
+    let options = write_options(cx, restricted).with_replaces(spec.replaces);
+    let outcome = match cx.ports().assets.publish_with(&new, &options).await {
         Ok(outcome) => outcome,
         Err(error) => return Err(refused(cx, &spec.path, error).await),
     };

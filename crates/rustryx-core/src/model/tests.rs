@@ -340,6 +340,17 @@ fn must_not_override_immutability_unless_asked_for_explicitly() {
 }
 
 #[test]
+fn must_not_name_a_replaced_asset_unless_asked_for_explicitly() {
+    assert_eq!(WriteOptions::new().replaces, None);
+    let built = WriteOptions::new()
+        .with_mode(PublishMode::CreateOnly)
+        .with_override_immutable(true);
+    assert_eq!(built.replaces, None, "no other builder step touches it");
+    let id = AssetId::generate();
+    assert_eq!(built.with_replaces(Some(id)).replaces, Some(id));
+}
+
+#[test]
 fn write_options_builder_collects_everything() {
     let event = EventDraft::new(
         EventKind::Delete,

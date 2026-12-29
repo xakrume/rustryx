@@ -341,6 +341,7 @@ Metrics (bounded labels only, no package names): `npm_publish_total{result}`,
 | A garbage member document does not take a group merge down, and a tarball request is not merged | `group::must_not_let_a_garbage_member_take_the_group_down`, `group::must_not_merge_a_request_that_is_not_a_document` |
 | A mixed-case name does not claim a different coordinate than the lowercase form components use, and search and ping claim nothing | `group::must_not_claim_a_lookalike_spelling_or_a_route_without_a_package`, `name::canonical_lowercases_both_parts_and_is_idempotent`, `route::the_coordinate_is_scope_name_and_version_in_lowercase` |
 | A refused delete of a component changes nothing in the document | `component_delete::must_not_touch_the_document_when_the_delete_is_refused`, `component_delete::must_not_touch_the_document_while_the_component_has_an_unknown_file` |
+| A full quota does not keep a deleted version in the document, and does not let documents pile up either | `component_delete_quota::a_full_quota_does_not_keep_a_deleted_version_in_the_document`, `component_delete_quota::a_full_quota_does_not_turn_a_lost_race_into_a_refusal`, `component_delete_quota::must_not_pass_the_limit_by_more_than_one_document_while_old_ones_cannot_go` |
 | Removing a version never loses one that is published at the same time, and never brings a deleted one back | `component_delete::must_not_lose_a_version_published_while_*`, `component_delete::must_not_remove_a_version_published_again_during_*`, `component_delete::a_publish_that_read_the_document_before_the_delete_does_not_bring_the_version_back` |
 | The blocking pool does not queue work with no permit | `blocking::must_not_queue_without_a_permit` |
 | The parsers do not panic on arbitrary input | proptests in `packument`, `publish`, `scan` (`must_not_panic_on_arbitrary_documents`, `never_panics_*`) |
@@ -392,11 +393,16 @@ Metrics (bounded labels only, no package names): `npm_publish_total{result}`,
   generation compare-and-set, but the set of versions removed is whatever each body listed.
 * A failed rollback after a publish that stored a tarball and then could not update the document
   leaves the component in place until somebody deletes it. The error is logged.
-* A document is written before the one it replaces is deleted, so it needs room in the quota for a
-  moment. Taking a version out of a package can therefore be refused by a full repository or
-  project quota when the tarball freed less than the next document takes, and by a full blob
-  store quota at any size, because the tarball counts there until garbage collection. Removing
-  the last version writes nothing and is not affected.
+* A document is written before the one it replaces is deleted, and the quotas know it: a document
+  no larger than the one it replaces fits a repository or project that is full or over its limit,
+  and a smaller one fits a full blob store. So a version can be taken out, and a change that
+  grows the document (a publish, a new tag) needs room for the growth. In a blob store it needs
+  room for the whole document, because the old one counts there until garbage collection.
+* The usage passes the limit by one document of the package until the old one is deleted. When it
+  cannot be deleted (a hold, an immutability rule on `<package>/-/doc/`), the next document gets
+  no credit and has to fit as it is. A full quota then refuses the removal of a version from the
+  document: the content is gone, the version stays listed, and `npm unpublish` takes it out once
+  there is room or the old document may go. Removing the last version writes nothing.
 * A process that dies between writing a document and repairing it can leave a deleted version
   listed. A write that stalls while the whole package is removed and published anew can hide the
   new document, because the generation numbers start again.

@@ -202,7 +202,8 @@ write policy -> policy hook -> body -> idle timeout -> size limit (declared leng
   the log. Refusals look the same to the client whichever layer caught them (section 8).
 * **Request context of port calls**: `publish_with` and `delete_by_path_checked` get a
   `WriteOptions` with the uploader as actor, the request id and the mode. `override_immutable`
-  is never set here: only an admin driven lifecycle run sets it.
+  is never set here: only an admin driven lifecycle run sets it. `replaces` comes from
+  `UploadSpec::replaces` (below).
 * **Sizes**: a declared length over the budget is refused (413 or 507) before the body is
   read. The budget is the smallest of `max_blob_bytes`, the room left in the repository
   quota (a replaced asset's size is credited) and the room left in the blob store quota.
@@ -210,6 +211,14 @@ write policy -> policy hook -> body -> idle timeout -> size limit (declared leng
   streaming and nothing over the limit is written. A body longer than its own
   `Content-Length` is cut at that length (400). The transaction checks the quota again on the
   actual size.
+* **A file replaced at another path**: a format that writes a successor first and deletes the old
+  file after it names the old asset in `UploadSpec::replaces`. The repository quota credits its
+  size, and an upload no larger than it fits even when the repository is over its limit. In the
+  blob store the old content counts until garbage collection, so there is no credit: an upload
+  strictly smaller than the file passes a full store, anything else needs room. The asset has to
+  be in the same repository, otherwise it gives nothing, and `max_blob_bytes` applies as always.
+  It is set by format code only, never from request data, and for one successful upload per
+  asset: nothing checks that the old file really goes. Only npm documents use it.
 * **Cancellation**: dropping the request future before the last byte aborts the staged
   blob (`BlobSink` aborts on drop, also when the store would keep an abandoned writer).
   Commit and publish run in a task tracked by the context, so a client that disconnects
@@ -271,7 +280,8 @@ them; this crate adds the pipeline on top (`supports_chunked`, `begin_chunked`, 
 * a request body is cut into segments of `Limits::chunk_segment_bytes` (8 MiB), one staged chunk
   each, so memory is one segment and not the body;
 * the blob size cap and the quota are checked against the staged length before the body is
-  read (declared length) and while it streams;
+  read (declared length) and while it streams. These checks ignore
+  `UploadSpec::replaces`, only the transaction of the publish honours it;
 * an offset that is not the staged length is `RangeNotSatisfiable { total }` with the real
   length, so the client resumes from it; a body that breaks leaves the segments staged so far;
 * `finish_chunked` ends exactly like `upload`: write policy, policy hook (with the real total,
