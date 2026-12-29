@@ -129,6 +129,13 @@ pub trait TaskRunRepo: Send + Sync {
         task: Option<TaskDefinitionId>,
         page: &PageRequest,
     ) -> Result<Page<TaskRun>, StoreError>;
+    /// The tasks that are failing now: the latest finished run of each `(kind, scope_key)`,
+    /// kept when it is `failed` or `abandoned` and finished at or after `since`. Newest
+    /// `finished_at` first, at most `limit`. This is state, not a journal: a failure followed by
+    /// a success of the same task is not returned. `succeeded`, `failed`, `cancelled` and
+    /// `abandoned` count as finished here. A `skipped`, queued or running run and every dry run
+    /// say nothing about the task: they neither appear nor hide an earlier failure. Read only.
+    async fn failing(&self, since: OffsetDateTime, limit: u32) -> Result<Vec<TaskRun>, StoreError>;
     /// Appends lines. The per run cap is 5000 lines; later lines are dropped and one
     /// truncation line is kept.
     async fn append_log(&self, id: TaskRunId, lines: &[TaskLogLine]) -> Result<(), StoreError>;

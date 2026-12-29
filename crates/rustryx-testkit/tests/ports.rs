@@ -437,6 +437,7 @@ async fn a_switched_off_store_fails_scans_distribution_storage_and_system_ports(
     unavailable!(store.task_definitions().due(at, 1));
     unavailable!(store.task_runs().get(TaskRunId::generate()));
     unavailable!(store.task_runs().list(None, &page(1)));
+    unavailable!(store.task_runs().failing(at, 1));
     unavailable!(store.task_runs().claim("n", &["k"], Duration::from_secs(1)));
     unavailable!(store.task_runs().purge(at));
     unavailable!(NodeRegistryRepo::list_live(&store, Duration::from_secs(1)));

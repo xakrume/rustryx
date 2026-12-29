@@ -1199,6 +1199,109 @@ async fn a_run_is_unique_per_kind_and_scope_while_active_and_claimed_oldest_firs
     assert!(runs.get(TaskRunId::generate()).await.unwrap().is_none());
 }
 
+/// Queues a run of `kind` and `scope` and ends it now with `status`.
+async fn end_run(env: &common::Env, kind: &str, scope: &str, status: TaskRunStatus) -> TaskRunId {
+    end(env, &new_run(kind, scope), status).await
+}
+
+/// Queues `new` and ends it now with `status`.
+async fn end(env: &common::Env, new: &NewTaskRun, status: TaskRunStatus) -> TaskRunId {
+    let runs = env.store.task_runs();
+    let run = runs.enqueue(new).await.unwrap().unwrap();
+    runs.claim("n", &[new.kind.as_str()], Duration::from_secs(60))
+        .await
+        .unwrap()
+        .unwrap();
+    let outcome = TaskOutcome {
+        status,
+        summary: serde_json::json!({}),
+        error: None,
+    };
+    assert!(runs.finish(run.id, "n", &outcome).await.unwrap());
+    run.id
+}
+
+/// The ids of the runs that `failing` returns.
+async fn failing(env: &common::Env, since: time::OffsetDateTime, limit: u32) -> Vec<TaskRunId> {
+    let found = env.store.task_runs().failing(since, limit).await.unwrap();
+    found.iter().map(|run| run.id).collect()
+}
+
+#[tokio::test]
+async fn a_task_is_failing_when_its_latest_finished_run_failed() {
+    let env = env();
+    let hour = Duration::from_secs(3600);
+    let failed = TaskRunStatus::Failed;
+    end_run(&env, "blob_gc", "a", failed).await;
+    env.clock.advance(hour);
+    let latest = end_run(&env, "blob_gc", "a", failed).await;
+    end_run(&env, "blob_gc", "stopped", failed).await;
+    end_run(&env, "blob_gc", "fixed", failed).await;
+    env.clock.advance(hour);
+    let other_kind = end_run(&env, "cleanup", "fixed", failed).await;
+    end_run(&env, "blob_gc", "fixed", TaskRunStatus::Succeeded).await;
+    end_run(&env, "blob_gc", "stopped", TaskRunStatus::Cancelled).await;
+
+    assert_eq!(failing(&env, T0, 10).await, [other_kind, latest]);
+    assert_eq!(failing(&env, T0, 1).await, [other_kind]);
+    let after_latest = T0 + hour + Duration::from_nanos(1);
+    assert_eq!(failing(&env, T0 + hour, 10).await, [other_kind, latest]);
+    assert_eq!(failing(&env, after_latest, 10).await, [other_kind]);
+}
+
+#[tokio::test]
+async fn must_not_hide_a_failure_behind_a_run_without_a_result() {
+    let env = env();
+    let runs = env.store.task_runs();
+    let failed = end_run(&env, "blob_gc", "a", TaskRunStatus::Failed).await;
+    env.clock.advance(Duration::from_secs(1));
+    end_run(&env, "blob_gc", "a", TaskRunStatus::Skipped).await;
+    assert_eq!(failing(&env, T0, 10).await, [failed], "skipped");
+    runs.enqueue(&new_run("blob_gc", "a")).await.unwrap();
+    assert_eq!(failing(&env, T0, 10).await, [failed], "queued");
+    runs.claim("n", &["blob_gc"], Duration::from_secs(10))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failing(&env, T0, 10).await, [failed], "running");
+}
+
+/// The lease ran out and the kind cannot resume: the task did not do its work.
+#[tokio::test]
+async fn an_abandoned_run_is_a_failing_task_until_the_next_success() {
+    let env = env();
+    let runs = env.store.task_runs();
+    end_run(&env, "blob_gc", "a", TaskRunStatus::Succeeded).await;
+    env.clock.advance(Duration::from_secs(1));
+    let lost = runs.enqueue(&new_run("blob_gc", "a")).await.unwrap();
+    runs.claim("n", &["blob_gc"], Duration::from_secs(10))
+        .await
+        .unwrap()
+        .unwrap();
+    env.clock.advance(Duration::from_secs(11));
+    let reaped = runs.reap_expired(env.clock_now(), &[]).await.unwrap();
+    assert_eq!(reaped.abandoned, 1);
+    assert_eq!(failing(&env, T0, 10).await, [lost.unwrap().id]);
+    env.clock.advance(Duration::from_secs(1));
+    end_run(&env, "blob_gc", "a", TaskRunStatus::Succeeded).await;
+    assert!(failing(&env, T0, 10).await.is_empty());
+}
+
+/// A dry run changes nothing, so it says nothing about the task.
+#[tokio::test]
+async fn must_not_judge_a_task_by_a_dry_run() {
+    let env = env();
+    let dry = |scope| NewTaskRun {
+        dry_run: true,
+        ..new_run("blob_gc", scope)
+    };
+    let failed = end_run(&env, "blob_gc", "a", TaskRunStatus::Failed).await;
+    env.clock.advance(Duration::from_secs(1));
+    end(&env, &dry("a"), TaskRunStatus::Succeeded).await;
+    end(&env, &dry("b"), TaskRunStatus::Failed).await;
+    assert_eq!(failing(&env, T0, 10).await, [failed]);
+}
+
 #[tokio::test]
 async fn a_run_handed_back_waits_its_delay_and_is_not_counted_as_an_attempt() {
     let env = env();

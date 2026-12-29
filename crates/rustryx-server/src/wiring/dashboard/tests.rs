@@ -9,13 +9,14 @@ use rustryx_core::error::AuthError;
 use rustryx_core::identity::{
     Action, ApiToken, AuthContext, AuthMethod, Credentials, Principal, RoleRef, UserSource,
 };
-use rustryx_core::ids::{ApiTokenId, RoleId, UserId};
+use rustryx_core::ids::{ApiTokenId, BlobStoreId, RoleId, TaskDefinitionId, UserId};
 use rustryx_core::model::{NewAsset, RepoFormat, RepoType};
 use rustryx_core::ports::{
-    AssetRepo, AuditSink, Authenticator, Decision, RbacChecker, RepositoryRepo, ResourceRef,
-    TokenRepo,
+    AssetRepo, AuditSink, Authenticator, BlobStoreRepo, Decision, RbacChecker, RepositoryRepo,
+    ResourceRef, TaskRunRepo, TokenRepo,
 };
-use rustryx_testkit::fixtures::{blob_record, repository};
+use rustryx_core::tasks::{NewTaskRun, TaskOutcome, TaskRunStatus, TaskTrigger};
+use rustryx_testkit::fixtures::{blob_record, blob_store_def, repository};
 use rustryx_testkit::{FixedClock, MemStore};
 use serde_json::{Value, json};
 use time::macros::datetime;
@@ -23,6 +24,7 @@ use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 
 use super::{DashboardDeps, DashboardModule};
+use crate::wiring::store_health::doubles::{Behaviour, healthy, with_store};
 
 pub(super) const ADMIN: &str = "Basic YWRtaW46eA==";
 pub(super) const READER: &str = "Basic cmVhZGVyOng=";
@@ -162,7 +164,9 @@ pub(super) fn deps(store: &MemStore) -> DashboardDeps {
         repositories: shared(),
         blob_stores: shared(),
         blobs: shared(),
+        store_health: healthy(Arc::new(FixedClock::new(NOW))),
         audit: shared(),
+        task_runs: shared(),
         tokens: shared(),
         rbac: Arc::new(Gate),
         clock: Arc::new(FixedClock::new(NOW)),
@@ -213,6 +217,7 @@ async fn an_administrator_sees_the_space_held_and_the_newest_events() {
     assert_eq!(body["repositories"]["total"], 1);
     assert_eq!(body["storage"][0]["blob_store"], "default");
     assert_eq!(body["storage"][0]["used_bytes"], 100);
+    assert_eq!(body["storage"][0]["health"], "ok");
     assert_eq!(body["recent_activity"][0]["action"], "login");
     assert_eq!(body["recent_activity"].as_array().map(Vec::len), Some(1));
 }
@@ -236,6 +241,46 @@ async fn an_anonymous_caller_sees_only_the_repository_counts() {
     assert_eq!(body["public_only"], true);
     assert!(body["storage"].is_null());
     assert!(body["recent_activity"].is_null());
+    assert!(body["failed_tasks"].is_null());
+}
+
+/// A store that is down is news for the page, not a part of the page that failed.
+#[tokio::test]
+async fn an_administrator_sees_which_blob_store_does_not_answer() {
+    let store = stocked(&[]).await;
+    let mut lost = blob_store_def();
+    lost.id = BlobStoreId::generate();
+    lost.name = "lost".to_owned();
+    BlobStoreRepo::create(&store, &lost).await.expect("store");
+    let clock = Arc::new(FixedClock::new(NOW));
+    let deps = DashboardDeps {
+        store_health: with_store(lost.id, Behaviour::Fails, clock),
+        ..deps(&store)
+    };
+    let router = serve(deps, None);
+
+    let (status, body) = summary(&router, Some(ADMIN)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut seen: Vec<_> = body["storage"]
+        .as_array()
+        .expect("storage")
+        .iter()
+        .map(|row| (row["blob_store"].as_str(), row["health"].as_str()))
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(
+        seen,
+        [
+            (Some("default"), Some("ok")),
+            (Some("lost"), Some("unreachable"))
+        ]
+    );
+    assert_eq!(body["degraded"], false);
+
+    for who in [Some(READER), None] {
+        let (_, body) = summary(&router, who).await;
+        assert!(body["storage"].is_null(), "{who:?}");
+    }
 }
 
 /// The checklist step `id`, as the administrator of `node` sees it.
@@ -345,4 +390,181 @@ async fn an_administrator_without_an_account_id_has_no_token() {
         ..Node::default()
     };
     assert_eq!(step(node, "create_token").await["done"], false);
+}
+
+/// A stocked store on a clock the test moves, to end task runs at chosen instants. The summary
+/// itself is always asked at [`NOW`].
+struct Tasks {
+    store: MemStore,
+    clock: FixedClock,
+    definition: TaskDefinitionId,
+}
+
+impl Tasks {
+    async fn new() -> Self {
+        let clock = FixedClock::new(NOW);
+        let store = stocked(&[]).await.with_clock(Arc::new(clock.clone()));
+        Self {
+            store,
+            clock,
+            definition: TaskDefinitionId::generate(),
+        }
+    }
+
+    /// Queues a run of `blob_gc` for `scope` and ends it at `at`. Returns its id.
+    async fn ended(
+        &self,
+        scope: &str,
+        at: OffsetDateTime,
+        status: TaskRunStatus,
+        error: Option<&str>,
+    ) -> String {
+        self.clock.set(at);
+        let run = self.queued(scope).await;
+        self.store
+            .claim("node-a", &["blob_gc"], std::time::Duration::from_secs(60))
+            .await
+            .expect("claim")
+            .expect("a queued run");
+        let outcome = TaskOutcome {
+            status,
+            summary: json!({ "deleted_blobs": 3 }),
+            error: error.map(str::to_owned),
+        };
+        assert!(
+            self.store
+                .finish(run.id, "node-a", &outcome)
+                .await
+                .expect("finish")
+        );
+        run.id.to_string()
+    }
+
+    async fn queued(&self, scope: &str) -> rustryx_core::tasks::TaskRun {
+        let run = NewTaskRun {
+            task_id: Some(self.definition),
+            kind: "blob_gc".to_owned(),
+            scope_key: scope.to_owned(),
+            trigger: TaskTrigger::Schedule,
+            dry_run: false,
+            params: json!({}),
+        };
+        TaskRunRepo::enqueue(&self.store, &run)
+            .await
+            .expect("enqueue")
+            .expect("no active run")
+    }
+
+    /// `failed_tasks` as `who` sees it.
+    async fn seen_by(&self, who: Option<&str>) -> Value {
+        let (status, body) = summary(&serve(deps(&self.store), None), who).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["failed_tasks"].clone()
+    }
+
+    /// The ids in `failed_tasks` as the administrator sees them, in order.
+    async fn shown(&self) -> Vec<String> {
+        self.seen_by(Some(ADMIN))
+            .await
+            .as_array()
+            .expect("failed tasks")
+            .iter()
+            .map(|run| run["id"].as_str().expect("id").to_owned())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn an_administrator_sees_a_failed_task_run_with_its_error_code() {
+    let tasks = Tasks::new().await;
+    let id = tasks
+        .ended(
+            "default",
+            NOW - Duration::hours(1),
+            TaskRunStatus::Failed,
+            Some("blob_store_unavailable"),
+        )
+        .await;
+    assert_eq!(
+        tasks.seen_by(Some(ADMIN)).await,
+        json!([{
+            "id": id,
+            "task_id": tasks.definition,
+            "status": "failed",
+            "dry_run": false,
+            "trigger": "schedule",
+            "triggered_by": null,
+            "node": "node-a",
+            "queued_at": "2026-12-06T05:00:00Z",
+            "started_at": "2026-12-06T05:00:00Z",
+            "finished_at": "2026-12-06T05:00:00Z",
+            "duration_ms": null,
+            "summary": { "deleted_blobs": 3 },
+            "error_code": "blob_store_unavailable",
+            "log_available": true,
+            "log_expires_at": null
+        }])
+    );
+}
+
+#[tokio::test]
+async fn must_not_show_a_failure_after_which_the_same_task_succeeded() {
+    let tasks = Tasks::new().await;
+    let failed = TaskRunStatus::Failed;
+    tasks
+        .ended("fixed", NOW - Duration::hours(3), failed, Some("x"))
+        .await;
+    let broken = tasks
+        .ended("broken", NOW - Duration::hours(2), failed, Some("x"))
+        .await;
+    assert_eq!(tasks.shown().await.len(), 2);
+    tasks
+        .ended(
+            "fixed",
+            NOW - Duration::hours(1),
+            TaskRunStatus::Succeeded,
+            None,
+        )
+        .await;
+    assert_eq!(tasks.shown().await, [broken]);
+}
+
+#[tokio::test]
+async fn a_failure_is_shown_for_seven_days() {
+    let tasks = Tasks::new().await;
+    let week_ago = NOW - Duration::days(7);
+    let failed = TaskRunStatus::Failed;
+    let recent = tasks.ended("recent", week_ago, failed, Some("x")).await;
+    tasks
+        .ended("old", week_ago - Duration::seconds(1), failed, Some("x"))
+        .await;
+    assert_eq!(tasks.shown().await, [recent]);
+}
+
+#[tokio::test]
+async fn the_ten_newest_failures_are_shown_newest_first() {
+    let tasks = Tasks::new().await;
+    let mut newest_first = Vec::new();
+    for age in 1..=11_i64 {
+        let at = NOW - Duration::hours(age);
+        let scope = format!("store-{age}");
+        newest_first.push(
+            tasks
+                .ended(&scope, at, TaskRunStatus::Failed, Some("x"))
+                .await,
+        );
+    }
+    newest_first.truncate(10);
+    assert_eq!(tasks.shown().await, newest_first);
+}
+
+#[tokio::test]
+async fn must_not_show_failed_tasks_to_a_caller_who_is_not_an_administrator() {
+    let tasks = Tasks::new().await;
+    tasks
+        .ended("default", NOW, TaskRunStatus::Failed, Some("x"))
+        .await;
+    for who in [Some(READER), None] {
+        assert!(tasks.seen_by(who).await.is_null(), "{who:?}");
+    }
 }

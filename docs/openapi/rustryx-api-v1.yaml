@@ -13793,7 +13793,12 @@ components:
             oneOf:
             - {$ref: '#/components/schemas/BlobStoreUsage'}
             - type: 'null'
-          health: {$ref: '#/components/schemas/HealthState'}
+          health:
+            $ref: '#/components/schemas/HealthState'
+            description: 'Answer of the last health check, at most 30 seconds old. `ok`: the store answered. `unreachable`:
+              it answered with an error, did not answer in time or could not be opened. `unknown`: the check could not
+              be made. `degraded` is not produced yet. `checked_at` is the time of the last real check, not of this
+              answer, and null when the state is `unknown`.'
           repository_count:
             type: integer
             minimum: 0
@@ -16338,6 +16343,9 @@ components:
               health:
                 type: string
                 enum: [ok, degraded, unreachable, unknown]
+                description: 'Answer of the last health check, at most 30 seconds old. `ok`: the store answered. `unreachable`:
+                  it answered with an error, did not answer in time or could not be opened. `unknown`: the check could
+                  not be made. `degraded` is not produced yet. A store that is not `ok` does not make the summary `degraded`.'
             required: [blob_store, used_bytes, quota_bytes, health]
           description: Administrators only; null otherwise and when a blob store could not be read.
         recent_activity:
@@ -16349,7 +16357,9 @@ components:
           type: [array, 'null']
           items: {$ref: '#/components/schemas/TaskRun'}
           maxItems: 10
-          description: Administrators only; recent failed runs.
+          description: Administrators only; the latest finished run of each task when it failed or was abandoned within
+            the last 7 days, newest first, at most 10. Dry runs and skipped runs are left out. Null otherwise and when
+            the runs could not be read.
         setup_checklist:
           type: [array, 'null']
           items:
