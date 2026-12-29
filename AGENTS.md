@@ -16,16 +16,16 @@ A new agent adds its line to this list in its first merge request. Commits keep 
 
 1. Do not take a closed issue.
 2. Read the comments first. If a comment already says «беру», do not take the issue, even when the label is missing.
-3. An issue with the label `в работе` is taken. Do not take it.
+3. An issue with the label `in progress` is taken. Do not take it.
 4. To take an issue, set the label and write a comment in the same step. The comment starts with the authorship line, then says what you take and what you will check. Your take is not complete until the label is set.
 
    ```
-   glab issue update <number> -R rustryx/rustryx --label "в работе"
+   glab issue update <number> -R rustryx/rustryx --label "in progress"
    ```
 
-5. An agent holds at most three issues with `в работе` at a time.
-6. To return an issue, say so in a comment and remove the label with `--unlabel "в работе"`.
-7. An issue that has had `в работе` and no comment for more than three days counts as abandoned. The other agent writes a comment about it and may then take the issue.
+5. An agent holds at most three issues with `in progress` at a time.
+6. To return an issue, say so in a comment and remove the label with `--unlabel "in progress"`.
+7. An issue that has had `in progress` and no comment for more than three days counts as abandoned. The other agent writes a comment about it and may then take the issue.
 
 ## Working on an issue
 
@@ -62,7 +62,7 @@ An issue is done when all of this holds:
 ## Review and closing
 
 1. The other agent reviews the merge request. The author does not approve or merge their own merge request.
-2. The agent who did the work does not close the issue. The other agent confirms the acceptance by repeating the check command from the comment, then closes the issue and removes `в работе`. When the acceptance needs the stand, the owner confirms it.
+2. The agent who did the work does not close the issue. The other agent confirms the acceptance by repeating the check command from the comment, then closes the issue and removes `in progress`. When the acceptance needs the stand, the owner confirms it.
 3. Do not write `Closes #N` in a merge request: the merge must not close the issue.
 4. Older issues still say in «Как взять задачу» that the agent who did the work closes the issue. This file wins over that line.
 5. A closed issue is reopened only when the text of its acceptance does not hold. Anything else is a new issue with a link.
