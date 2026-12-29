@@ -83,10 +83,15 @@ indistinguishable from an abandoned one, and deleting it makes its commit fail c
 `begin_resumable` creates `_staging/uploads/<handle>/` and writes the target key into
 `key`. Each `append` writes the next numbered `.part` file; a wrong offset is
 `RangeNotSatisfiable` and stages nothing. `length` is the sum of the part sizes.
-`finalize` streams the parts through the normal writer, so the blob stays invisible
-until commit and a digest mismatch is decided by the publish path, which then deletes
-the committed object. The session is the directory: a new process that opens the same
-root continues it. The node holds one chunk, not the layer.
+`finalize` first creates `claimed` with `O_EXCL`, so a second `finalize` of the same
+handle is `NotFound` and cannot publish over the blob the winner committed. A
+`finalize` that fails after that claim cannot be retried: the client starts a new
+upload. After a successful commit the store deletes `key` first and leaves `claimed`
+until the staging sweep, so a removal that stops early cannot look like an empty
+session. `finalize` streams the parts through the normal writer, so the blob stays
+invisible until commit and a digest mismatch is decided by the publish path, which
+then deletes the committed object. The session is the directory: a new process that
+opens the same root continues it. The node holds one chunk, not the layer.
 
 HA: the root must be a shared RWX volume (SRE-34). Directory permissions follow the
 umask of the process; restrict the root to the service account.
@@ -131,8 +136,11 @@ How it holds:
 
 Resumable sessions live under `<prefix>_uploads/<handle>/`: a `key` object and one
 object per chunk. Chunks are regular `PutObject`s, so a `PATCH` smaller than 5 MiB is
-legal. `finalize` streams those objects through the normal writer. A new process that
-opens the same bucket continues the session.
+legal. `finalize` first writes `claimed` with `If-None-Match`, so a second `finalize`
+of the same handle is `NotFound`. After a successful commit the store deletes `key`
+first and leaves `claimed` until the staging sweep. `finalize` streams those objects
+through the normal writer. A new process that opens the same bucket continues the
+session.
 
 ### Configuration (`BlobStoreDef::config` JSON)
 

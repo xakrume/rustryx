@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! key                 target blob key, written once at begin
+//! claimed             present once `finalize` has taken the session
 //! 00000000.part       first staged chunk
 //! 00000001.part       second staged chunk
 //! ```
@@ -171,8 +172,32 @@ impl LocalBlobStore {
         }
     }
 
-    async fn remove_session(&self, handle: &UploadHandle) -> Result<(), BlobError> {
+    /// After a successful `finalize` the claim stays, so a leftover `key` cannot look
+    /// like an empty session and publish over the blob. The sweep deletes the claim
+    /// with the rest.
+    pub(super) async fn retire_session(&self, handle: &UploadHandle) -> Result<(), BlobError> {
+        self.remove_session_files(handle, true).await
+    }
+
+    pub(super) async fn remove_session(&self, handle: &UploadHandle) -> Result<(), BlobError> {
+        self.remove_session_files(handle, false).await
+    }
+
+    async fn remove_session_files(
+        &self,
+        handle: &UploadHandle,
+        keep_claim: bool,
+    ) -> Result<(), BlobError> {
         let dir = self.session_dir(handle)?;
+        // `key` first: without it no second `finalize` can publish what is left.
+        match fs::remove_file(dir.join(KEY_FILE)).await {
+            Ok(()) => {}
+            Err(err) if is_absent(err.kind()) => {}
+            Err(err) => return Err(backend("remove upload session", err)),
+        }
+        if keep_claim {
+            return remove_except_claim(&dir).await;
+        }
         match fs::remove_dir_all(&dir).await {
             Ok(()) => Ok(()),
             Err(err) if is_absent(err.kind()) => Ok(()),
@@ -269,7 +294,7 @@ impl ResumableBlobStore for LocalBlobStore {
             }
         }
         let commit = writer.commit().await?;
-        if let Err(err) = self.remove_session(&handle).await {
+        if let Err(err) = self.retire_session(&handle).await {
             tracing::warn!(error = %err, "upload session remained after finalize");
         }
         Ok(commit)
@@ -281,6 +306,40 @@ impl ResumableBlobStore for LocalBlobStore {
         }
         self.remove_session(&handle).await
     }
+}
+
+async fn remove_except_claim(dir: &std::path::Path) -> Result<(), BlobError> {
+    let mut entries = match fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        Err(err) if is_absent(err.kind()) => return Ok(()),
+        Err(err) => return Err(backend("list upload session", err)),
+    };
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|e| backend("list upload session", e))?
+    {
+        if entry.file_name() == CLAIM_FILE {
+            continue;
+        }
+        let path = entry.path();
+        let meta = match fs::symlink_metadata(&path).await {
+            Ok(meta) => meta,
+            Err(err) if is_absent(err.kind()) => continue,
+            Err(err) => return Err(backend("stat upload session file", err)),
+        };
+        let outcome = if meta.is_dir() {
+            fs::remove_dir_all(&path).await
+        } else {
+            fs::remove_file(&path).await
+        };
+        match outcome {
+            Ok(()) => {}
+            Err(err) if is_absent(err.kind()) => {}
+            Err(err) => return Err(backend("remove upload session", err)),
+        }
+    }
+    Ok(())
 }
 
 async fn claimed(dir: &std::path::Path) -> Result<bool, BlobError> {

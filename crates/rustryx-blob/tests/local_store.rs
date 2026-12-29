@@ -794,3 +794,44 @@ async fn two_finalizes_of_one_session_leave_the_published_blob() {
     assert_eq!((wins, losses), (1, 1), "{outcomes:?}");
     assert_eq!(read_all(&store, "layer", None).await, b"hello");
 }
+
+#[tokio::test]
+async fn a_session_whose_removal_stopped_early_must_not_replace_the_blob() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("blobs");
+    let store = LocalBlobStore::open(&root).await.unwrap();
+    let resumable = store.resumable().unwrap();
+    let handle = resumable.begin_resumable(&key("layer")).await.unwrap();
+    resumable
+        .append(&handle, 0, Bytes::from_static(b"hello"))
+        .await
+        .unwrap();
+    let session = root.join("_staging/uploads").join(handle.as_str());
+    let saved = std::fs::read(session.join("key")).unwrap();
+    resumable.finalize(handle.clone()).await.unwrap();
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(session.join("key"), saved).unwrap();
+    let again = resumable.finalize(handle).await;
+    assert!(matches!(again, Err(BlobError::NotFound)), "{again:?}");
+    assert_eq!(read_all(&store, "layer", None).await, b"hello");
+}
+
+#[tokio::test]
+async fn leftover_chunks_without_a_key_must_not_replace_the_blob() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("blobs");
+    let store = LocalBlobStore::open(&root).await.unwrap();
+    let resumable = store.resumable().unwrap();
+    let handle = resumable.begin_resumable(&key("layer")).await.unwrap();
+    resumable
+        .append(&handle, 0, Bytes::from_static(b"hello"))
+        .await
+        .unwrap();
+    resumable.finalize(handle.clone()).await.unwrap();
+    let session = root.join("_staging/uploads").join(handle.as_str());
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(session.join("00000000.part"), b"hello").unwrap();
+    let again = resumable.finalize(handle).await;
+    assert!(matches!(again, Err(BlobError::NotFound)), "{again:?}");
+    assert_eq!(read_all(&store, "layer", None).await, b"hello");
+}

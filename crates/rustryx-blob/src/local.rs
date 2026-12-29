@@ -31,7 +31,7 @@ use rustryx_core::BlobError;
 use rustryx_core::model::BlobStoreKind;
 use rustryx_core::ports::{
     BlobKey, BlobMeta, BlobRead, BlobStore, BlobStoreCapabilities, BlobWriter, ByteRange, KeyPage,
-    ResumableBlobStore,
+    ResumableBlobStore, UploadHandle,
 };
 use time::OffsetDateTime;
 use tokio::fs::{self, File, OpenOptions};
@@ -422,15 +422,15 @@ impl BlobStore for LocalBlobStore {
     /// the free space floor: deleting is how a full disk recovers.
     async fn delete(&self, key: &BlobKey) -> Result<(), BlobError> {
         self.metered(Op::Delete, async {
+            if let Some(handle) = resumable::handle_of_session_key(key) {
+                let handle = UploadHandle::new(handle)?;
+                return self.remove_session(&handle).await;
+            }
             let path = match self.staging_path(key) {
                 Some(staging) => staging?,
                 None => self.blob_path(key)?,
             };
-            let outcome = if resumable::handle_of_session_key(key).is_some() {
-                fs::remove_dir_all(&path).await
-            } else {
-                fs::remove_file(&path).await
-            };
+            let outcome = fs::remove_file(&path).await;
             match outcome {
                 Ok(()) => Ok(()),
                 Err(err) if is_absent(err.kind()) => Ok(()),
