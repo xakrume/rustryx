@@ -205,18 +205,24 @@ microseconds (`whole_microseconds`): PostgreSQL keeps no more.
 `InternalJwtService::is_live(user, tid, good_at)` answers from the store, never from a cache, whether
 what was good at `good_at` still is: account state, cut and revocation list. The session layer asks it
 after it signed a token and before it hands the token out: with the issue time of the old token when it
-renews a session, with the time before the password was checked when it starts one. A login whose
-password was replaced while it was being checked is therefore refused. A login that began in the
+renews a session, with the time before the password or the SSO callback was checked when it starts
+one. A login whose password was replaced while it was being checked is therefore refused, and so is an
+SSO login whose callback was running during a sign out from every session. A login that began in the
 microsecond of the cut is accepted, as a token issued in it is.
 
-What remains: the cut is read from the clock before its statement commits, so a renewal that is signed
-and checked in between survives, and so does a password login that begins in between and reads the
-account before the commit. The callback of an SSO login does not ask, so one that is in flight during
-a sign out from every session still starts a session.
+An SSO login counts from the start of its callback, not from the redirect to Keycloak. The session at
+Keycloak stays: a sign out from every session here does not end it, so whoever holds it can start a new
+login at once. A user who was at the login page of Keycloak during the cut therefore gets a session.
+The callback asks after the authentication chain has accepted the token, because `is_live` is false for
+a disabled account too, and that account keeps the answer the chain gives it.
+
+What remains: the cut is read from the clock before its statement commits, so a renewal or an SSO login
+that is signed and checked in between survives, and so does a password login that begins in between and
+reads the account before the commit.
 
 The cut never moves back, in both statements that write it (`GREATEST`). It is compared with issue times
 from other nodes, so the nodes need synchronised clocks: a node whose clock is behind the cut refuses
-password logins of the account until it has passed the cut, and a session issued by a node whose clock is
+logins of the account until it has passed the cut, and a session issued by a node whose clock is
 ahead of the one that wrote the cut can survive it.
 
 ## Login guard (`login_guard`)
