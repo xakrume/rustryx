@@ -17,7 +17,7 @@ function shortcutLabel(): string {
 export function TopBar({ onOpenMenu }: { onOpenMenu: () => void }) {
   const palette = useCommandPalette()
   return (
-    <header className="relative z-20 flex min-h-(--topbar-h) items-center gap-1 border-b border-border bg-card px-2 md:px-6">
+    <header className="relative z-20 flex min-h-(--topbar-h) items-center gap-1 border-b border-border bg-card px-2 md:px-8">
       <Button
         variant="ghost"
         size="icon"
