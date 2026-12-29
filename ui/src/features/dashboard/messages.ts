@@ -4,7 +4,7 @@ export const homeMessages = {
     createToken: 'Create a token',
     usageOf: 'Usage of {name}',
     usedNoQuota: 'used, no quota',
-    failedTasks: 'Failed tasks',
+    failedTasks: 'Failed task runs',
     failed: 'Failed',
     openTasks: 'Open the tasks',
     viewAudit: 'View audit log',

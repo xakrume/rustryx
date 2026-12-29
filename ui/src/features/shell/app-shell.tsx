@@ -71,7 +71,7 @@ export function AppShell() {
               tabIndex={-1}
               className="min-h-0 flex-1 overflow-y-auto outline-none"
             >
-              <div className="mx-auto w-full max-w-[90rem] px-4 py-6 md:px-8 md:py-7">
+              <div className="mx-auto w-full max-w-[90rem] px-4 py-6 md:px-8 md:py-8">
                 <ProtectedRoute>
                   <Outlet />
                 </ProtectedRoute>

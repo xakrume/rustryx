@@ -5,7 +5,7 @@ test.describe('shell smoke test (mock backend, production CSP)', () => {
     await signIn(page, 'admin')
     await expect(page).toHaveURL('/')
     await expect(page.getByRole('heading', { level: 1, name: 'Home' })).toBeVisible()
-    await expect(page.getByRole('heading', { name: 'Storage' }).last()).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Blob stores' })).toBeVisible()
 
     const nav = page.getByRole('navigation', { name: 'Main navigation' })
     await nav.getByRole('link', { name: 'Repositories' }).click()
