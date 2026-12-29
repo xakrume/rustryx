@@ -668,6 +668,27 @@ impl TaskRunRepo for PgTaskRunRepo {
         Ok(Page { items, next })
     }
 
+    async fn failing(&self, since: OffsetDateTime, limit: u32) -> Result<Vec<TaskRun>, StoreError> {
+        // The bound sits inside: a run older than `since` is neither returned nor able to hide
+        // a newer one, so the sort sees only the runs of the window.
+        let rows = sqlx::query_as::<_, RunRow>(
+            "SELECT id, task_id, kind, scope_key, status, trigger, dry_run, params, \
+             node_id, queued_at, started_at, finished_at, summary, error, stop_requested_at \
+             FROM (SELECT DISTINCT ON (kind, scope_key) * FROM task_runs \
+                   WHERE status IN ('succeeded', 'failed', 'cancelled', 'abandoned') \
+                     AND finished_at >= $1 AND NOT dry_run \
+                   ORDER BY kind, scope_key, finished_at DESC, id DESC) AS latest \
+             WHERE status IN ('failed', 'abandoned') \
+             ORDER BY finished_at DESC, id DESC LIMIT $2",
+        )
+        .bind(since)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_err("list failing tasks", e))?;
+        rows.into_iter().map(RunRow::into_run).collect()
+    }
+
     async fn append_log(&self, id: TaskRunId, lines: &[TaskLogLine]) -> Result<(), StoreError> {
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM task_runs WHERE id = $1)")

@@ -2,9 +2,9 @@
 //!
 //! The route is open to every caller, the numbers are not. The repository counts cover the
 //! repositories in which the caller may browse at least something, the same rule as the
-//! repository list. Storage, recent activity and the setup checklist are for administrators
-//! (`nx-admin`), checked against the role, not against "is signed in": the audit log must not
-//! reach an ordinary account.
+//! repository list. Storage, recent activity, the failing tasks and the setup checklist are for
+//! administrators (`nx-admin`), checked against the role, not against "is signed in": the audit
+//! log must not reach an ordinary account.
 //!
 //! A widget of an administrator whose store does not answer is null, the failure goes to the
 //! log and `degraded` is true; the rest of the page is still served, because the page matters
@@ -26,16 +26,25 @@ use rustryx_core::identity::Principal;
 use rustryx_core::model::Repository;
 use rustryx_core::ports::{
     AuditQuery, AuditReadRepo, BlobRepo, BlobStoreRepo, Clock, PageRequest, RbacChecker,
-    RepositoryRepo, TokenRepo,
+    RepositoryRepo, TaskRunRepo, TokenRepo,
 };
 use serde_json::{Map, Value, json};
+use time::Duration;
 
 use super::audit_log::event_view;
 use super::catalog::token_is_active;
+use super::ops::task_run_json;
+use super::store_health::StoreHealth;
 use super::visibility::{Sight, sights};
 
 /// Newest audit events shown on the home page.
 const RECENT_EVENTS: u32 = 10;
+
+/// Failing tasks shown on the home page.
+const FAILED_TASKS: u32 = 10;
+
+/// How long a failure stays on the home page when its task does not run again.
+const FAILED_TASKS_WINDOW: Duration = Duration::days(7);
 
 /// Ports the summary reads.
 pub struct DashboardDeps {
@@ -45,8 +54,12 @@ pub struct DashboardDeps {
     pub blob_stores: Arc<dyn BlobStoreRepo>,
     /// Blob rows, for the space each store holds.
     pub blobs: Arc<dyn BlobRepo>,
+    /// How the blob stores are.
+    pub store_health: Arc<StoreHealth>,
     /// Audit log, read side.
     pub audit: Arc<dyn AuditReadRepo>,
+    /// Task runs, for the tasks that are failing.
+    pub task_runs: Arc<dyn TaskRunRepo>,
     /// API tokens, for the setup checklist.
     pub tokens: Arc<dyn TokenRepo>,
     /// Decides who is an administrator.
@@ -71,7 +84,9 @@ impl DashboardModule {
                 repositories: deps.repositories,
                 blob_stores: deps.blob_stores,
                 blobs: deps.blobs,
+                store_health: deps.store_health,
                 audit: deps.audit,
+                task_runs: deps.task_runs,
                 tokens: deps.tokens,
                 rbac: deps.rbac,
                 clock: deps.clock,
@@ -100,7 +115,9 @@ struct DashboardApi {
     repositories: Arc<dyn RepositoryRepo>,
     blob_stores: Arc<dyn BlobStoreRepo>,
     blobs: Arc<dyn BlobRepo>,
+    store_health: Arc<StoreHealth>,
     audit: Arc<dyn AuditReadRepo>,
+    task_runs: Arc<dyn TaskRunRepo>,
     tokens: Arc<dyn TokenRepo>,
     rbac: Arc<dyn RbacChecker>,
     clock: Arc<dyn Clock>,
@@ -132,7 +149,7 @@ async fn summary(
         "repositories": repository_counts(&seen),
         "storage": widgets.storage,
         "recent_activity": widgets.recent_activity,
-        "failed_tasks": if admin { json!([]) } else { Value::Null },
+        "failed_tasks": widgets.failed_tasks,
         "setup_checklist": widgets.setup_checklist,
         "degraded": degraded
     })))
@@ -143,6 +160,7 @@ async fn summary(
 struct AdminWidgets {
     storage: Option<Value>,
     recent_activity: Option<Value>,
+    failed_tasks: Option<Value>,
     setup_checklist: Option<Value>,
 }
 
@@ -151,6 +169,7 @@ impl AdminWidgets {
         Self {
             storage: or_log("storage", storage(api).await),
             recent_activity: or_log("recent_activity", recent_activity(api).await),
+            failed_tasks: or_log("failed_tasks", failed_tasks(api).await),
             setup_checklist: or_log(
                 "setup_checklist",
                 setup_checklist(api, principal, has_repository).await,
@@ -159,9 +178,14 @@ impl AdminWidgets {
     }
 
     fn any_failed(&self) -> bool {
-        [&self.storage, &self.recent_activity, &self.setup_checklist]
-            .into_iter()
-            .any(Option::is_none)
+        [
+            &self.storage,
+            &self.recent_activity,
+            &self.failed_tasks,
+            &self.setup_checklist,
+        ]
+        .into_iter()
+        .any(Option::is_none)
     }
 }
 
@@ -199,20 +223,33 @@ fn repository_counts(seen: &[(Repository, Sight)]) -> Value {
     })
 }
 
-/// One row per blob store with the space its blob rows hold, the same number
-/// `GET /api/v1/blob-stores` reports. One store that cannot be read fails the widget: a list
-/// without it would look complete.
+/// One row per blob store with the space its blob rows hold and its health, the same values
+/// `GET /api/v1/blob-stores` reports. One store whose space cannot be read fails the widget: a
+/// list without it would look complete. A store that does not pass its health check does not:
+/// that is what its row says.
 async fn storage(api: &DashboardApi) -> Result<Value, StoreError> {
-    let mut rows = Vec::new();
-    for store in api.blob_stores.list().await? {
-        let used_bytes = api.blobs.used_bytes_by_store(store.id).await?;
-        rows.push(json!({
-            "blob_store": store.name,
-            "used_bytes": used_bytes,
-            "quota_bytes": store.quota_bytes,
-            "health": "ok"
-        }));
+    let stores = api.blob_stores.list().await?;
+    let mut used = Vec::with_capacity(stores.len());
+    for store in &stores {
+        used.push(api.blobs.used_bytes_by_store(store.id).await?);
     }
+    let health = api
+        .store_health
+        .check_all(stores.iter().map(|store| store.id))
+        .await;
+    let rows = stores
+        .iter()
+        .zip(used)
+        .zip(health)
+        .map(|((store, used_bytes), health)| {
+            json!({
+                "blob_store": store.name,
+                "used_bytes": used_bytes,
+                "quota_bytes": store.quota_bytes,
+                "health": health.state
+            })
+        })
+        .collect();
     Ok(Value::Array(rows))
 }
 
@@ -230,6 +267,14 @@ async fn recent_activity(api: &DashboardApi) -> Result<Value, StoreError> {
     Ok(Value::Array(
         page.items.into_iter().map(event_view).collect(),
     ))
+}
+
+/// The tasks whose latest finished run failed, not every failure: one that was followed by a
+/// success needs no attention.
+async fn failed_tasks(api: &DashboardApi) -> Result<Value, StoreError> {
+    let since = api.clock.now() - FAILED_TASKS_WINDOW;
+    let runs = api.task_runs.failing(since, FAILED_TASKS).await?;
+    Ok(Value::Array(runs.iter().map(task_run_json).collect()))
 }
 
 /// The setup steps of the node, and of the calling administrator for the token.
