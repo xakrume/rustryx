@@ -96,7 +96,7 @@ pub(crate) fn publish_locked(
         }
     }
     if let Some(repository) = &repository {
-        state.check_quota(repository, &incoming.blob, previous.as_ref())?;
+        state.check_quota(repository, &incoming.blob, previous.as_ref(), options)?;
     }
     Ok(commit(
         state,

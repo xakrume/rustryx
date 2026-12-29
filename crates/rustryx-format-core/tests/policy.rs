@@ -327,6 +327,7 @@ async fn publish_with_receives_the_actor_the_request_id_and_the_mode() {
         assert_eq!(actor.name, "alice");
         assert_eq!(actor.kind, ActorKind::User);
         assert!(!option.override_immutable, "never set from a request");
+        assert_eq!(option.replaces, None, "never set from a request");
     }
     assert_eq!(options[0].request_id.as_deref(), Some("req-42"));
     assert_eq!(options[1].request_id, None);

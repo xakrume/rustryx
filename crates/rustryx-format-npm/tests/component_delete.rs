@@ -13,144 +13,23 @@ mod support;
 
 use std::sync::Arc;
 
-use http::Method;
-use rustryx_core::identity::{AuthMethod, Principal, UserSource};
 use rustryx_core::ids::{ImmutabilityRuleId, LifecycleHoldId};
 use rustryx_core::lifecycle::{
     HoldKind, HoldTarget, ImmutabilityRule, ItemKind, LifecycleHold, NameSelector, PolicyScope,
 };
-use rustryx_core::model::{
-    Asset, Component, NewAsset, NewComponent, RepoFormat, Repository, WritePolicy,
-};
-use rustryx_core::names::RepoName;
-use rustryx_core::ports::{
-    AssetRepo, BlobRepo, BlobStoreRepo, ComponentRepo, ImmutabilityRepo, LifecycleHoldRepo,
-    PageRequest, RepositoryRepo,
-};
-use rustryx_format_core::{FormatError, RequestHead};
+use rustryx_core::model::{NewAsset, WritePolicy};
+use rustryx_core::ports::{AssetRepo, ComponentRepo, ImmutabilityRepo, LifecycleHoldRepo};
+use rustryx_format_core::FormatError;
 use rustryx_testkit::fixtures::blob_record;
 use rustryx_testserver::TestServer;
 use serde_json::{Value, json};
 use support::interrupt::Interrupt;
-use support::{Fixture, HOSTED, Publish, fixture, fixture_with, handler, sri512};
+use support::package::{
+    component, coordinate, delete, delete_with, files_of, generations, installable, publish,
+    repository, update,
+};
+use support::{Fixture, Publish, fixture, fixture_with, handler};
 use time::OffsetDateTime;
-
-async fn repository(f: &Fixture) -> Repository {
-    let name = RepoName::parse(HOSTED).unwrap();
-    let found = RepositoryRepo::get_by_name(f.server.store(), &name).await;
-    found.unwrap().unwrap()
-}
-
-async fn update(f: &Fixture, change: impl FnOnce(&mut Repository)) {
-    let mut repo = repository(f).await;
-    change(&mut repo);
-    RepositoryRepo::update(f.server.store(), &repo)
-        .await
-        .unwrap();
-}
-
-/// The coordinate of `name@version`; `name` may have a scope.
-async fn coordinate(f: &Fixture, name: &str, version: &str) -> NewComponent {
-    let (scope, name) = match name.strip_prefix('@').and_then(|n| n.split_once('/')) {
-        Some((scope, name)) => (Some(scope.to_owned()), name),
-        None => (None, name),
-    };
-    let mut new = NewComponent::new(repository(f).await.id, RepoFormat::Npm, name);
-    new.group_id = scope;
-    new.version = Some(version.to_owned());
-    new
-}
-
-async fn component(f: &Fixture, name: &str, version: &str) -> Option<Component> {
-    let key = coordinate(f, name, version).await;
-    ComponentRepo::find(f.server.store(), &key).await.unwrap()
-}
-
-async fn files_of(f: &Fixture, component: &Component) -> Vec<Asset> {
-    let files = AssetRepo::list_by_component(f.server.store(), component.id).await;
-    files.unwrap()
-}
-
-/// What the route of the management API calls.
-async fn delete_with(
-    f: &Fixture,
-    component: &Component,
-    files: &[Asset],
-) -> Result<bool, FormatError> {
-    let principal = Principal::new("admin", UserSource::Local, AuthMethod::BasicLocal);
-    let base = f.server.base_url().parse().unwrap();
-    let head = RequestHead::new(Method::DELETE, "", principal, base);
-    let engine = f.server.engine();
-    let cx = engine.context(Arc::new(repository(f).await), &head);
-    let handler = engine.registry().get(RepoFormat::Npm).unwrap();
-    handler.delete_component(&cx, component, files).await
-}
-
-async fn delete(f: &Fixture, name: &str, version: &str) -> Result<bool, FormatError> {
-    let found = component(f, name, version).await.expect("the component");
-    let files = files_of(f, &found).await;
-    delete_with(f, &found, &files).await
-}
-
-/// The stored generations of the document of `name`: path and digest.
-async fn generations(f: &Fixture, name: &str) -> Vec<(String, String)> {
-    let page = PageRequest {
-        limit: 100,
-        after: None,
-    };
-    let prefix = format!("{name}/-/doc/");
-    let id = repository(f).await.id;
-    let found = AssetRepo::list(f.server.store(), id, &prefix, &page).await;
-    let items = found.unwrap().items;
-    items
-        .into_iter()
-        .map(|asset| (asset.path, asset.checksums.sha256))
-        .collect()
-}
-
-/// The versions of `name`, after checking that a client can install every one the document lists,
-/// that the document lists every one there is, and that no tag points anywhere else.
-async fn installable(f: &Fixture, name: &str) -> Vec<String> {
-    let path = name.replacen('/', "%2f", 1);
-    let prefix = format!("{name}@");
-    let mut stored: Vec<String> = support::component_names(f)
-        .await
-        .iter()
-        .filter_map(|full| full.strip_prefix(&prefix).map(str::to_owned))
-        .collect();
-    stored.sort();
-    let (status, document) = f.get_json(&f.hosted(&path), Some(&f.admin)).await;
-    if status == 404 {
-        assert_eq!(stored, Vec::<String>::new(), "content without a document");
-        let generations = generations(f, name).await;
-        assert!(generations.is_empty(), "left behind: {generations:?}");
-        return stored;
-    }
-    let versions = document["versions"].as_object().expect("versions");
-    let mut listed: Vec<String> = versions.keys().cloned().collect();
-    listed.sort();
-    assert_eq!(listed, stored, "listed and stored: {document}");
-    assert!(!listed.is_empty(), "a document without a version stayed");
-    let file = name.rsplit('/').next().unwrap();
-    for (version, manifest) in versions {
-        let url = f.hosted(&format!("{name}/-/{file}-{version}.tgz"));
-        let tarball = f.get(&url, Some(&f.admin)).await;
-        assert_eq!(tarball.status(), 200, "{version}");
-        let bytes = tarball.bytes().await.unwrap();
-        assert_eq!(manifest["dist"]["integrity"], sri512(&bytes), "{version}");
-    }
-    let tags = document["dist-tags"].as_object().expect("tags");
-    assert!(tags.contains_key("latest"), "{document}");
-    for (tag, version) in tags {
-        assert!(versions.contains_key(version.as_str().unwrap()), "{tag}");
-    }
-    listed
-}
-
-async fn publish(f: &Fixture, name: &str, version: &str) {
-    let status = f.publish(&f.admin, &Publish::new(name, version)).await;
-    assert_eq!(status, 201, "{name}@{version}");
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_version_leaves_the_document_and_latest_falls_back() {
@@ -534,115 +413,4 @@ async fn must_not_delete_the_document_of_a_package_published_anew() {
         }
     }
     panic!("the delete never ends");
-}
-
-// ---------------------------------------------------------------------------------------------
-// The document cannot be written
-// ---------------------------------------------------------------------------------------------
-
-/// A package of two versions whose manifests are larger than their tarballs.
-async fn wordy_package(f: &Fixture) {
-    for version in ["1.0.0", "1.1.0"] {
-        let publish = Publish::new("demo", version)
-            .tarball(vec![1; 16])
-            .manifest(json!({"keywords": ["k".repeat(8192)]}));
-        assert_eq!(f.publish(&f.admin, &publish).await, 201);
-    }
-}
-
-async fn used(f: &Fixture) -> u64 {
-    let id = repository(f).await.id;
-    let used = BlobRepo::used_bytes_by_repository(f.server.store(), id).await;
-    used.unwrap()
-}
-
-async fn blob_store_quota(f: &Fixture, quota: impl FnOnce(u64) -> Option<u64>) {
-    let store = f.server.store();
-    let id = repository(f).await.blob_store_id;
-    let used = BlobRepo::used_bytes_by_store(store, id).await.unwrap();
-    let mut definition = BlobStoreRepo::get(store, id).await.unwrap().unwrap();
-    definition.quota_bytes = quota(used);
-    let version = definition.version;
-    BlobStoreRepo::update(store, &definition, version)
-        .await
-        .unwrap();
-}
-
-/// The tarball that went makes the room for the next document.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_full_repository_takes_the_document_when_the_tarball_was_larger() {
-    let f = fixture().await;
-    for version in ["1.0.0", "1.1.0"] {
-        let publish = Publish::new("demo", version).tarball(vec![1; 64 * 1024]);
-        assert_eq!(f.publish(&f.admin, &publish).await, 201);
-    }
-    let full = used(&f).await;
-    update(&f, |repo| repo.quota_bytes = Some(full)).await;
-    assert!(delete(&f, "demo", "1.0.0").await.unwrap());
-    assert_eq!(installable(&f, "demo").await, ["1.1.0"]);
-    f.server.shutdown().await;
-}
-
-/// Removing the last version writes nothing, so no quota is in the way.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_last_version_of_a_full_repository_takes_its_document_along() {
-    let f = fixture().await;
-    publish(&f, "demo", "1.0.0").await;
-    update(&f, |repo| repo.quota_bytes = Some(1)).await;
-    blob_store_quota(&f, |_| Some(1)).await;
-    assert!(delete(&f, "demo", "1.0.0").await.unwrap());
-    assert_eq!(installable(&f, "demo").await, Vec::<String>::new());
-    f.server.shutdown().await;
-}
-
-/// `npm unpublish demo@1.0.0` the way the client sends it.
-async fn npm_unpublish(f: &Fixture, version: &str) -> u16 {
-    let mut document = f.packument("demo").await;
-    document["versions"]
-        .as_object_mut()
-        .unwrap()
-        .remove(version);
-    let url = f.hosted("demo/-rev/2-a");
-    let put = f.put(&url, Some(&f.admin), document.to_string()).await;
-    put.status().as_u16()
-}
-
-/// A known limit: a document is written before the one it replaces goes, so a full quota refuses
-/// it when the tarball freed less than the document takes. The content is gone, the delete
-/// counts, and `npm unpublish` takes the version out once there is room.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_delete_counts_when_the_document_cannot_be_written_and_npm_unpublish_repairs_it() {
-    for blob_store in [false, true] {
-        let f = fixture().await;
-        wordy_package(&f).await;
-        let full = used(&f).await;
-        if blob_store {
-            blob_store_quota(&f, Some).await;
-        } else {
-            update(&f, |repo| repo.quota_bytes = Some(full)).await;
-        }
-        let before = generations(&f, "demo").await;
-        assert!(delete(&f, "demo", "1.0.0").await.unwrap());
-        assert!(component(&f, "demo", "1.0.0").await.is_none());
-        assert_eq!(generations(&f, "demo").await, before, "still the old one");
-        assert_eq!(npm_unpublish(&f, "1.0.0").await, 507, "nor for npm");
-
-        update(&f, |repo| repo.quota_bytes = None).await;
-        blob_store_quota(&f, |_| None).await;
-        assert_eq!(npm_unpublish(&f, "1.0.0").await, 200);
-        assert_eq!(installable(&f, "demo").await, ["1.1.0"]);
-        f.server.shutdown().await;
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_client_upload_is_still_refused_by_a_full_quota() {
-    let f = fixture().await;
-    publish(&f, "demo", "1.0.0").await;
-    let full = used(&f).await;
-    update(&f, |repo| repo.quota_bytes = Some(full)).await;
-    let refused = f.publish(&f.admin, &Publish::new("demo", "1.1.0")).await;
-    assert_eq!(refused, 507);
-    assert_eq!(installable(&f, "demo").await, ["1.0.0"]);
-    f.server.shutdown().await;
 }
