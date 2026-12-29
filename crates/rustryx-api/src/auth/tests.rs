@@ -257,6 +257,10 @@ impl crate::RegistryBearerTokens for AcceptRegistry {
             Ok(None)
         }
     }
+
+    fn is_signed(&self, token: &str) -> bool {
+        token == "registry.token"
+    }
 }
 
 #[tokio::test]
