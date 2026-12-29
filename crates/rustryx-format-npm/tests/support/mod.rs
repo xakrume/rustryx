@@ -19,6 +19,8 @@
     reason = "tests: a panic is the failure signal and scenarios read best as straight-line code"
 )]
 
+pub mod interrupt;
+
 use std::sync::Arc;
 
 use base64::Engine as _;

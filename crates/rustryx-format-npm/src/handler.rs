@@ -12,7 +12,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum_core::body::Body;
 use http::{Method, Response};
-use rustryx_core::model::{RepoFormat, RepoType, Repository};
+use rustryx_core::model::{Asset, Component, RepoFormat, RepoType, Repository};
 use rustryx_format_core::{
     ArtifactRequest, ErrorInfo, FormatContext, FormatError, FormatHandler, GroupIndexMerger,
     GroupNameClaimer, NormalizedPath, PathRules, RequestHead,
@@ -182,6 +182,15 @@ impl FormatHandler for NpmHandler {
             RepoType::Proxy => self.proxied(&cx, &req, route).await,
             RepoType::Group => self.grouped(&cx, &req, &route).await,
         }
+    }
+
+    async fn delete_component(
+        &self,
+        cx: &FormatContext,
+        component: &Component,
+        files: &[Asset],
+    ) -> Result<bool, FormatError> {
+        self.delete_component_and_entry(cx, component, files).await
     }
 
     /// Whatever the method: a mistyped logout holds the token as well. The raw text is looked at

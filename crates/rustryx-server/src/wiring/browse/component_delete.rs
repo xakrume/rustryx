@@ -5,8 +5,10 @@
 //! while it has no other file. A file that is published in between is therefore never deleted
 //! unchecked: the component is read again, and the new file is asked about like the others.
 //!
-//! What a format keeps outside the component stays: the npm package document goes on listing the
-//! version, for example.
+//! The handler of the format deletes from a hosted repository, because a format may keep something
+//! about a version outside its component, such as the package document of npm, which must stop
+//! listing it. A format without a handler has nothing of the kind, and a proxy only drops what it
+//! cached.
 
 use std::sync::Arc;
 
@@ -15,7 +17,7 @@ use http::{HeaderMap, StatusCode};
 use rustryx_api::{ApiError, ApiPath, RequestClientIp, RequestPrincipal};
 use rustryx_core::model::{Asset, Component, RepoType};
 use rustryx_core::ports::RepositoryRepo;
-use rustryx_format_core::{FormatContext, FormatError};
+use rustryx_format_core::{FormatContext, FormatError, FormatHandler};
 
 use super::component_routes::open;
 use super::{BrowseApi, ComponentPath};
@@ -79,7 +81,9 @@ async fn approved(
         headers,
     )?;
     let head = caller.request(String::new(), base, headers);
+    let handler = api.engine.registry().get(opened.repository.format).cloned();
     Ok(Deletion {
+        handler,
         cx: api.engine.context(Arc::new(opened.repository), &head),
         repositories: Arc::clone(&api.repositories),
         component: opened.component,
@@ -89,6 +93,8 @@ async fn approved(
 
 /// The delete and what follows from it.
 struct Deletion {
+    /// `None` for a format the node does not serve.
+    handler: Option<Arc<dyn FormatHandler>>,
     cx: FormatContext,
     repositories: Arc<dyn RepositoryRepo>,
     component: Component,
@@ -98,15 +104,12 @@ struct Deletion {
 impl Deletion {
     /// `false` when the component has a file nobody asked about, or is gone.
     async fn run(self) -> Result<bool, FormatError> {
-        let proxy = self.cx.repository().repo_type == RepoType::Proxy;
-        let deleted = if proxy {
-            let proxy = self.cx.proxy();
-            proxy.evict_component(&self.component, &self.files).await?
-        } else {
-            let hosted = self.cx.hosted();
-            hosted
-                .delete_component(&self.component, &self.files)
-                .await?
+        let (cx, component, files) = (&self.cx, &self.component, self.files.as_slice());
+        let proxy = cx.repository().repo_type == RepoType::Proxy;
+        let deleted = match &self.handler {
+            _ if proxy => cx.proxy().evict_component(component, files).await?,
+            Some(handler) => handler.delete_component(cx, component, files).await?,
+            None => cx.hosted().delete_component(component, files).await?,
         };
         if deleted && proxy {
             self.exclude_from_sync().await;

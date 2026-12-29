@@ -5,6 +5,7 @@ mod component_delete;
 mod delete;
 mod delete_rights;
 mod node;
+mod npm_component_delete;
 mod selectors;
 
 use http::StatusCode;

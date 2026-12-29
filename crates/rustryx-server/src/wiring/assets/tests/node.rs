@@ -39,9 +39,9 @@ use rustryx_core::ports::{
     SystemClock, UserRepo,
 };
 use rustryx_core::project::{ProjectMember, ProjectRole, ProjectSubject};
-use rustryx_format_core::FormatEngine;
 use rustryx_format_core::context::{BlobStoreRegistry, Ports};
 use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
+use rustryx_format_core::{FormatEngine, RequestHead};
 use rustryx_testkit::fixtures::{blob_record, principal_with_roles, project, repository, user};
 use rustryx_testkit::{MemAuditSink, MemBlobStore, MemStore};
 use serde_json::Value;
@@ -82,6 +82,8 @@ impl BlobStoreRegistry for OneStore {
 
 pub(super) struct Node {
     router: axum::Router,
+    /// Serves the clients of the formats, whose routes this node does not mount.
+    engine: FormatEngine,
     pub(super) store: MemStore,
     pub(super) objects: Arc<MemBlobStore>,
     /// What the format engine records.
@@ -96,6 +98,23 @@ pub(super) struct Reply {
 }
 
 impl Reply {
+    async fn read(response: http::Response<Body>) -> Self {
+        let status = response.status();
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+            .await
+            .expect("body");
+        Reply {
+            status,
+            etag,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        }
+    }
+
     pub(super) fn code(&self) -> &str {
         self.body["error"]["code"].as_str().unwrap_or_default()
     }
@@ -156,20 +175,23 @@ impl Node {
             .oneshot(request.body(Body::empty()).expect("request"))
             .await
             .expect("response");
-        let status = response.status();
-        let etag = response
-            .headers()
-            .get("etag")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
-            .await
-            .expect("body");
-        Reply {
-            status,
-            etag,
-            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        }
+        Reply::read(response).await
+    }
+
+    /// What a client of the format of `repository` gets, as an administrator.
+    pub(super) async fn client(
+        &self,
+        method: Method,
+        repository: &str,
+        path: &str,
+        body: String,
+    ) -> Reply {
+        let base = "https://rustryx.test".parse().expect("url");
+        let admin = principal_with_roles(&[ROLE_NX_ADMIN]);
+        let head = RequestHead::new(method, path, admin, base);
+        let repository = Arc::new(self.repository(repository).await);
+        let served = self.engine.serve(repository, head, Body::from(body)).await;
+        Reply::read(served).await
     }
 
     pub(super) async fn repository(&self, name: &str) -> Repository {
@@ -379,9 +401,10 @@ async fn node_over(store: MemStore, blob_stores: Arc<dyn BlobStoreRepo>, anonymo
     ]);
     let objects = Arc::new(MemBlobStore::new());
     let audit = MemAuditSink::new();
-    let router = router(&store, blob_stores, (&objects, &audit), tokens, anonymous);
+    let (router, engine) = router(&store, blob_stores, (&objects, &audit), tokens, anonymous);
     Node {
         router,
+        engine,
         store,
         objects,
         audit,
@@ -451,7 +474,7 @@ fn router(
     (objects, audit): (&Arc<MemBlobStore>, &MemAuditSink),
     tokens: HashMap<&'static str, Principal>,
     anonymous: bool,
-) -> axum::Router {
+) -> (axum::Router, FormatEngine) {
     let shared = || Arc::new(store.clone());
     let rbac: Arc<dyn RbacChecker> = Arc::new(authorizer(
         AuthorizerStores {
@@ -481,18 +504,16 @@ fn router(
             scan_rows: 5,
         },
     });
-    let repositories = repositories_module(store, &rbac, anonymous);
-    let browse = browse_module(store, &rbac, engine, anonymous);
     let mut settings = ApiSettings::default();
     settings.require_https = false;
     settings.anonymous_enabled = anonymous;
     let state = AppState::unwired()
         .with_settings(settings)
         .with_authenticator(Arc::new(Tokens(tokens)))
-        .with_rbac(rbac);
-    RouterBuilder::new(state)
-        .module(Arc::new(assets))
-        .module(Arc::new(repositories))
-        .module(Arc::new(browse))
-        .build()
+        .with_rbac(Arc::clone(&rbac));
+    let repositories = repositories_module(store, &rbac, anonymous);
+    let browse = browse_module(store, &rbac, engine.clone(), anonymous);
+    let router = RouterBuilder::new(state).module(Arc::new(assets));
+    let router = router.module(Arc::new(repositories));
+    (router.module(Arc::new(browse)).build(), engine)
 }
