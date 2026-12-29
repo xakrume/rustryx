@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::ConnectInfo;
+use axum::routing::get;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
@@ -14,8 +15,10 @@ use rustryx_core::ports::Decision;
 use super::*;
 use crate::Challenge;
 use crate::test_support::{
-    StubAuth, StubRbac, call, get_request, get_uri, principal, ready_state, request, test_router,
+    StubAuth, StubRbac, TestModule, call, get_request, get_uri, principal, ready_state, request,
+    test_router,
 };
+use crate::{RequestPrincipal, Requires, RouteModule, RouteSet, RouterBuilder};
 
 fn headers(value: &str) -> HeaderMap {
     let mut h = HeaderMap::new();
@@ -241,6 +244,24 @@ async fn a_chain_that_recognises_nothing_is_401() {
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
 
+/// `/v2/` answers with the caller, so the registry hook can be seen without `TestModule`
+/// claiming that path: other tests mount their own `/v2/`.
+struct V2Ping;
+
+impl RouteModule for V2Ping {
+    fn name(&self) -> &'static str {
+        "v2-ping"
+    }
+
+    fn mount_api(&self, routes: RouteSet) -> RouteSet {
+        routes.route("/v2/", Requires::Public, get(v2_whoami))
+    }
+}
+
+async fn v2_whoami(RequestPrincipal(principal): RequestPrincipal) -> String {
+    principal.username
+}
+
 /// Accepts one registry bearer, the way the `/v2` hook does on a node.
 struct AcceptRegistry;
 
@@ -269,11 +290,14 @@ async fn a_registry_token_is_accepted_on_v2_when_the_chain_refuses_it() {
         Credentials::Bearer(_) => Err(AuthError::InvalidToken("unsupported bearer token")),
         _ => Ok(None),
     });
-    let router = test_router(
+    let router = RouterBuilder::new(
         ready_state()
             .with_authenticator(auth)
             .with_registry_bearer(Arc::new(AcceptRegistry)),
-    );
+    )
+    .module(Arc::new(V2Ping))
+    .module(TestModule::new())
+    .build();
     let accepted = call(&router, with_auth("/v2/", "Bearer registry.token")).await;
     assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.text());
     assert_eq!(accepted.text(), "docker");

@@ -272,8 +272,6 @@ impl RouteModule for TestModule {
 
     fn mount_artifacts(&self, routes: RouteSet) -> RouteSet {
         let fixture = Router::new()
-            .route("/v2", get(whoami))
-            .route("/v2/", get(whoami))
             .route("/repository/{name}/{*path}", get(artifact).post(upload))
             .route("/repository-big/{name}", get(large_artifact));
         routes.delegated(
