@@ -17,6 +17,9 @@ use crate::ports::{
 /// What the SSO adapter saw of a callback: code, state, error and the cookie header.
 pub(crate) type CallbackSeen = (Option<String>, Option<String>, Option<String>, String);
 
+/// What happens on the node while the adapter talks to the provider.
+type DuringComplete = Box<dyn Fn() + Send>;
+
 /// An SSO adapter that logs `sso-user` in with fixed groups, and records what it was asked.
 pub(crate) struct FakeOidc {
     pub clock: FixedClock,
@@ -27,6 +30,7 @@ pub(crate) struct FakeOidc {
     pub return_to: Mutex<String>,
     pub carrier: Option<String>,
     pub seen: Mutex<Vec<CallbackSeen>>,
+    during_complete: Mutex<Option<DuringComplete>>,
 }
 
 impl FakeOidc {
@@ -40,7 +44,16 @@ impl FakeOidc {
             return_to: Mutex::new("/".to_owned()),
             carrier: None,
             seen: Mutex::new(Vec::new()),
+            during_complete: Mutex::new(None),
         })
+    }
+
+    /// Runs `event` in every callback that succeeds, before its outcome is returned.
+    pub(crate) fn during_complete(&self, event: Option<DuringComplete>) {
+        *self
+            .during_complete
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = event;
     }
 }
 
@@ -84,6 +97,14 @@ impl OidcLoginPort for FakeOidc {
             .take();
         if let Some(make) = next {
             return Err(make());
+        }
+        if let Some(event) = self
+            .during_complete
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            event();
         }
         let snapshot = GroupSnapshot {
             groups: self.groups.clone(),

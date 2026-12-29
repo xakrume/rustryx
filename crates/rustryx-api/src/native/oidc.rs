@@ -12,7 +12,8 @@ use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, StatusCode};
 use rustryx_core::audit::AuditKind;
 use rustryx_core::error::AuthError;
-use rustryx_core::identity::{AuthContext, AuthMethod, Credentials};
+use rustryx_core::identity::{AuthContext, AuthMethod, Credentials, Principal};
+use rustryx_core::ports::Authenticator;
 
 use super::AuthApi;
 use super::audit::Entry;
@@ -22,7 +23,7 @@ use crate::auth::{append_cookies, record_attempt_for};
 use crate::error::ApiError;
 use crate::ports::{OidcCallback, OidcLoginPort};
 use crate::request_id::{RequestId, current_request_id};
-use crate::session::cookie_header_text;
+use crate::session::{SessionStart, cookie_header_text};
 
 /// Longest `return_to` accepted.
 const MAX_RETURN_TO_BYTES: usize = 512;
@@ -112,20 +113,64 @@ fn failure(parts: &Parts, error: ApiError, clear: &[String]) -> Response {
     response
 }
 
+/// The answer to a sign-in that has to be started again.
+fn callback_invalid() -> ApiError {
+    ApiError::bad_request(
+        "oidc_callback_invalid",
+        "The sign-in could not be completed, start it again",
+    )
+}
+
 /// Maps what the SSO adapter reports to the codes of the contract.
 fn callback_error(error: AuthError) -> ApiError {
     match error {
         // A bad cookie, state or ID token, or a callback that carries an error of Keycloak's.
-        AuthError::InvalidToken(_) => ApiError::bad_request(
-            "oidc_callback_invalid",
-            "The sign-in could not be completed, start it again",
-        )
-        .with_source(Box::new(error)),
+        AuthError::InvalidToken(_) => callback_invalid().with_source(Box::new(error)),
         other => ApiError::from(other),
     }
 }
 
+/// A callback that was refused: the answer, and what only the audit row says about it.
+struct Refusal {
+    error: ApiError,
+    reason: Option<&'static str>,
+}
+
+impl Refusal {
+    /// The sessions of the account were ended while the callback was running.
+    fn sessions_ended() -> Self {
+        tracing::info!("sso login refused: the sessions of the account ended during it");
+        Self {
+            error: callback_invalid(),
+            reason: Some("sessions_ended"),
+        }
+    }
+
+    /// The `detail` of the audit row.
+    fn detail(&self) -> serde_json::Value {
+        let code = self.error.code();
+        match self.reason {
+            Some(reason) => serde_json::json!({"code": code, "reason": reason}),
+            None => serde_json::json!({"code": code}),
+        }
+    }
+}
+
+impl From<ApiError> for Refusal {
+    fn from(error: ApiError) -> Self {
+        Self {
+            error,
+            reason: None,
+        }
+    }
+}
+
 /// `GET /api/v1/auth/oidc/callback`.
+///
+/// The sessions of the account may have been ended while the callback was running, by a sign-out
+/// from every session. The sign-in is then refused and has to be started again. What counts is
+/// the start of the callback, not of the redirect to Keycloak: the session there is not ended by
+/// us, so the user could start again at once anyway.
 pub(super) async fn callback(
     State(api): State<AuthApi>,
     parts: Parts,
@@ -135,7 +180,7 @@ pub(super) async fn callback(
     let clear = port.clear_cookies();
     match complete(&api, port.as_ref(), &parts, &query).await {
         Ok(response) => Ok(response),
-        Err(error) => {
+        Err(refusal) => {
             api.record_best_effort(Entry {
                 kind: AuditKind::LoginFailure,
                 action: "auth.oidc_login",
@@ -144,10 +189,10 @@ pub(super) async fn callback(
                 actor_id: None,
                 target: None,
                 client_ip: client_ip(&parts),
-                detail: serde_json::json!({"code": error.code()}),
+                detail: refusal.detail(),
             })
             .await;
-            Ok(failure(&parts, error, &clear))
+            Ok(failure(&parts, refusal.error, &clear))
         }
     }
 }
@@ -157,11 +202,12 @@ async fn complete(
     port: &dyn OidcLoginPort,
     parts: &Parts,
     query: &OidcCallbackQuery,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Refusal> {
     let sessions = sessions_or_unavailable(api)?;
     let Some(authenticator) = api.app.authenticator() else {
         return Err(ApiError::unavailable("authentication_unavailable")
-            .with_source("no authenticator is wired".into()));
+            .with_source("no authenticator is wired".into())
+            .into());
     };
     let cookie_header = cookie_header_text(&parts.headers);
     let mut callback = OidcCallback::new(
@@ -174,6 +220,7 @@ async fn complete(
         // description is not shown to anyone: it is the provider's text.
         callback = callback.with_error(error);
     }
+    let began = sessions.check_begins();
     let completion = port.complete(&callback).await.map_err(callback_error)?;
     let login = completion.login;
     let start = sessions.start(
@@ -181,10 +228,31 @@ async fn complete(
         Some(login.snapshot),
         login.sso_carrier.as_deref(),
     )?;
+    let principal = admit(api, authenticator.as_ref(), parts, &start).await?;
+    // Signed first, asked second, as for a password. And asked after the chain, because the
+    // answer is no for a disabled account too, and that one has its own code.
+    if !sessions.is_live_since(&start, began).await? {
+        return Err(Refusal::sessions_ended());
+    }
+    record_success(api, parts, &principal).await?;
 
-    // The identity is real; whether it may enter is the chain's decision (group mapping, the
-    // default role, the account state). The freshly signed token goes through it exactly as the
-    // next request will, so a refusal happens now and no cookie is ever handed out for it.
+    let mut cookies = completion.clear_cookies;
+    cookies.extend(start.cookies);
+    let location = sanitize_return_to(Some(&completion.return_to));
+    Ok(redirect(&location, &cookies)?)
+}
+
+/// Lets the chain decide whether the identity may enter.
+///
+/// The identity is real; the rest is the chain's decision (group mapping, the default role, the
+/// account state). The freshly signed token goes through it exactly as the next request will, so
+/// a refusal happens now and no cookie is ever handed out for it.
+async fn admit(
+    api: &AuthApi,
+    authenticator: &dyn Authenticator,
+    parts: &Parts,
+    start: &SessionStart,
+) -> Result<Principal, Refusal> {
     let mut context = AuthContext::new();
     if let Some(ip) = client_ip(parts) {
         context = context.with_client_ip(ip);
@@ -192,22 +260,33 @@ async fn complete(
     if let Some(id) = parts.extensions.get::<RequestId>() {
         context = context.with_request_id(id.as_str());
     }
-    let principal = match authenticator
+    match authenticator
         .authenticate_detailed(&Credentials::Bearer(start.token.clone()), &context)
         .await
     {
-        Ok(Some(principal)) if principal.auth_method == AuthMethod::InternalJwt => principal,
-        Ok(_) => return Err(ApiError::from(AuthError::InvalidCredentials)),
+        Ok(Some(principal)) if principal.auth_method == AuthMethod::InternalJwt => Ok(principal),
+        Ok(_) => Err(ApiError::from(AuthError::InvalidCredentials).into()),
         Err(failure) => {
             record_attempt_for(api.app.metrics(), failure.method, &failure.error);
-            // The chain reports "no mapped group and no default role" in the two ways its
-            // history left it; both mean the user may not enter.
-            return Err(match failure.error {
-                AuthError::GroupLookupFailed(_) => ApiError::forbidden(),
-                other => ApiError::from(other),
-            });
+            Err(match failure.error {
+                // Nobody has seen this token yet, so nobody revoked it by itself: the sessions
+                // of the account were ended after it was signed.
+                AuthError::TokenRevoked => Refusal::sessions_ended(),
+                // The chain reports "no mapped group and no default role" in the two ways its
+                // history left it; both mean the user may not enter.
+                AuthError::GroupLookupFailed(_) => ApiError::forbidden().into(),
+                other => ApiError::from(other).into(),
+            })
         }
-    };
+    }
+}
+
+/// The audit row of a session that starts. Without it there is no session.
+async fn record_success(
+    api: &AuthApi,
+    parts: &Parts,
+    principal: &Principal,
+) -> Result<(), ApiError> {
     api.record(Entry {
         kind: AuditKind::LoginSuccess,
         action: "auth.oidc_login",
@@ -218,12 +297,10 @@ async fn complete(
         client_ip: client_ip(parts),
         detail: serde_json::json!({"method": "oidc"}),
     })
-    .await?;
-
-    let mut cookies = completion.clear_cookies;
-    cookies.extend(start.cookies);
-    redirect(&sanitize_return_to(Some(&completion.return_to)), &cookies)
+    .await
 }
 
+#[cfg(test)]
+mod ended_tests;
 #[cfg(test)]
 mod tests;

@@ -338,7 +338,8 @@ impl SessionManager {
         Ok(self.package(issued, user_id, request.groups, sso_carrier, true))
     }
 
-    /// The time to note before a password is checked, for [`Self::start_after_check`].
+    /// The time to note before a password or the callback of an SSO login is checked, for
+    /// [`Self::start_after_check`] and [`Self::is_live_since`].
     ///
     /// Whole microseconds, rounded down: the precision of the cut it is compared with. Rounded up,
     /// a check that began before the cut could pass for one that began at it.
@@ -361,8 +362,23 @@ impl SessionManager {
     ) -> Result<Option<SessionStart>, ApiError> {
         // Signed first, asked second, as in `renew`.
         let start = self.start(user_id, None, None)?;
-        let live = self.is_live(user_id, &start.claims.tid, began).await?;
+        let live = self.is_live_since(&start, began).await?;
         Ok(live.then_some(start))
+    }
+
+    /// False when the sessions of the account were ended since `began`, the start of the check
+    /// that `start` was signed after. The issue time of `start` is later than that, so nothing
+    /// else would refuse it. Also false for an account that is disabled.
+    ///
+    /// # Errors
+    /// 503 `store_unavailable` when nobody can say whether they ended.
+    pub(crate) async fn is_live_since(
+        &self,
+        start: &SessionStart,
+        began: OffsetDateTime,
+    ) -> Result<bool, ApiError> {
+        self.is_live(start.claims.user_id, &start.claims.tid, began)
+            .await
     }
 
     /// Reissues the token of a live session: a new `iat` (the idle timer restarts) and a new
