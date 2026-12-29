@@ -20,6 +20,8 @@
 //! failed delete leaves a stale generation behind that readers ignore, because the highest number
 //! wins. The cost of the scheme is one asset listing per read, and one extra blob per change until
 //! the garbage collector removes the replaced ones.
+//!
+//! How versions leave a document, and the document with the last of them, is in `prune.rs`.
 
 use std::sync::Arc;
 
@@ -36,7 +38,7 @@ use crate::name::PackageName;
 use crate::packument::{Packument, PackumentError, ParseMode};
 
 /// Attempts at winning the creation of the next generation before the request gives up.
-const MAX_ATTEMPTS: usize = 16;
+pub(crate) const MAX_ATTEMPTS: usize = 16;
 
 /// Generations listed per page, and pages read at most: far more than ever exist, because old
 /// ones are deleted, but a listing must end even if every delete has been refused for a year.
@@ -54,8 +56,8 @@ pub struct StoredDocument {
 
 /// Document operations of one package of the hosted repository of a context.
 pub struct DocStore<'a> {
-    cx: &'a FormatContext,
-    package: &'a PackageName,
+    pub(crate) cx: &'a FormatContext,
+    pub(crate) package: &'a PackageName,
 }
 
 /// Path of generation `generation` of a package.
@@ -87,7 +89,7 @@ impl<'a> DocStore<'a> {
     }
 
     /// Every generation that exists, ascending.
-    async fn generations(&self) -> Result<Vec<StoredDocument>, FormatError> {
+    pub(crate) async fn generations(&self) -> Result<Vec<StoredDocument>, FormatError> {
         let repository = self.cx.repository().id;
         let wanted = prefix(self.package);
         let mut found = Vec::new();
@@ -169,7 +171,7 @@ impl<'a> DocStore<'a> {
     }
 
     /// Checks that the generation just written is still the current one, then deletes the
-    /// generations below it. Returns false when a higher generation exists.
+    /// generations below it. `base` is the document the change was made to.
     ///
     /// Deleting old generations frees their paths, and a writer that read the document long ago
     /// (a stalled request, another node) would then succeed in creating a generation number that
@@ -180,9 +182,15 @@ impl<'a> DocStore<'a> {
     ///
     /// Failures of the cleanup are logged and ignored: the highest generation wins whatever is
     /// left behind.
-    async fn settle(&self, written: u64) -> Result<bool, FormatError> {
+    async fn settle(
+        &self,
+        written: u64,
+        base: Option<&StoredDocument>,
+    ) -> Result<Attempt, FormatError> {
         let all = self.generations().await?;
         let superseded = all.iter().any(|doc| doc.generation > written);
+        let base_removed =
+            base.is_some_and(|base| all.iter().all(|doc| doc.asset.id != base.asset.id));
         for old in all
             .into_iter()
             .filter(|doc| doc.generation < written || (superseded && doc.generation == written))
@@ -194,15 +202,50 @@ impl<'a> DocStore<'a> {
                 tracing::warn!(%error, path = %old.asset.path, "could not delete a package document generation");
             }
         }
-        Ok(!superseded)
+        Ok(if superseded {
+            Attempt::Superseded
+        } else {
+            Attempt::Current { base_removed }
+        })
     }
 
-    /// Deletes every generation of the package.
+    /// Writes `bytes` as the generation after `base` and settles it.
+    pub(crate) async fn store_after(
+        &self,
+        base: Option<&StoredDocument>,
+        bytes: Vec<u8>,
+    ) -> Result<Attempt, FormatError> {
+        let next = base.map_or(0, |document| document.generation) + 1;
+        let attempt = match self.write(next, bytes).await {
+            Ok(()) => self.settle(next, base).await?,
+            Err(FormatError::Conflict(_)) => Attempt::Lost,
+            Err(other) => return Err(other),
+        };
+        if !matches!(attempt, Attempt::Current { .. }) {
+            crate::metrics::cas_retry();
+        }
+        Ok(attempt)
+    }
+
+    /// Deletes the document that `read` holds: every generation a listing returned, and none that
+    /// was written since. The oldest goes first, so an interrupted removal leaves the current
+    /// document in place and never an older one.
+    ///
+    /// A path is not enough to name a generation, because the numbers start again once a package
+    /// is gone: the asset must be the one that was listed. Between this look and the delete the
+    /// same path could only hold another document if a second request removed this one and a
+    /// publish then stored the first document of the package anew, all within two statements.
     ///
     /// # Errors
     /// The first refusal of a delete (an immutability rule, a hold).
-    pub async fn delete_all(&self) -> Result<(), FormatError> {
-        for doc in self.generations().await? {
+    pub(crate) async fn remove(&self, read: &[StoredDocument]) -> Result<(), FormatError> {
+        let repository = self.cx.repository().id;
+        for doc in read {
+            let assets = &self.cx.ports().assets;
+            let there = assets.get_by_path(repository, &doc.asset.path).await?;
+            if there.is_none_or(|there| there.id != doc.asset.id) {
+                continue;
+            }
             let path = NormalizedPath::parse(&doc.asset.path)?;
             match self.cx.hosted().delete(&path).await {
                 Ok(_) | Err(FormatError::NotFound) => {}
@@ -210,6 +253,24 @@ impl<'a> DocStore<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Reads and parses one stored document.
+    pub(crate) async fn parse(
+        &self,
+        stored: &StoredDocument,
+        blocking: &Blocking,
+        max_bytes: u64,
+    ) -> Result<Packument, FormatError> {
+        let bytes = self.read(stored, max_bytes).await?;
+        let package = self.package.clone();
+        let wait = self.cx.limits().blocking_permit_wait;
+        blocking
+            .run(wait, move || {
+                Packument::from_slice(&bytes, ParseMode::Strict, Some(&package))
+                    .map_err(|e| stored_document_error(&e))
+            })
+            .await?
     }
 
     /// The current document parsed, with the SHA-256 of its stored bytes, or `None` for a package
@@ -226,15 +287,7 @@ impl<'a> DocStore<'a> {
         let Some(stored) = self.latest().await? else {
             return Ok(None);
         };
-        let bytes = self.read(&stored, max_bytes).await?;
-        let package = self.package.clone();
-        let wait = self.cx.limits().blocking_permit_wait;
-        let document = blocking
-            .run(wait, move || {
-                Packument::from_slice(&bytes, ParseMode::Strict, Some(&package))
-                    .map_err(|e| stored_document_error(&e))
-            })
-            .await??;
+        let document = self.parse(&stored, blocking, max_bytes).await?;
         Ok(Some((document, stored.asset.checksums.sha256)))
     }
 
@@ -258,7 +311,6 @@ impl<'a> DocStore<'a> {
     where
         F: Fn(Option<Packument>, bool) -> Result<Change, FormatError> + Send + Sync + 'static,
     {
-        let wait = self.cx.limits().blocking_permit_wait;
         // True once an attempt of this call has written a generation that was then superseded.
         // The document that is current may already contain that change (a writer that read the
         // generation before it was superseded built on it), so the change function must treat
@@ -266,67 +318,111 @@ impl<'a> DocStore<'a> {
         let mut applied_before = false;
         for _ in 0..MAX_ATTEMPTS {
             let current = self.latest().await?;
-            let (generation, bytes, current_digest) = match &current {
+            let (bytes, current_digest) = match &current {
                 Some(document) => (
-                    document.generation,
                     Some(self.read(document, max_bytes).await?),
                     document.asset.checksums.sha256.clone(),
                 ),
-                None => (0, None, String::new()),
+                None => (None, String::new()),
             };
-            let change = Arc::clone(&change);
-            let package = self.package.clone();
-            let (outcome, stored) = blocking
-                .run(wait, move || {
-                    let parsed = match &bytes {
-                        Some(bytes) => Some(
-                            Packument::from_slice(bytes, ParseMode::Strict, Some(&package))
-                                .map_err(|e| stored_document_error(&e))?,
-                        ),
-                        None => None,
-                    };
-                    let outcome = change(parsed, applied_before)?;
-                    let stored = match &outcome {
-                        Change::Replace(document) => document.to_stored_vec(),
-                        Change::Keep(_) => Vec::new(),
-                    };
-                    Ok::<_, FormatError>((outcome, stored))
-                })
-                .await??;
+            let (outcome, stored) = self
+                .apply(blocking, bytes, Arc::clone(&change), applied_before)
+                .await?;
             let document = match outcome {
-                Change::Keep(document) => {
-                    return Ok(Updated {
-                        document,
-                        digest: current_digest,
-                        changed: false,
-                    });
-                }
                 Change::Replace(document) => document,
+                Change::Keep(document) => {
+                    return Ok(Updated::new(document, current_digest, false));
+                }
             };
             if stored.len() as u64 > max_bytes {
                 return Err(FormatError::PayloadTooLarge { limit: max_bytes });
             }
             let digest = hex::encode(Sha256::digest(&stored));
-            match self.write(generation + 1, stored).await {
-                Ok(()) => {
-                    if self.settle(generation + 1).await? {
-                        return Ok(Updated {
-                            document,
-                            digest,
-                            changed: true,
-                        });
+            match self.store_after(current.as_ref(), stored).await? {
+                Attempt::Current { base_removed } => {
+                    if base_removed {
+                        self.drop_what_was_deleted(blocking, max_bytes).await;
                     }
-                    applied_before = true;
-                    crate::metrics::cas_retry();
+                    return Ok(Updated::new(document, digest, true));
                 }
-                Err(FormatError::Conflict(_)) => crate::metrics::cas_retry(),
-                Err(other) => return Err(other),
+                Attempt::Superseded => applied_before = true,
+                Attempt::Lost => {}
             }
         }
-        Err(FormatError::Unavailable {
-            reason: "the package is being changed by too many requests at once, retry",
-            retry_after: Some(std::time::Duration::from_secs(1)),
-        })
+        Err(too_many_writers())
+    }
+
+    /// Runs `change` on the stored document `bytes`, and serializes what it wants stored.
+    async fn apply<F>(
+        &self,
+        blocking: &Blocking,
+        bytes: Option<Bytes>,
+        change: Arc<F>,
+        applied_before: bool,
+    ) -> Result<(Change, Vec<u8>), FormatError>
+    where
+        F: Fn(Option<Packument>, bool) -> Result<Change, FormatError> + Send + Sync + 'static,
+    {
+        let package = self.package.clone();
+        let wait = self.cx.limits().blocking_permit_wait;
+        blocking
+            .run(wait, move || {
+                let parsed = match &bytes {
+                    Some(bytes) => Some(
+                        Packument::from_slice(bytes, ParseMode::Strict, Some(&package))
+                            .map_err(|e| stored_document_error(&e))?,
+                    ),
+                    None => None,
+                };
+                let outcome = change(parsed, applied_before)?;
+                let stored = match &outcome {
+                    Change::Replace(document) => document.to_stored_vec(),
+                    Change::Keep(_) => Vec::new(),
+                };
+                Ok((outcome, stored))
+            })
+            .await?
+    }
+
+    /// Repairs a document this call wrote on top of one that was removed in the meantime.
+    ///
+    /// The versions of the removed document came back with the write although their content is
+    /// gone. A removal looks at the listing again after its deletes, so either it saw this write
+    /// and took them out, or this call saw that its base is gone and does it here. What is left
+    /// is a process that dies between the write and this repair. The write itself stands whatever
+    /// happens here, so a failure is logged: taking it back would lose a published version.
+    async fn drop_what_was_deleted(&self, blocking: &Blocking, max_bytes: u64) {
+        let dropped = self.drop_versions(blocking, max_bytes, None, None).await;
+        if let Err(error) = dropped {
+            tracing::error!(
+                %error,
+                repository = %self.cx.repository().name,
+                package = %self.package,
+                "the package document may list versions that were deleted"
+            );
+        }
+    }
+}
+
+/// How the attempt to store the next generation ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Attempt {
+    /// It is the current document.
+    Current {
+        /// The document it was made from was no longer there: the writer of that generation
+        /// found itself superseded by this one, or the package was removed in the meantime.
+        base_removed: bool,
+    },
+    /// It was stored below a newer generation and removed again.
+    Superseded,
+    /// Another writer created that generation first.
+    Lost,
+}
+
+pub(crate) fn too_many_writers() -> FormatError {
+    FormatError::Unavailable {
+        reason: "the package is being changed by too many requests at once, retry",
+        retry_after: Some(std::time::Duration::from_secs(1)),
     }
 }
 
@@ -348,6 +444,16 @@ pub struct Updated {
     pub digest: String,
     /// False when the change function kept the document.
     pub changed: bool,
+}
+
+impl Updated {
+    fn new(document: Packument, digest: String, changed: bool) -> Self {
+        Self {
+            document,
+            digest,
+            changed,
+        }
+    }
 }
 
 fn stored_document_error(error: &PackumentError) -> FormatError {

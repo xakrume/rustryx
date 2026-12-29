@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use async_trait::async_trait;
 use axum_core::body::Body;
 use http::Response;
-use rustryx_core::model::{RepoFormat, Repository};
+use rustryx_core::model::{Asset, Component, RepoFormat, Repository};
 
 use crate::context::FormatContext;
 use crate::error::FormatError;
@@ -78,6 +78,32 @@ pub trait FormatHandler: Send + Sync + 'static {
         req: ArtifactRequest,
         body: Body,
     ) -> Result<Response<Body>, FormatError>;
+
+    /// Deletes `component` of the hosted repository of `cx` with all its files, for a caller that
+    /// decided about `files` and is not a client of the format (the management API).
+    ///
+    /// The default is the pipeline alone
+    /// ([`HostedPipeline::delete_component`](crate::hosted::HostedPipeline::delete_component)).
+    /// A format that keeps something about a version outside its component overrides it, calls
+    /// that same pipeline **first** and touches the rest only after `true`: the write policy, the
+    /// policy hook, immutability, holds, the read only mode and the check for unknown files are
+    /// all decided there, and a refused delete must change nothing.
+    ///
+    /// Once the content is gone the delete is done. An override that then fails to update what it
+    /// keeps outside logs the failure and still answers `true`, because the caller could not
+    /// repeat the delete of a component that no longer exists.
+    ///
+    /// # Errors
+    /// As the pipeline. `false` when the component has a file that is not in `files`, or is gone;
+    /// then nothing was deleted.
+    async fn delete_component(
+        &self,
+        cx: &FormatContext,
+        component: &Component,
+        files: &[Asset],
+    ) -> Result<bool, FormatError> {
+        cx.hosted().delete_component(component, files).await
+    }
 
     /// The path an audit record may name for a request to `path`, which is raw before the request
     /// is classified and normalized after it.

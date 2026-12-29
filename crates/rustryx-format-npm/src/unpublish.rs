@@ -17,13 +17,14 @@
 //! and set on its generation (see [`crate::docstore`]), which is the concurrency control this
 //! registry has.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum_core::body::Body;
 use http::{Response, StatusCode};
 use rustryx_core::audit::ActorRef;
 use rustryx_core::error::{MutationError, StoreError};
-use rustryx_core::model::{Component, WriteOptions};
+use rustryx_core::model::{Asset, Component, WriteOptions};
 use rustryx_core::ports::{ComponentFilter, PageRequest};
 use rustryx_format_core::{FormatContext, FormatError, NormalizedPath};
 use semver::Version;
@@ -36,12 +37,44 @@ use crate::name::PackageName;
 use crate::packument::{Packument, rev_of};
 use crate::publish::{deprecation_patch, retained_versions};
 use crate::respond;
+use crate::version::parse_version;
 
 /// Components read per page when a whole package is removed.
 const COMPONENT_PAGE: u32 = 200;
 
 /// Pages read at most; a package with more versions than this is unpublished in several calls.
 const COMPONENT_PAGES: usize = 500;
+
+/// The versions the files of a component were published as.
+///
+/// The document is stored under the name as published, and only the path of the tarball has it:
+/// the coordinate of the component is in lower case. The coordinate is the fallback for a
+/// component without a tarball. A component that was not written by a publish may name nothing a
+/// document could list, and then there is nothing to take out.
+fn published_as(component: &Component, files: &[Asset]) -> BTreeSet<(PackageName, Version)> {
+    let from_files: BTreeSet<_> = files
+        .iter()
+        .filter_map(|file| {
+            let (package, tarball) = file.path.split_once("/-/")?;
+            let package = PackageName::parse(package).ok()?;
+            let version = package.version_of_tarball(tarball)?;
+            Some((package, version))
+        })
+        .collect();
+    if !from_files.is_empty() {
+        return from_files;
+    }
+    let name = match &component.group_id {
+        Some(scope) => format!("@{scope}/{}", component.name),
+        None => component.name.clone(),
+    };
+    let package = PackageName::parse(&name).ok();
+    let version = component.version.as_deref().map(parse_version);
+    package
+        .zip(version.and_then(Result::ok))
+        .into_iter()
+        .collect()
+}
 
 impl NpmHandler {
     /// Deletes every asset of a component, then the component.
@@ -124,9 +157,10 @@ impl NpmHandler {
                 None => break,
             }
         }
-        let store = DocStore::new(cx, package);
-        let had_document = store.latest().await?.is_some();
-        store.delete_all().await?;
+        let had_document = DocStore::new(cx, package).latest().await?.is_some();
+        // Every version without content, not the document: a version published since the listing
+        // above has its tarball and stays.
+        self.drop_versions(cx, package, None, None).await?;
         if !removed_any && !had_document {
             return Err(FormatError::NotFound);
         }
@@ -144,55 +178,58 @@ impl NpmHandler {
         if !self.remove_version_content(cx, package, version).await? {
             return Err(FormatError::NotFound);
         }
-        self.drop_versions(cx, package, std::slice::from_ref(version), None)
+        self.drop_versions(cx, package, Some(std::slice::from_ref(version)), None)
             .await?;
         metrics::unpublish("version");
         Ok(respond::ok(StatusCode::OK))
     }
 
-    /// Takes versions out of the package document (their content is already gone). When no
-    /// version is left the whole document goes.
+    /// Takes versions out of the package document whose content was just removed. When no version
+    /// is left the whole document goes.
     async fn drop_versions(
         &self,
         cx: &FormatContext,
         package: &PackageName,
-        versions: &[Version],
-        preferred_latest: Option<Version>,
+        versions: Option<&[Version]>,
+        preferred_latest: Option<&Version>,
     ) -> Result<(), FormatError> {
-        let store = DocStore::new(cx, package);
-        let Some((current, _)) = store
-            .current(&self.blocking, self.config.max_packument_bytes)
-            .await?
-        else {
-            return Ok(());
-        };
-        let all_gone = current
-            .versions()
-            .keys()
-            .all(|existing| versions.contains(existing));
-        if all_gone {
-            return store.delete_all().await;
-        }
-        let (versions, now) = (versions.to_vec(), cx.now());
-        let change = Arc::new(move |current: Option<Packument>, _applied: bool| {
-            let Some(mut document) = current else {
-                return Err(FormatError::NotFound);
-            };
-            let mut changed = false;
-            for version in &versions {
-                changed |= document.remove_version(version, preferred_latest.as_ref());
-            }
-            if changed {
-                document.touch(now);
-                Ok(Change::Replace(document))
-            } else {
-                Ok(Change::Keep(document))
-            }
-        });
-        store
-            .update(&self.blocking, self.config.max_packument_bytes, change)
+        let limit = self.config.max_packument_bytes;
+        DocStore::new(cx, package)
+            .drop_versions(&self.blocking, limit, versions, preferred_latest)
             .await
-            .map(|_| ())
+    }
+
+    /// `FormatHandler::delete_component`: the end state of `npm unpublish <package>@<version>`,
+    /// asked for by component.
+    ///
+    /// The pipeline deletes the content first, so a refusal leaves the document as it is. After
+    /// that the delete counts. When the document cannot be written (a full quota, a store that
+    /// went away) the version stays listed without a tarball, which the log says at error level.
+    /// To repair it, make room if a quota was the reason, then run
+    /// `npm unpublish <package>@<version>`: [`Self::unpublish_by_document`] does not need the
+    /// content to be there. While the version is listed, it cannot be published again.
+    pub(crate) async fn delete_component_and_entry(
+        &self,
+        cx: &FormatContext,
+        component: &Component,
+        files: &[Asset],
+    ) -> Result<bool, FormatError> {
+        if !cx.hosted().delete_component(component, files).await? {
+            return Ok(false);
+        }
+        for (package, version) in published_as(component, files) {
+            let versions = Some(std::slice::from_ref(&version));
+            if let Err(error) = self.drop_versions(cx, &package, versions, None).await {
+                tracing::error!(
+                    %error,
+                    repository = %cx.repository().name,
+                    package = %package,
+                    %version,
+                    "a deleted version is still in the package document, npm unpublish removes it"
+                );
+            }
+        }
+        Ok(true)
     }
 
     /// `PUT /<package>/-rev/<rev>`: the document without the versions that are to go.
@@ -228,7 +265,8 @@ impl NpmHandler {
             self.remove_version_content(cx, package, version).await?;
         }
         if !doomed.is_empty() {
-            self.drop_versions(cx, package, &doomed, preferred).await?;
+            self.drop_versions(cx, package, Some(&doomed), preferred.as_ref())
+                .await?;
             metrics::unpublish("version");
         }
         // The same body may deprecate versions that stay.
@@ -299,5 +337,61 @@ impl NpmHandler {
             &package.full(),
             &rev_of(updated.document.versions().len(), &updated.digest),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustryx_core::ids::{AssetId, ComponentId, RepositoryId};
+    use rustryx_core::model::RepoFormat;
+    use rustryx_testkit::fixtures::blob_record;
+    use time::OffsetDateTime;
+
+    use super::*;
+
+    fn published(coordinate: (Option<&str>, &str, &str), paths: &[&str]) -> Vec<String> {
+        let (scope, name, version) = coordinate;
+        let (repository, now) = (RepositoryId::generate(), OffsetDateTime::UNIX_EPOCH);
+        let id = ComponentId::generate();
+        let mut component = Component::new(id, repository, RepoFormat::Npm, name, now);
+        component.group_id = scope.map(str::to_owned);
+        component.version = Some(version.to_owned());
+        let file = |path: &&str| {
+            let blob = blob_record(path, b"content");
+            let id = AssetId::generate();
+            Asset::from_blob(id, repository, *path, "text/plain", &blob, now)
+        };
+        let files: Vec<Asset> = paths.iter().map(file).collect();
+        published_as(&component, &files)
+            .iter()
+            .map(|(package, version)| format!("{package}@{version}"))
+            .collect()
+    }
+
+    #[test]
+    fn the_tarball_names_the_package_as_it_was_published() {
+        let legacy = (Some("acme"), "jsonstream", "1.0.0");
+        let path = "@Acme/JSONStream/-/JSONStream-1.0.0.tgz";
+        assert_eq!(published(legacy, &[path]), ["@Acme/JSONStream@1.0.0"]);
+        let dashes = published((None, "a-1", "2.0.0-rc.1"), &["a-1/-/a-1-2.0.0-rc.1.tgz"]);
+        assert_eq!(dashes, ["a-1@2.0.0-rc.1"]);
+    }
+
+    #[test]
+    fn the_coordinate_stands_in_for_a_missing_tarball() {
+        let scoped = (Some("acme"), "demo", "1.0.0");
+        assert_eq!(published(scoped, &[]), ["@acme/demo@1.0.0"]);
+        assert_eq!(published(scoped, &["x/-/y.txt", "z"]), ["@acme/demo@1.0.0"]);
+    }
+
+    #[test]
+    fn what_no_publish_wrote_names_nothing() {
+        for odd in [
+            (None, "..", "1.0.0"),
+            (None, "demo", "1.0"),
+            (Some(""), "demo", "1.0.0"),
+        ] {
+            assert!(published(odd, &["guava/a.bin"]).is_empty(), "{odd:?}");
+        }
     }
 }

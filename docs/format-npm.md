@@ -107,8 +107,21 @@ accepts legacy spellings (capitals, `~'!()*`) so a proxy can still serve them.
   versions that are no longer in the body (tarball and component together) and may also apply
   deprecations for versions that stay. `npm unpublish`'s follow-up `DELETE` of the tarball then
   finds nothing and gets `404`, which the client treats as done. `DELETE` of the package revision
-  removes every component of the canonical name in this repository and the document. A package
-  that was never there is `404`.
+  removes every component of the canonical name in this repository, and then every version without
+  a tarball from the document. A package that was never there is `404`.
+* **Deleting a component.** `DELETE /api/v1/components/{id}` ends as
+  `npm unpublish <package>@<version>` does (`FormatHandler::delete_component`). The pipeline
+  deletes the content first, so a refusal leaves the document byte for byte as it was. Then the
+  version leaves the document, no tag points at it, and `latest` falls back as after a tag
+  removal. When the content is gone and the document cannot be written, the delete still counts
+  (`204`) and an error is logged with the repository, the package and the version. The version is
+  then listed without a tarball and cannot be published again until
+  `npm unpublish <package>@<version>` takes it out, which does not need the content.
+* **Removing versions next to other requests.** A version leaves the document only when its
+  tarball is found missing after the document was read, so a version published meanwhile, also
+  the same one again, stays. When no version is left, the generations that were read are deleted
+  and the listing is looked at again. A writer whose base generation disappeared under it takes
+  the versions without a tarball out of what it wrote (`prune.rs`).
 * **Search.** `text` is matched by the component query (scope, name, version). `scope:<scope>`
   filters `group_id` (a leading `@` is stripped, the value is lowercased). Other qualifiers
   (`author:`, `keywords:`, `not:`, ...) are dropped. `size` defaults to 20 and is clamped to
@@ -294,7 +307,7 @@ packument path changes (section 2.2).
 | object key tracked at the top levels | 1024 bytes | `ScanLimits::max_key_bytes` |
 | dist-tag `PUT` body | 1024 bytes | `MAX_TAG_BODY` |
 | login body | 16 KiB | `MAX_LOGIN_BODY` |
-| document CAS attempts | 16 | `docstore::MAX_ATTEMPTS` |
+| document CAS attempts, also when versions are taken out | 16 | `docstore::MAX_ATTEMPTS` |
 | generation listing | 100 per page, 50 pages | `docstore` |
 | unpublish component listing | 200 per page, 500 pages | `unpublish` |
 | search page | 200 components | `search::SCAN_PAGE` |
@@ -327,6 +340,8 @@ Metrics (bounded labels only, no package names): `npm_publish_total{result}`,
 | A packument cannot carry more than the version cap, and a deep document is an error | `packument::must_not_accept_more_versions_than_the_limit`, `scan::must_not_nest_beyond_the_depth_limit` |
 | A garbage member document does not take a group merge down, and a tarball request is not merged | `group::must_not_let_a_garbage_member_take_the_group_down`, `group::must_not_merge_a_request_that_is_not_a_document` |
 | A mixed-case name does not claim a different coordinate than the lowercase form components use, and search and ping claim nothing | `group::must_not_claim_a_lookalike_spelling_or_a_route_without_a_package`, `name::canonical_lowercases_both_parts_and_is_idempotent`, `route::the_coordinate_is_scope_name_and_version_in_lowercase` |
+| A refused delete of a component changes nothing in the document | `component_delete::must_not_touch_the_document_when_the_delete_is_refused`, `component_delete::must_not_touch_the_document_while_the_component_has_an_unknown_file` |
+| Removing a version never loses one that is published at the same time, and never brings a deleted one back | `component_delete::must_not_lose_a_version_published_while_*`, `component_delete::must_not_remove_a_version_published_again_during_*`, `component_delete::a_publish_that_read_the_document_before_the_delete_does_not_bring_the_version_back` |
 | The blocking pool does not queue work with no permit | `blocking::must_not_queue_without_a_permit` |
 | The parsers do not panic on arbitrary input | proptests in `packument`, `publish`, `scan` (`must_not_panic_on_arbitrary_documents`, `never_panics_*`) |
 
@@ -377,6 +392,14 @@ Metrics (bounded labels only, no package names): `npm_publish_total{result}`,
   generation compare-and-set, but the set of versions removed is whatever each body listed.
 * A failed rollback after a publish that stored a tarball and then could not update the document
   leaves the component in place until somebody deletes it. The error is logged.
+* A document is written before the one it replaces is deleted, so it needs room in the quota for a
+  moment. Taking a version out of a package can therefore be refused by a full repository or
+  project quota when the tarball freed less than the next document takes, and by a full blob
+  store quota at any size, because the tarball counts there until garbage collection. Removing
+  the last version writes nothing and is not affected.
+* A process that dies between writing a document and repairing it can leave a deleted version
+  listed. A write that stalls while the whole package is removed and published anew can hide the
+  new document, because the generation numbers start again.
 * Old generations are deleted on a best effort. A refused delete leaves a stale generation that
   readers ignore.
 * Unpublish of a package reads at most 500 pages of 200 components. A package beyond that is only

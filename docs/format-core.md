@@ -139,6 +139,10 @@ A real format overrides what is special:
     `.expect(checksum)` or `.checksum_source(..)` as the protocol needs.
   * group: `cx.group().resolve(&req)`; it calls the member handlers, so the same
     `handle` runs for each member with a member context.
+* **`delete_component`** has a default, the hosted pipeline alone, and serves the management
+  API on a hosted repository. Override it when the format keeps something about a version
+  outside its component (the package document of npm): call that same pipeline first, touch the
+  rest only after `true`, and log a failure of the rest instead of returning it.
 * **URLs inside documents** are built from `cx.origin_repository()` (the repository
   the client addressed), never from `cx.repository()`: while a group resolves a
   member, `repository()` is the member and `origin_repository()` stays the group. Use

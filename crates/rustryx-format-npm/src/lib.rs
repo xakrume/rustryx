@@ -49,6 +49,7 @@ pub mod metrics;
 pub mod name;
 pub mod packument;
 mod proxy;
+mod prune;
 pub mod publish;
 mod respond;
 pub mod route;

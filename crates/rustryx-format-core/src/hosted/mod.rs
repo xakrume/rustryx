@@ -219,8 +219,9 @@ impl<'a> HostedPipeline<'a> {
     /// deleted.
     ///
     /// The policy hook is asked about every file and the transaction decides again, so one
-    /// protected file keeps the component whole. The caller sees to what the format keeps
-    /// outside the component.
+    /// protected file keeps the component whole. What the format keeps outside the component
+    /// stays: [`FormatHandler::delete_component`](crate::FormatHandler::delete_component) sees to
+    /// that too, and is what a caller outside the format crates wants.
     ///
     /// Cancel safe: the delete is one transaction.
     ///
