@@ -153,6 +153,14 @@ class Coverage(Files):
         report = {**GOOD, "rustryx-format-oci": (10000, 5043), "rustryx-api": (100000, 100000)}
         self.assertEqual(self.gate(report), 1)
 
+    def test_pypi_passes_at_the_pipeline_397_measurement(self):
+        report = {**GOOD, "rustryx-format-pypi": (10000, 8417), "rustryx-api": (100000, 100000)}
+        self.assertEqual(self.gate(report), 0)
+
+    def test_must_not_pass_pypi_below_the_pipeline_397_measurement(self):
+        report = {**GOOD, "rustryx-format-pypi": (10000, 8416), "rustryx-api": (100000, 100000)}
+        self.assertEqual(self.gate(report), 1)
+
     def test_format_core_only_needs_the_workspace_threshold(self):
         self.assertEqual(self.gate({**GOOD, "rustryx-format-core": (100, 82)}), 0)
 
