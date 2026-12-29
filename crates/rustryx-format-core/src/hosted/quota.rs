@@ -64,6 +64,8 @@ pub(crate) struct Replaced {
     /// The asset of `UploadSpec::replaces`, at another path of the repository. The format
     /// deletes it after the write.
     pub(crate) elsewhere: u64,
+    /// `UploadSpec::after_removal`.
+    pub(crate) after_removal: bool,
 }
 
 /// Room in a repository quota. Both files come back to the repository. A write no larger than
@@ -75,11 +77,17 @@ fn repository_room(quota: u64, used: u64, replaced: Replaced) -> u64 {
 }
 
 /// Room in a blob store quota. Replaced blobs still occupy the store until GC removes them, so
-/// there is no credit. A write smaller than the file it replaces elsewhere passes a full store
-/// all the same: the format shrinks something. It has to be smaller, or a document that changes
-/// back and forth between two versions of one size would fill the store.
+/// there is no credit. A write that finishes a removal passes a full store all the same when it is
+/// smaller than the file it replaces elsewhere. What it takes until GC is paid by the content that
+/// was removed, which needed room to get in. Any other write gets nothing for being smaller: one
+/// that shrinks a large document by a byte can be repeated until the disk is full.
 fn store_room(quota: u64, used: u64, replaced: Replaced) -> u64 {
-    room(quota, used, 0).max(replaced.elsewhere.saturating_sub(1))
+    let available = room(quota, used, 0);
+    if replaced.after_removal {
+        available.max(replaced.elsewhere.saturating_sub(1))
+    } else {
+        available
+    }
 }
 
 /// Computes the budget for a write to the context's repository.
@@ -148,7 +156,18 @@ mod tests {
     }
 
     fn replaced(here: u64, elsewhere: u64) -> Replaced {
-        Replaced { here, elsewhere }
+        Replaced {
+            here,
+            elsewhere,
+            after_removal: false,
+        }
+    }
+
+    fn removal(here: u64, elsewhere: u64) -> Replaced {
+        Replaced {
+            after_removal: true,
+            ..replaced(here, elsewhere)
+        }
     }
 
     #[test]
@@ -171,15 +190,18 @@ mod tests {
     }
 
     #[test]
-    fn a_full_blob_store_takes_a_smaller_file_only() {
-        assert_eq!(store_room(100, 100, replaced(40, 0)), 0);
-        assert_eq!(store_room(100, 100, replaced(0, 40)), 39);
-        assert_eq!(store_room(10, 100, replaced(40, 40)), 39);
-        assert_eq!(store_room(100, 100, replaced(0, 1)), 0);
-        assert_eq!(store_room(100, 100, replaced(0, 0)), 0);
+    fn a_full_blob_store_takes_a_smaller_file_after_a_removal_only() {
+        assert_eq!(store_room(100, 100, removal(40, 0)), 0);
+        assert_eq!(store_room(100, 100, removal(0, 40)), 39);
+        assert_eq!(store_room(10, 100, removal(40, 40)), 39);
+        assert_eq!(store_room(100, 100, removal(0, 1)), 0);
+        assert_eq!(store_room(100, 100, removal(0, 0)), 0);
         // Growth needs room, and what there is is not added to the replaced file.
-        assert_eq!(store_room(100, 50, replaced(0, 40)), 50);
-        assert_eq!(store_room(100, 70, replaced(0, 40)), 39);
+        assert_eq!(store_room(100, 50, removal(0, 40)), 50);
+        assert_eq!(store_room(100, 70, removal(0, 40)), 39);
+        // Being smaller is not enough.
+        assert_eq!(store_room(100, 100, replaced(40, 40)), 0);
+        assert_eq!(store_room(100, 70, replaced(0, 40)), 30);
     }
 
     #[test]

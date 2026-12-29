@@ -88,6 +88,12 @@ pub struct UploadSpec {
     /// asset: see [`WriteOptions::replaces`](rustryx_core::model::WriteOptions::replaces). The
     /// pre check of a chunked upload does not look at it, only its transaction does.
     pub replaces: Option<AssetId>,
+    /// The upload finishes a removal of content, whose room only garbage collection gives back: a
+    /// full blob store takes it when it is smaller than [`Self::replaces`]. Without a removal
+    /// behind each of them, a client could fill the store with documents that shrink by a byte.
+    ///
+    /// Set by format code only, never from request data.
+    pub after_removal: bool,
 }
 
 impl UploadSpec {
@@ -102,6 +108,7 @@ impl UploadSpec {
             expected: None,
             overwrite: OverwriteRule::FromRepositoryPolicy,
             replaces: None,
+            after_removal: false,
         }
     }
 

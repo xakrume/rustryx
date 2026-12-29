@@ -31,6 +31,18 @@ async fn upload(
     replaces: Option<AssetId>,
     declared: bool,
 ) -> Result<AssetId, FormatError> {
+    upload_as(world, repo, path, size, (replaces, false), declared).await
+}
+
+/// The same with `UploadSpec::replaces` and `UploadSpec::after_removal`.
+async fn upload_as(
+    world: &World,
+    repo: &Arc<Repository>,
+    path: &str,
+    size: usize,
+    (replaces, after_removal): (Option<AssetId>, bool),
+    declared: bool,
+) -> Result<AssetId, FormatError> {
     // The repository as it is now: a limit may have changed since the last upload.
     let repo = RepositoryRepo::get_by_name(&world.store, &repo.name).await;
     let head = world.head(Method::PUT, path, &principal("alice"));
@@ -40,6 +52,7 @@ async fn upload(
     let mut spec = UploadSpec::new(NormalizedPath::parse(path).unwrap());
     spec.content_length = declared.then_some(size as u64);
     spec.replaces = replaces;
+    spec.after_removal = after_removal;
     let outcome = cx.hosted().upload(spec, Body::from(vec![7; size])).await?;
     Ok(outcome.asset.id)
 }
@@ -69,9 +82,23 @@ async fn limit_store(world: &World, bytes: u64) {
 
 /// Uploads to a new path both ways and expects the same answer.
 async fn fits(world: &World, repo: &Arc<Repository>, size: usize, id: Option<AssetId>) -> bool {
+    fits_as(world, repo, size, (id, false)).await
+}
+
+/// [`fits`] for an upload that finishes a removal.
+async fn fits_removal(world: &World, repo: &Arc<Repository>, size: usize, id: AssetId) -> bool {
+    fits_as(world, repo, size, (Some(id), true)).await
+}
+
+async fn fits_as(
+    world: &World,
+    repo: &Arc<Repository>,
+    size: usize,
+    replaces: (Option<AssetId>, bool),
+) -> bool {
     let mut answers = Vec::new();
     for declared in [true, false] {
-        match upload(world, repo, "probe", size, id, declared).await {
+        match upload_as(world, repo, "probe", size, replaces, declared).await {
             Ok(_) => {
                 let assets: &dyn AssetRepo = &world.store;
                 assets.delete_by_path(repo.id, "probe").await.unwrap();
@@ -134,17 +161,18 @@ async fn must_not_count_the_overwritten_file_twice() {
 }
 
 /// Replaced content stays in the store until garbage collection, so a file of the same size would
-/// fill it further each time. A smaller one ends by itself.
+/// fill it further each time. A smaller one passes when it finishes a removal, and not otherwise.
 #[tokio::test]
-async fn a_full_blob_store_takes_a_smaller_file_only() {
+async fn a_full_blob_store_takes_a_smaller_file_after_a_removal_only() {
     let world = World::new();
     let repo = world.hosted("files").await;
     let old = stored(&world, &repo, "old", 40).await;
     for limit in [40, 10] {
         limit_store(&world, limit).await;
         assert!(!fits(&world, &repo, 1, None).await);
-        assert!(!fits(&world, &repo, 40, Some(old)).await);
-        assert!(fits(&world, &repo, 39, Some(old)).await);
+        assert!(!fits(&world, &repo, 39, Some(old)).await);
+        assert!(!fits_removal(&world, &repo, 40, old).await);
+        assert!(fits_removal(&world, &repo, 39, old).await);
     }
 }
 
@@ -157,11 +185,11 @@ async fn must_not_open_a_full_blob_store_with_any_other_file() {
     let foreign = stored(&world, &other, "old", 40).await;
     let same = stored(&world, &repo, "same", 40).await;
     limit_store(&world, 80).await;
-    assert!(!fits(&world, &repo, 1, Some(foreign)).await);
-    assert!(!fits(&world, &repo, 1, Some(AssetId::generate())).await);
+    assert!(!fits_removal(&world, &repo, 1, foreign).await);
+    assert!(!fits_removal(&world, &repo, 1, AssetId::generate()).await);
     // An overwrite is refused as it is without the name.
     for replaces in [None, Some(same)] {
-        let refused = upload(&world, &repo, "same", 39, replaces, true).await;
+        let refused = upload_as(&world, &repo, "same", 39, (replaces, true), true).await;
         assert!(matches!(refused, Err(FormatError::QuotaExceeded)));
     }
 }

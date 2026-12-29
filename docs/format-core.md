@@ -214,8 +214,10 @@ write policy -> policy hook -> body -> idle timeout -> size limit (declared leng
 * **A file replaced at another path**: a format that writes a successor first and deletes the old
   file after it names the old asset in `UploadSpec::replaces`. The repository quota credits its
   size, and an upload no larger than it fits even when the repository is over its limit. In the
-  blob store the old content counts until garbage collection, so there is no credit: an upload
-  strictly smaller than the file passes a full store, anything else needs room. The asset has to
+  blob store the old content counts until garbage collection, so there is no credit. Only an
+  upload that finishes a removal of content (`UploadSpec::after_removal`) and is strictly smaller
+  than the file passes a full store. Anything else needs room, also when it is smaller, or a
+  client could fill the disk with documents that shrink by a byte. The asset has to
   be in the same repository, otherwise it gives nothing, and `max_blob_bytes` applies as always.
   It is set by format code only, never from request data, and for one successful upload per
   asset: nothing checks that the old file really goes. Only npm documents use it.

@@ -165,6 +165,7 @@ impl<'a> DocStore<'a> {
         &self,
         generation: u64,
         bytes: Vec<u8>,
+        reason: Reason,
         replaces: Option<AssetId>,
     ) -> Result<(), FormatError> {
         let path = NormalizedPath::parse(&generation_path(self.package, generation))?;
@@ -174,6 +175,7 @@ impl<'a> DocStore<'a> {
         // Create-only is the compare and set of the whole scheme.
         spec.overwrite = OverwriteRule::Never;
         spec.replaces = replaces;
+        spec.after_removal = reason == Reason::Removal;
         self.cx
             .hosted()
             .upload(spec, Body::from(Bytes::from(bytes)))
@@ -250,11 +252,12 @@ impl<'a> DocStore<'a> {
         &self,
         read: &[StoredDocument],
         bytes: Vec<u8>,
+        reason: Reason,
     ) -> Result<Attempt, FormatError> {
         let base = read.last();
         let next = base.map_or(0, |document| document.generation) + 1;
         let replaces = self.making_room(read).await;
-        let attempt = match self.write(next, bytes, replaces).await {
+        let attempt = match self.write(next, bytes, reason, replaces).await {
             Ok(()) => self.settle(next, base).await?,
             Err(FormatError::Conflict(_)) => Attempt::Lost,
             // Once another writer has replaced the base, its room is gone or taken: that is the
@@ -379,7 +382,7 @@ impl<'a> DocStore<'a> {
             if let Attempt::Stored {
                 current,
                 base_removed,
-            } = self.store_after(&read, stored).await?
+            } = self.store_after(&read, stored, Reason::Change).await?
             {
                 repair |= base_removed;
                 if current {
@@ -461,6 +464,15 @@ impl<'a> DocStore<'a> {
             );
         }
     }
+}
+
+/// Why a generation is written. A full blob store takes a removal only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reason {
+    /// A client changes the document: a publish, a tag, a deprecation.
+    Change,
+    /// Versions whose content is gone leave the document.
+    Removal,
 }
 
 /// How the attempt to store the next generation ended.

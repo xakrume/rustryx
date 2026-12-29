@@ -111,6 +111,7 @@ async fn replaced_by(
         elsewhere: named
             .filter(|asset| asset.repository_id == repository)
             .map_or(0, |asset| asset.size_bytes),
+        after_removal: spec.after_removal,
     })
 }
 

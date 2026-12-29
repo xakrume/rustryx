@@ -138,6 +138,15 @@ async fn tag(f: &Fixture, tag: &str, version: &str) -> u16 {
     f.put(&url, Some(&f.admin), body).await.status().as_u16()
 }
 
+/// `npm deprecate demo@1.0.0 <message>` the way the client sends it.
+async fn deprecate(f: &Fixture, message: &str) -> u16 {
+    let mut document = f.packument("demo").await;
+    document["versions"]["1.0.0"]["deprecated"] = Value::from(message);
+    let url = f.hosted("demo");
+    let put = f.put(&url, Some(&f.admin), document.to_string()).await;
+    put.status().as_u16()
+}
+
 /// `npm unpublish demo@1.0.0` the way the client sends it.
 async fn npm_unpublish(f: &Fixture, version: &str) -> u16 {
     let mut document = f.packument("demo").await;
@@ -319,6 +328,24 @@ async fn must_not_publish_into_a_full_quota() {
     }
 }
 
+/// A document that gets smaller gives a blob store nothing back until garbage collection. A client
+/// that shortens a deprecation message again and again must not fill the disk that way.
+#[tokio::test(flavor = "multi_thread")]
+async fn must_not_fill_a_blob_store_with_documents_that_shrink() {
+    let (f, project) = fixture_in_project().await;
+    wordy_package(&f).await;
+    assert_eq!(deprecate(&f, &"m".repeat(4096)).await, 200);
+    let full = fill(&f, project, Quota::BlobStore).await;
+    for length in [4000, 2000, 1] {
+        assert_eq!(deprecate(&f, &"m".repeat(length)).await, 507, "{length}");
+    }
+    assert_eq!(usage(&f, Quota::BlobStore).await, full);
+    // The versions can go all the same.
+    assert!(delete(&f, "demo", "1.1.0").await.unwrap());
+    assert_eq!(installable(&f, "demo").await, ["1.0.0"]);
+    f.server.shutdown().await;
+}
+
 /// Changes that keep the size work in a full repository again and again, because each document
 /// goes before the next one comes.
 #[tokio::test(flavor = "multi_thread")]
@@ -417,10 +444,10 @@ async fn must_not_pass_the_limit_by_more_than_one_document_while_old_ones_cannot
             }
             let (now, document) = (usage(&f, quota).await, document_size(&f).await);
             assert!(now <= limit + document, "{quota:?}: {now} of {limit}");
-            // A blob store takes a smaller document only, which the stamp can make it once.
+            // A full blob store takes no change of a client at all.
             let stored = generations(&f, "demo").await.len();
-            let once = stored == 2 || (quota == Quota::BlobStore && stored == 1);
-            assert!(once, "{quota:?}, hold {hold}: {stored}");
+            let expected = if quota == Quota::BlobStore { 1 } else { 2 };
+            assert_eq!(stored, expected, "{quota:?}, hold {hold}");
             f.server.shutdown().await;
         }
     }
