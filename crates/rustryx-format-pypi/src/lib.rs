@@ -21,6 +21,8 @@
 )]
 
 mod blocking;
+#[cfg(test)]
+mod component_tests;
 mod error;
 pub mod filename;
 pub mod form;
