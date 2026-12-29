@@ -102,7 +102,7 @@ async fn node_with(policy: WritePolicy, quota_bytes: Option<u64>) -> Node {
         .build()
         .expect("engine");
     let upload = ComponentUploadModule::new(UploadDeps {
-        engine,
+        engine: engine.clone(),
         repositories: Arc::new(store.clone()),
         assets: Arc::new(store.clone()),
         components: Arc::new(store.clone()),
@@ -116,6 +116,7 @@ async fn node_with(policy: WritePolicy, quota_bytes: Option<u64>) -> Node {
         Arc::new(store.clone()),
         Arc::new(store.clone()),
         checker,
+        engine,
         SetupHttp {
             base_url: None,
             fallback_scheme: "http",

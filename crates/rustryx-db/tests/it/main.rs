@@ -40,6 +40,7 @@ mod bootstrap_tests;
 mod bus_tests;
 mod cleanup_tests;
 mod closed_pool_tests;
+mod component_delete_tests;
 mod component_tests;
 mod downloads_tests;
 mod error_tests;

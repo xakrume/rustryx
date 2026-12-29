@@ -16,6 +16,7 @@
 //! `BlobStoreCapabilities::resumable` is set.
 
 mod chunked;
+mod component;
 mod download;
 pub(crate) mod quota;
 mod reservation;
@@ -23,12 +24,14 @@ mod upload;
 
 use axum_core::body::Body;
 use http::Response;
-use rustryx_core::model::{Asset, BlobRecord, RepoType};
+use rustryx_core::model::{Asset, BlobRecord, Component, RepoType};
 
 pub use chunked::ChunkedSession;
+pub(crate) use component::remove_component;
 pub use download::{CacheStatus, X_RUSTRYX_CACHE};
 pub(crate) use download::{ServeOptions, serve_asset};
 pub use reservation::{UploadReservation, UploadReservations};
+pub(crate) use upload::remove_asset;
 
 use crate::checksum::ExpectedChecksum;
 use crate::context::FormatContext;
@@ -209,5 +212,27 @@ impl<'a> HostedPipeline<'a> {
     pub async fn delete(&self, path: &NormalizedPath) -> Result<Option<BlobRecord>, FormatError> {
         self.require_hosted()?;
         upload::delete(self.cx, path).await
+    }
+
+    /// Deletes `component` with all its files, which must all be in `files`: the caller has
+    /// decided about those. `false` when it has another file or is gone, then nothing was
+    /// deleted.
+    ///
+    /// The policy hook is asked about every file and the transaction decides again, so one
+    /// protected file keeps the component whole. The caller sees to what the format keeps
+    /// outside the component.
+    ///
+    /// Cancel safe: the delete is one transaction.
+    ///
+    /// # Errors
+    /// As [`Self::delete`]. `NotFound` for a component of another repository.
+    pub async fn delete_component(
+        &self,
+        component: &Component,
+        files: &[Asset],
+    ) -> Result<bool, FormatError> {
+        self.require_hosted()?;
+        upload::deny_writes(self.cx)?;
+        remove_component(self.cx, component, files).await
     }
 }

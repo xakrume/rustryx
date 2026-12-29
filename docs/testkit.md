@@ -140,10 +140,10 @@ port is silent, this is what the double does.
 
 ### 3.2 Content and the SQL guards
 
-`AssetRepo::publish_with`, `link`, `delete_by_path_checked`, `ComponentRepo::delete_checked`
-and `LifecycleRepo::apply_deletions` run the guards that PostgreSQL runs as triggers, inside
-one step under the table lock, so a refusal leaves nothing behind (no asset, no blob row, no
-outbox row). The phase 1 methods (`publish`, `delete_by_path`, `ComponentRepo::delete`,
+`AssetRepo::publish_with`, `link`, `delete_by_path_checked`, `ComponentRepo::delete_checked`,
+`delete_if_only` and `LifecycleRepo::apply_deletions` run the guards that PostgreSQL runs as
+triggers, inside one step under the table lock, so a refusal leaves nothing behind (no asset,
+no blob row, no outbox row). The phase 1 methods (`publish`, `delete_by_path`, `ComponentRepo::delete`,
 `RepositoryRepo::delete`, `find_or_create` of a new component) hit the same guards and report
 a violation as `StoreError::Conflict`, which is what an N-1 writer sees.
 

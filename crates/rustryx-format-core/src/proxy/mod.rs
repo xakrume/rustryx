@@ -33,7 +33,7 @@ use axum_core::body::Body;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, header};
 use rustryx_core::error::UpstreamError as CoreUpstreamError;
-use rustryx_core::model::{Asset, ProxyConfig, RepoType};
+use rustryx_core::model::{Asset, BlobRecord, Component, ProxyConfig, RepoType};
 use rustryx_core::ports::BlobKey;
 use time::OffsetDateTime;
 use tokio::sync::oneshot;
@@ -50,8 +50,12 @@ use crate::checksum::{ChecksumSource, ExpectedChecksum};
 use crate::conditional::{etag_from_checksums, format_http_date};
 use crate::context::FormatContext;
 use crate::error::{FormatError, UpstreamFailureKind};
-use crate::hosted::{CacheStatus, ComponentSpec, ServeOptions, X_RUSTRYX_CACHE, serve_asset};
+use crate::hosted::{
+    CacheStatus, ComponentSpec, ServeOptions, X_RUSTRYX_CACHE, remove_asset, remove_component,
+    serve_asset,
+};
 use crate::metrics;
+use crate::path::NormalizedPath;
 use crate::request::ArtifactRequest;
 use crate::stream::collect_bounded;
 
@@ -247,6 +251,46 @@ struct Prepared {
 impl<'a> ProxyPipeline<'a> {
     pub(crate) fn new(cx: &'a FormatContext) -> Self {
         Self { cx }
+    }
+
+    /// Deletes the cached copy at `path`: the next request for it asks the upstream again. Returns
+    /// the blob that lost its last reference.
+    ///
+    /// The same policy hook, transaction, event and audit record as
+    /// [`HostedPipeline::delete`](crate::hosted::HostedPipeline::delete). Only `write_policy` is not
+    /// asked: a proxy is always `deny`, which keeps clients from publishing into the cache and
+    /// says nothing about dropping a copy from it.
+    ///
+    /// Cancel safe: the delete is one statement.
+    ///
+    /// # Errors
+    /// `MethodNotAllowed` when the repository is not a proxy, `NotFound` when there is no such
+    /// copy, `Policy` when immutability, a hold or read only mode refuses.
+    pub async fn evict(&self, path: &NormalizedPath) -> Result<Option<BlobRecord>, FormatError> {
+        self.require_proxy()?;
+        remove_asset(self.cx, path).await
+    }
+
+    /// Deletes the cached copies of a whole component: [`Self::evict`] with the rules of
+    /// [`HostedPipeline::delete_component`](crate::hosted::HostedPipeline::delete_component).
+    ///
+    /// # Errors
+    /// As [`Self::evict`]. `NotFound` for a component of another repository.
+    pub async fn evict_component(
+        &self,
+        component: &Component,
+        files: &[Asset],
+    ) -> Result<bool, FormatError> {
+        self.require_proxy()?;
+        remove_component(self.cx, component, files).await
+    }
+
+    fn require_proxy(&self) -> Result<(), FormatError> {
+        if self.cx.repository().repo_type == RepoType::Proxy {
+            Ok(())
+        } else {
+            Err(FormatError::MethodNotAllowed { allow: "GET, HEAD" })
+        }
     }
 
     /// Serves an artifact: from the cache when fresh, otherwise by filling the cache

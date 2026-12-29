@@ -107,6 +107,21 @@ impl RepositoryRepo for MemStore {
         Ok(all)
     }
 
+    async fn replace_format_config(
+        &self,
+        id: RepositoryId,
+        expected: &serde_json::Value,
+        next: &serde_json::Value,
+    ) -> Result<bool, StoreError> {
+        let mut state = self.tables()?;
+        let stored = state.repositories.get_mut(&id);
+        let Some(repository) = stored.filter(|r| r.format_config == *expected) else {
+            return Ok(false);
+        };
+        repository.format_config = next.clone();
+        Ok(true)
+    }
+
     async fn update(&self, repository: &Repository) -> Result<(), StoreError> {
         let mut state = self.tables()?;
         let existing = state

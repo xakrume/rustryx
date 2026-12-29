@@ -9,14 +9,18 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use http::HeaderMap;
 use rustryx_api::{ApiError, ApiPath, ApiQuery, RequestPrincipal};
+use rustryx_core::identity::Principal;
+use rustryx_core::ids::ComponentId;
+use rustryx_core::model::{Asset, Component, Repository};
 use rustryx_core::names::RepoName;
-use rustryx_core::ports::{ComponentFilter, PageRequest};
+use rustryx_core::ports::{ComponentFilter, ContentStats, PageRequest};
 use serde::{Deserialize, Serialize};
 
 use super::visible_components::VisibleComponents;
 use super::{
     AssetItem, BrowseApi, ComponentPath, ComponentView, asset_item, component_view, visible,
 };
+use crate::wiring::if_match;
 
 /// The files `GET /api/v1/components/{id}` lists; the rest comes from `GET /assets`.
 const DETAIL_ASSET_CAP: usize = 200;
@@ -55,36 +59,80 @@ struct ComponentDetail {
     attributes: serde_json::Value,
 }
 
+/// A component the caller may browse, with the files of it the caller may browse.
+pub(super) struct Opened {
+    pub(super) component: Component,
+    pub(super) repository: Repository,
+    files: Vec<Asset>,
+    counted: ContentStats,
+}
+
+/// Every route that names a component by id starts here. A hidden component answers 404, not
+/// 403, before anything else can fail, so it differs in nothing from a missing one.
+pub(super) async fn open(
+    api: &BrowseApi,
+    principal: &Principal,
+    id: ComponentId,
+) -> Result<Opened, ApiError> {
+    let Some(component) = api.components.get(id).await? else {
+        return Err(ApiError::route_not_found());
+    };
+    let Some(repository) = api.repositories.get(component.repository_id).await? else {
+        return Err(ApiError::route_not_found());
+    };
+    let (repository, sight) = visible(api, principal, &repository.name).await?;
+    let content = VisibleComponents {
+        api,
+        principal,
+        repository: &repository,
+        sight,
+    };
+    let Some((files, counted)) = content.content(id).await? else {
+        return Err(ApiError::route_not_found());
+    };
+    Ok(Opened {
+        component,
+        repository,
+        files,
+        counted,
+    })
+}
+
+impl Opened {
+    /// The `ETag` of a component, for its GET and the `If-Match` of its DELETE. No publish and no
+    /// delete of a file moves the time of the component, so the tag is made of its files. Those
+    /// the caller may not browse have no part in it: the tag would tell when they change.
+    pub(super) fn etag(&self) -> String {
+        let mut files: Vec<_> = self.files.iter().collect();
+        files.sort_unstable_by_key(|file| file.id);
+        let mut state = vec![self.component.updated_at.unix_timestamp_nanos().to_string()];
+        state.extend(files.iter().map(|file| {
+            let changed = file.updated_at.unix_timestamp_nanos();
+            format!("{}:{changed}", file.id)
+        }));
+        if_match::content_tag(state.join(";").as_bytes())
+    }
+}
+
 pub(super) async fn component(
     State(api): State<BrowseApi>,
     RequestPrincipal(principal): RequestPrincipal,
     ApiPath(path): ApiPath<ComponentPath>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let Some(found) = api.components.get(path.component_id).await? else {
-        return Err(ApiError::route_not_found());
-    };
-    let Some(repository) = api.repositories.get(found.repository_id).await? else {
-        return Err(ApiError::route_not_found());
-    };
-    // The same visibility rule as the list: a hidden repository answers 404, not 403.
-    let (repository, sight) = visible(&api, &principal, &repository.name).await?;
-    let content = VisibleComponents {
-        api: &api,
-        principal: &principal,
-        repository: &repository,
-        sight,
-    };
-    // Before anything else can fail, so a hidden component differs in nothing from a missing one.
-    let Some((assets, counted)) = content.content(found.id).await? else {
-        return Err(ApiError::route_not_found());
-    };
+    let opened = open(&api, &principal, path.component_id).await?;
+    let etag = opened.etag();
+    let Opened {
+        component: found,
+        repository,
+        files: assets,
+        counted,
+    } = opened;
     let origin = crate::wiring::public_url::origin(
         api.http.base_url.as_ref(),
         api.http.fallback_scheme,
         &headers,
     )?;
-    let etag = format!("\"{}\"", found.updated_at.unix_timestamp());
     let assets_truncated = assets.len() > DETAIL_ASSET_CAP;
     let items = assets
         .into_iter()

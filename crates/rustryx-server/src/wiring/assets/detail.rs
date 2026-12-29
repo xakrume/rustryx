@@ -22,7 +22,7 @@ const COUNTED_DAYS: u32 = 30;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct AssetPath {
-    asset_id: AssetId,
+    pub(super) asset_id: AssetId,
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,7 +72,7 @@ enum BlobState {
 }
 
 /// The one answer for a file that does not exist and for one the caller may not see.
-fn asset_not_found() -> ApiError {
+pub(super) fn asset_not_found() -> ApiError {
     ApiError::new(
         StatusCode::NOT_FOUND,
         "asset_not_found",
@@ -100,9 +100,7 @@ pub(super) async fn get_one(
     } else {
         BlobState::Unknown
     };
-    // A publish and a revalidation both move `updated_at`; whole seconds would give two
-    // publishes within one second the same tag.
-    let etag = format!("\"{}\"", asset.updated_at.unix_timestamp_nanos());
+    let etag = etag_of(&asset);
     let body = AssetDetail {
         attributes: serde_json::Map::new(),
         download_count_30d: Some(downloads(&api, asset.id).await?),
@@ -118,7 +116,15 @@ pub(super) async fn get_one(
     Ok(response)
 }
 
-async fn load_visible(
+/// The entity tag of a file, for `GET` and for the `If-Match` of `DELETE`. A publish and a
+/// revalidation both move `updated_at`; whole seconds would give two publishes within one second
+/// the same tag.
+pub(super) fn etag_of(asset: &Asset) -> String {
+    format!("\"{}\"", asset.updated_at.unix_timestamp_nanos())
+}
+
+/// The file and its repository, or the 404 of a missing one when the caller may not browse it.
+pub(super) async fn load_visible(
     api: &AssetsApi,
     principal: &Principal,
     id: AssetId,

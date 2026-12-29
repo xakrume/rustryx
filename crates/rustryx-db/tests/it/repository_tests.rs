@@ -364,3 +364,29 @@ async fn reseal_moves_secrets_to_the_current_key() {
     assert!(repos_old.get(repo.id).await.is_err());
     let _ = now();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_format_configuration_is_replaced_alone_and_only_while_it_is_the_expected_one() {
+    let db = TestDb::new().await;
+    let store = db.store().await;
+    let (_, mut repo) = seed_repository(&store).await;
+    let read = serde_json::json!({ "layout": "strict", "limits": { "b": 2, "a": 1.5 } });
+    repo.format_config = read.clone();
+    repo.online = false;
+    store.repositories.update(&repo).await.unwrap();
+    let repositories = &store.repositories;
+    let next = serde_json::json!({ "sync_exclude": ["pool/a.rpm"] });
+    let replaced = repositories.replace_format_config(repo.id, &read, &next);
+    assert!(replaced.await.unwrap());
+    let back = repositories.get(repo.id).await.unwrap().unwrap();
+    assert_eq!(back.format_config, next);
+    assert!(!back.online);
+
+    let stale = repositories.replace_format_config(repo.id, &read, &read);
+    assert!(!stale.await.unwrap(), "somebody else has changed it");
+    let back = repositories.get(repo.id).await.unwrap().unwrap();
+    assert_eq!(back.format_config, next);
+    let nobody = rustryx_core::ids::RepositoryId::generate();
+    let missing = repositories.replace_format_config(nobody, &next, &read);
+    assert!(!missing.await.unwrap());
+}

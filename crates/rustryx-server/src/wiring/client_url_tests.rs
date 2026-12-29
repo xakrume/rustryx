@@ -118,7 +118,7 @@ async fn node(base_url: Option<&str>) -> axum::Router {
         OciConfig::default(),
     );
     let artifacts = ArtifactModule::new(
-        engine,
+        engine.clone(),
         Arc::new(store.clone()),
         base_url.clone(),
         false,
@@ -154,6 +154,7 @@ async fn node(base_url: Option<&str>) -> axum::Router {
         Arc::new(store.clone()),
         Arc::new(store),
         Arc::clone(&checker),
+        engine,
         client_setup::SetupHttp {
             base_url,
             fallback_scheme: "http",

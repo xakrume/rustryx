@@ -457,6 +457,24 @@ impl RepositoryRepo for PgRepositoryRepo {
         }
     }
 
+    async fn replace_format_config(
+        &self,
+        id: RepositoryId,
+        expected: &serde_json::Value,
+        next: &serde_json::Value,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE repositories SET format_config = $3 WHERE id = $1 AND format_config = $2",
+        )
+        .bind(id.as_uuid())
+        .bind(expected)
+        .bind(next)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_err("replace the format configuration", e))?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// Cascades to components and assets. The freed blobs are picked up by GC.
     async fn delete(&self, id: RepositoryId) -> Result<(), StoreError> {
         let result = sqlx::query("DELETE FROM repositories WHERE id = $1")

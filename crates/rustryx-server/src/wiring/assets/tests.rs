@@ -1,6 +1,9 @@
 //! API-05 over HTTP: one file by id, the listing and the search, and who sees what.
 
 mod blob_store;
+mod component_delete;
+mod delete;
+mod delete_rights;
 mod node;
 mod selectors;
 

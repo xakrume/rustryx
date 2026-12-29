@@ -158,9 +158,18 @@ pub(super) async fn refused(
     path: &NormalizedPath,
     error: MutationError,
 ) -> FormatError {
+    rejected(cx, target(cx, path), error).await
+}
+
+/// [`refused`] for something that is not one path.
+pub(super) async fn rejected(
+    cx: &FormatContext,
+    target: String,
+    error: MutationError,
+) -> FormatError {
     if let MutationError::Violation(violation) = &error {
         metrics::policy_violation(cx.repository().format, violation.label());
-        cx.audit_rejection(target(cx, path), violation).await;
+        cx.audit_rejection(target, violation).await;
     }
     error.into()
 }
@@ -434,14 +443,23 @@ pub(super) fn target(cx: &FormatContext, path: &NormalizedPath) -> String {
     format!("{}:{}", cx.repository().name, path)
 }
 
-/// Deletes the asset at `path`. Returns the blob that lost its last reference, `None` when
-/// the blob is still referenced by another asset (a linked copy).
+/// Deletes the asset at `path` of a hosted repository. Returns what [`remove_asset`] returns.
 pub(super) async fn delete(
     cx: &FormatContext,
     path: &NormalizedPath,
 ) -> Result<Option<BlobRecord>, FormatError> {
-    let repository = cx.repository();
     deny_writes(cx)?;
+    remove_asset(cx, path).await
+}
+
+/// The delete of a hosted file and of a cached copy: policy hook, checked delete, event, audit.
+/// Returns the blob that lost its last reference, `None` when the blob is still referenced by
+/// another asset (a linked copy).
+pub(crate) async fn remove_asset(
+    cx: &FormatContext,
+    path: &NormalizedPath,
+) -> Result<Option<BlobRecord>, FormatError> {
+    let repository = cx.repository();
     let asset = cx
         .ports()
         .assets

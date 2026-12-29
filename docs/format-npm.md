@@ -376,7 +376,7 @@ Metrics (bounded labels only, no package names): `npm_publish_total{result}`,
 * `_rev` does not reject a stale write. Two concurrent unpublishes are serialized by the
   generation compare-and-set, but the set of versions removed is whatever each body listed.
 * A failed rollback after a publish that stored a tarball and then could not update the document
-  leaves the component in place until an administrator deletes it. The error is logged.
+  leaves the component in place until somebody deletes it. The error is logged.
 * Old generations are deleted on a best effort. A refused delete leaves a stale generation that
   readers ignore.
 * Unpublish of a package reads at most 500 pages of 200 components. A package beyond that is only

@@ -9,9 +9,9 @@
 //! asked about for every file, with its own path: a file that is left out has no entry, no
 //! folder, no component and no part in a count.
 //!
-//! `sources` finds the files of a folder, `component_routes` answers for components,
-//! `visible_components` finds the components and the files of one the caller may browse, and
-//! `limits` bounds what one request reads.
+//! `sources` finds the files of a folder, `component_routes` answers for components and
+//! `component_delete` deletes one, `visible_components` finds the components and the files of one
+//! the caller may browse, and `limits` bounds what one request reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -21,22 +21,24 @@ use axum::extract::State;
 use axum::routing::get;
 use http::{HeaderMap, StatusCode};
 use rustryx_api::{ApiError, ApiPath, ApiQuery, RequestPrincipal, Requires, RouteModule, RouteSet};
-use rustryx_core::error::StoreError;
 use rustryx_core::identity::Principal;
 use rustryx_core::ids::ComponentId;
-use rustryx_core::model::{Asset, Component, RepoFormat, RepoType, Repository};
+use rustryx_core::model::{Asset, Component, RepoFormat, Repository};
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{AssetRepo, ComponentRepo, ContentStats, RbacChecker, RepositoryRepo};
+use rustryx_format_core::FormatEngine;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use super::visibility::{Sight, sight};
 
+mod component_delete;
 mod component_routes;
 mod limits;
 mod sources;
 mod visible_components;
 
+use component_delete::delete_component;
 use component_routes::{component, components};
 use limits::Limits;
 use sources::assets_under;
@@ -48,12 +50,14 @@ pub struct BrowseModule {
 
 impl BrowseModule {
     /// `repositories` decides visibility. `assets` and `components` are what a folder lists.
+    /// A component is deleted through `engine`.
     #[must_use]
     pub fn new(
         repositories: Arc<dyn RepositoryRepo>,
         assets: Arc<dyn AssetRepo>,
         components: Arc<dyn ComponentRepo>,
         rbac: Arc<dyn RbacChecker>,
+        engine: FormatEngine,
         http: crate::wiring::client_setup::SetupHttp,
     ) -> Self {
         Self {
@@ -62,6 +66,7 @@ impl BrowseModule {
                 assets,
                 components,
                 rbac,
+                engine,
                 http,
                 limits: Limits::default(),
             },
@@ -119,6 +124,7 @@ struct BrowseApi {
     assets: Arc<dyn AssetRepo>,
     components: Arc<dyn ComponentRepo>,
     rbac: Arc<dyn RbacChecker>,
+    engine: FormatEngine,
     http: crate::wiring::client_setup::SetupHttp,
     limits: Limits,
 }
@@ -289,51 +295,6 @@ struct ComponentPath {
     component_id: ComponentId,
 }
 
-/// The route is `Public` because `GET` is, so the check `Requires::Admin` used to make for
-/// `DELETE` lives here.
-async fn delete_component(
-    State(api): State<BrowseApi>,
-    RequestPrincipal(principal): RequestPrincipal,
-    ApiPath(path): ApiPath<ComponentPath>,
-) -> Result<StatusCode, ApiError> {
-    super::visibility::require_admin(api.rbac.as_ref(), &principal).await?;
-    let Some(component) = api.components.get(path.component_id).await? else {
-        return Err(ApiError::route_not_found());
-    };
-    let Some(repository) = api.repositories.get(component.repository_id).await? else {
-        return Err(ApiError::route_not_found());
-    };
-    if repository.repo_type == RepoType::Group {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "repository_not_hosted",
-            "A group repository has no files of its own",
-        ));
-    }
-    let assets = api.assets.list_by_component(component.id).await?;
-    for asset in &assets {
-        if let Err(error) = super::rpm_sync::remember_sync_exclusion(
-            api.repositories.as_ref(),
-            asset.repository_id,
-            &asset.path,
-        )
-        .await
-        {
-            tracing::error!(%error, "sync exclusion was not stored");
-        }
-    }
-    match api.components.delete(component.id).await {
-        Ok(()) => Ok(StatusCode::NO_CONTENT),
-        Err(StoreError::NotFound(_)) => Err(ApiError::route_not_found()),
-        Err(StoreError::Conflict(_)) => Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "immutable_tag",
-            "The component is protected",
-        )),
-        Err(error) => Err(error.into()),
-    }
-}
-
 struct Folder {
     /// Asset prefix, without a leading slash. The root is empty. A nested folder ends with `/`.
     prefix: String,
@@ -496,9 +457,13 @@ async fn visible(
 }
 
 #[cfg(test)]
+mod component_race_tests;
+#[cfg(test)]
 mod member_tests;
 #[cfg(test)]
 mod selector_tests;
+#[cfg(test)]
+mod test_engine;
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -522,6 +487,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::BrowseModule;
+    use super::test_engine::engine;
 
     struct Gate;
 
@@ -595,12 +561,14 @@ mod tests {
         )
         .await
         .expect("docker");
-        let gate = Arc::new(Gate);
+        let gate: Arc<dyn RbacChecker> = Arc::new(Gate);
+        let engine = engine(&store, &gate);
         let module = BrowseModule::new(
             Arc::new(store.clone()),
             Arc::new(store.clone()),
             Arc::new(store),
             gate.clone(),
+            engine,
             crate::wiring::client_setup::SetupHttp {
                 base_url: None,
                 fallback_scheme: "http",
@@ -720,36 +688,6 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn only_an_administrator_deletes_a_component() {
-        let (router, id) = with_content().await;
-        let uri = format!("/api/v1/components/{id}");
-        let anonymous = http::Request::builder()
-            .method("DELETE")
-            .uri(&uri)
-            .body(Body::empty())
-            .expect("request");
-        let response = router.clone().oneshot(anonymous).await.expect("response");
-        assert!(
-            matches!(
-                response.status(),
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-            ),
-            "{}",
-            response.status()
-        );
-        let (status, _) = get(&router, &uri).await;
-        assert_eq!(status, StatusCode::OK);
-        let admin = http::Request::builder()
-            .method("DELETE")
-            .uri(&uri)
-            .header("authorization", "Basic YWRtaW46eA==")
-            .body(Body::empty())
-            .expect("request");
-        let response = router.clone().oneshot(admin).await.expect("response");
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
     }
 
     #[tokio::test]

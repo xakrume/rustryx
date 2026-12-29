@@ -1,4 +1,4 @@
-//! Reading files: `GET /api/v1/assets`, `GET /api/v1/assets/{asset_id}` and
+//! Files: `GET /api/v1/assets`, `GET` and `DELETE /api/v1/assets/{asset_id}` and
 //! `GET /api/v1/search/assets`.
 //!
 //! The repositories the caller may browse are found first and the store searches only those, so
@@ -12,8 +12,10 @@
 //! hidden, an unknown or an empty repository gives an empty page, which says nothing about which
 //! of the three it is.
 //!
-//! `query` reads the parameters and the page tokens, `detail` builds the answer for one file.
+//! `query` reads the parameters and the page tokens, `detail` builds the answer for one file,
+//! `delete` removes one.
 
+mod delete;
 mod detail;
 mod query;
 #[cfg(test)]
@@ -36,6 +38,7 @@ use rustryx_core::ports::{
     AssetFilter, AssetRepo, BlobRepo, BlobStoreRepo, DownloadStatsRepo, Page, PageRequest,
     RbacChecker, RepositoryRepo, UserRepo,
 };
+use rustryx_format_core::FormatEngine;
 use rustryx_format_core::context::BlobStoreRegistry;
 use serde::Serialize;
 use url::Url;
@@ -133,7 +136,7 @@ fn too_far() -> ApiError {
     )
 }
 
-/// What the asset routes read.
+/// What the asset routes work with.
 pub struct AssetsDeps {
     /// Repositories: which ones exist and their names.
     pub repositories: Arc<dyn RepositoryRepo>,
@@ -149,6 +152,8 @@ pub struct AssetsDeps {
     pub downloads: Arc<dyn DownloadStatsRepo>,
     /// Decides which repositories the caller may browse.
     pub rbac: Arc<dyn RbacChecker>,
+    /// Deletes a file the way the format protocol does: policy, audit and events are its.
+    pub engine: FormatEngine,
     /// Open blob stores, asked only for `check_blob=true`.
     pub stores: Arc<dyn BlobStoreRegistry>,
     /// `server.base_url`.
@@ -159,7 +164,7 @@ pub struct AssetsDeps {
     pub budget: ScanBudget,
 }
 
-/// Routes that read assets.
+/// Routes that read and delete assets.
 pub struct AssetsModule {
     state: AssetsApi,
 }
@@ -190,7 +195,9 @@ impl RouteModule for AssetsModule {
             .route(
                 "/api/v1/assets/{asset_id}",
                 Requires::Public,
-                get(detail::get_one).with_state(state.clone()),
+                get(detail::get_one)
+                    .delete(delete::delete_one)
+                    .with_state(state.clone()),
             )
             .route(
                 "/api/v1/search/assets",

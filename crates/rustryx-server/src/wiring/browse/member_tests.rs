@@ -20,6 +20,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use super::BrowseModule;
+use super::test_engine::engine;
 
 const TREE: &str = "/api/v1/repositories/all-raw/tree";
 const SETUP: &str = "/api/v1/client-setup?repository=all-raw";
@@ -121,11 +122,13 @@ async fn store() -> MemStore {
 async fn browsing(named: &'static [&'static str]) -> axum::Router {
     let store = store().await;
     let rbac: Arc<dyn RbacChecker> = Arc::new(Browsing(named));
+    let engine = engine(&store, &rbac);
     let module = BrowseModule::new(
         Arc::new(store.clone()),
         Arc::new(store.clone()),
         Arc::new(store),
         Arc::clone(&rbac),
+        engine,
         crate::wiring::client_setup::SetupHttp {
             base_url: None,
             fallback_scheme: "http",

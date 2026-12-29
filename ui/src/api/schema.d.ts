@@ -1011,7 +1011,7 @@ export interface paths {
         get: operations["getRepositorySyncFilter"];
         /**
          * Replace the synchronization filter
-         * @description Replaces both pattern lists; the next synchronization uses them. Patterns are trimmed and duplicates are dropped, and the answer is the stored filter. More than 200 patterns in a list, an empty pattern, a pattern longer than 256 characters or one with a control character answers 400 `invalid_input`. A list left out of the body is stored empty. No `If-Match`. Deleting a cached file of the proxy also adds its path to the exclude list.
+         * @description Replaces both pattern lists; the next synchronization uses them. Patterns are trimmed and duplicates are dropped, and the answer is the stored filter. More than 200 patterns in a list, an empty pattern, a pattern longer than 256 characters or one with a control character answers 400 `invalid_input`. A list left out of the body is stored empty. No `If-Match`. Deleting a cached package of the proxy also adds its path to the exclude list; an index of the repository is not added.
          */
         put: operations["setRepositorySyncFilter"];
         post?: never;
