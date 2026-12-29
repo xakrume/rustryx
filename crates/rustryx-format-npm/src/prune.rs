@@ -16,7 +16,7 @@ use rustryx_format_core::FormatError;
 use semver::Version;
 
 use crate::blocking::Blocking;
-use crate::docstore::{Attempt, DocStore, MAX_ATTEMPTS, StoredDocument, too_many_writers};
+use crate::docstore::{Attempt, DocStore, MAX_ATTEMPTS, too_many_writers};
 use crate::packument::Packument;
 
 impl DocStore<'_> {
@@ -38,6 +38,7 @@ impl DocStore<'_> {
         candidates: Option<&[Version]>,
         preferred_latest: Option<&Version>,
     ) -> Result<(), FormatError> {
+        let mut candidates = candidates;
         for _ in 0..MAX_ATTEMPTS {
             let read = self.generations().await?;
             let Some(current) = read.last() else {
@@ -60,20 +61,17 @@ impl DocStore<'_> {
             if bytes.len() as u64 > max_bytes {
                 return Err(FormatError::PayloadTooLarge { limit: max_bytes });
             }
-            if self.is_settled(current, bytes).await? {
-                return Ok(());
+            match self.store_after(Some(current), bytes).await? {
+                // Whoever removed the document removed versions this write brought back, and
+                // which ones is not known here.
+                Attempt::Stored {
+                    base_removed: true, ..
+                } => candidates = None,
+                Attempt::Stored { current: true, .. } => return Ok(()),
+                Attempt::Stored { .. } | Attempt::Lost => {}
             }
         }
         Err(too_many_writers())
-    }
-
-    /// Stores the document. False when it has to be looked at again.
-    async fn is_settled(&self, base: &StoredDocument, bytes: Vec<u8>) -> Result<bool, FormatError> {
-        let attempt = self.store_after(Some(base), bytes).await?;
-        let settled = Attempt::Current {
-            base_removed: false,
-        };
-        Ok(attempt == settled)
     }
 
     /// The versions of `document` among `candidates` whose tarball does not exist.

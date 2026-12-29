@@ -319,6 +319,8 @@ enum Step {
     UnpublishVersion(&'static str),
     /// `DELETE /demo/-rev/<rev>`.
     UnpublishPackage,
+    /// `UnpublishPackage`, then the first publish of the package anew.
+    Replace(&'static str),
     /// A publish; the content depends on the second value.
     Publish(&'static str, u8),
     /// `PUT /-/package/demo/dist-tags/beta`.
@@ -343,6 +345,12 @@ async fn run(f: &Fixture, step: Step) -> bool {
             let url = f.hosted("demo/-rev/1-a");
             f.delete(&url, Some(&f.admin)).await.status() == 200
         }
+        Step::Replace(version) => {
+            let url = f.hosted("demo/-rev/1-a");
+            let gone = f.delete(&url, Some(&f.admin)).await.status() == 200;
+            publish(f, "demo", version).await;
+            gone
+        }
         Step::Publish(version, seed) => {
             let publish = Publish::new("demo", version).tarball(support::bytes_of(seed, 512));
             f.publish(&f.admin, &publish).await == 201
@@ -355,9 +363,41 @@ async fn run(f: &Fixture, step: Step) -> bool {
     }
 }
 
-/// Publishes `before`, then runs `outer` with all of `inner` in front of one of its store calls,
-/// once for every call `outer` makes. `check` gets whether each of the two succeeded and the
-/// versions that are left, which can all be installed.
+/// Publishes `before`, then runs `outer` with all of `inner` in front of its store call number
+/// `pass`. Whether each of the two succeeded, or `None` when `outer` makes fewer calls.
+async fn interrupted(
+    before: &[&'static str],
+    outer: Step,
+    inner: Step,
+    pass: usize,
+) -> Option<(Arc<Fixture>, bool, bool)> {
+    let interrupt = Arc::new(Interrupt::default());
+    let hook = Arc::clone(&interrupt);
+    let builder = TestServer::builder()
+        .register(handler())
+        .customize_ports(move |ports| hook.install(ports));
+    let f = Arc::new(fixture_with(builder).await);
+    for version in before {
+        publish(&f, "demo", version).await;
+    }
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let other = Arc::clone(&f);
+    let action = async move {
+        let _ = tell.send(run(&other, inner).await);
+    };
+    interrupt.arm(pass, Box::pin(action));
+    let done = run(&f, outer).await;
+    if !interrupt.fired() {
+        assert!(pass > 2, "{outer:?} made {pass} calls only");
+        return None;
+    }
+    let between = told.await.unwrap();
+    println!("{inner:?} in front of call {pass} of {outer:?}: {done} {between}");
+    Some((f, done, between))
+}
+
+/// [`interrupted`] once for every call `outer` makes. `check` gets whether each of the two
+/// succeeded and the versions that are left, which can all be installed.
 async fn in_every_order(
     before: &[&'static str],
     outer: Step,
@@ -365,30 +405,11 @@ async fn in_every_order(
     check: impl Fn(bool, bool, &[String]),
 ) {
     for pass in 0..200 {
-        let interrupt = Arc::new(Interrupt::default());
-        let hook = Arc::clone(&interrupt);
-        let builder = TestServer::builder()
-            .register(handler())
-            .customize_ports(move |ports| hook.install(ports));
-        let f = Arc::new(fixture_with(builder).await);
-        for version in before {
-            publish(&f, "demo", version).await;
-        }
-        let (tell, told) = tokio::sync::oneshot::channel();
-        let other = Arc::clone(&f);
-        let action = async move {
-            let _ = tell.send(run(&other, inner).await);
-        };
-        interrupt.arm(pass, Box::pin(action));
-        let done = run(&f, outer).await;
-        if !interrupt.fired() {
-            assert!(pass > 2, "{outer:?} made {pass} calls only");
+        let Some((f, done, between)) = interrupted(before, outer, inner, pass).await else {
             return;
-        }
-        let interrupted = told.await.unwrap();
-        println!("{inner:?} in front of call {pass} of {outer:?}: {done} {interrupted}");
+        };
         let left = installable(&f, "demo").await;
-        check(done, interrupted, &left);
+        check(done, between, &left);
     }
     panic!("{outer:?} never ends");
 }
@@ -476,6 +497,43 @@ async fn two_deletes_at_once_leave_no_empty_document() {
         assert!(left.is_empty(), "{left:?}");
     })
     .await;
+}
+
+/// The delete of one version writes the next document on top of one that is gone by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_does_not_bring_back_a_package_removed_meanwhile() {
+    let (delete, package) = (Step::Delete("1.0.0"), Step::UnpublishPackage);
+    in_every_order(
+        &["1.0.0", "1.1.0"],
+        delete,
+        package,
+        |deleted, removed, left| {
+            assert!(deleted && removed);
+            assert!(left.is_empty(), "{left:?}");
+        },
+    )
+    .await;
+}
+
+/// The new document has the path of the old one, because the numbers start again. The delete
+/// must see that it is another document. One order is a known limit: the store deletes by path,
+/// so nothing can be seen between the last look at the row and its delete.
+#[tokio::test(flavor = "multi_thread")]
+async fn must_not_delete_the_document_of_a_package_published_anew() {
+    let (delete, replace) = (Step::Delete("1.0.0"), Step::Replace("1.1.0"));
+    let mut lost = Vec::new();
+    for pass in 0..200 {
+        let Some((f, ..)) = interrupted(&["1.0.0"], delete, replace, pass).await else {
+            assert!(lost.len() <= 1, "lost in front of the calls {lost:?}");
+            return;
+        };
+        if generations(&f, "demo").await.is_empty() {
+            lost.push(pass);
+        } else {
+            assert_eq!(installable(&f, "demo").await, ["1.1.0"]);
+        }
+    }
+    panic!("the delete never ends");
 }
 
 // ---------------------------------------------------------------------------------------------

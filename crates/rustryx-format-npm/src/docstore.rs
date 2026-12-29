@@ -202,10 +202,9 @@ impl<'a> DocStore<'a> {
                 tracing::warn!(%error, path = %old.asset.path, "could not delete a package document generation");
             }
         }
-        Ok(if superseded {
-            Attempt::Superseded
-        } else {
-            Attempt::Current { base_removed }
+        Ok(Attempt::Stored {
+            current: !superseded,
+            base_removed,
         })
     }
 
@@ -221,7 +220,7 @@ impl<'a> DocStore<'a> {
             Err(FormatError::Conflict(_)) => Attempt::Lost,
             Err(other) => return Err(other),
         };
-        if !matches!(attempt, Attempt::Current { .. }) {
+        if !matches!(attempt, Attempt::Stored { current: true, .. }) {
             crate::metrics::cas_retry();
         }
         Ok(attempt)
@@ -316,21 +315,18 @@ impl<'a> DocStore<'a> {
         // generation before it was superseded built on it), so the change function must treat
         // "already applied" as done, not as an error.
         let mut applied_before = false;
+        // True once a generation was written on top of one that had been removed.
+        let mut repair = false;
         for _ in 0..MAX_ATTEMPTS {
             let current = self.latest().await?;
-            let (bytes, current_digest) = match &current {
-                Some(document) => (
-                    Some(self.read(document, max_bytes).await?),
-                    document.asset.checksums.sha256.clone(),
-                ),
-                None => (None, String::new()),
-            };
+            let (bytes, current_digest) = self.content(current.as_ref(), max_bytes).await?;
             let (outcome, stored) = self
                 .apply(blocking, bytes, Arc::clone(&change), applied_before)
                 .await?;
             let document = match outcome {
                 Change::Replace(document) => document,
                 Change::Keep(document) => {
+                    self.repair_if(repair, blocking, max_bytes).await;
                     return Ok(Updated::new(document, current_digest, false));
                 }
             };
@@ -338,18 +334,35 @@ impl<'a> DocStore<'a> {
                 return Err(FormatError::PayloadTooLarge { limit: max_bytes });
             }
             let digest = hex::encode(Sha256::digest(&stored));
-            match self.store_after(current.as_ref(), stored).await? {
-                Attempt::Current { base_removed } => {
-                    if base_removed {
-                        self.drop_what_was_deleted(blocking, max_bytes).await;
-                    }
+            if let Attempt::Stored {
+                current,
+                base_removed,
+            } = self.store_after(current.as_ref(), stored).await?
+            {
+                repair |= base_removed;
+                if current {
+                    self.repair_if(repair, blocking, max_bytes).await;
                     return Ok(Updated::new(document, digest, true));
                 }
-                Attempt::Superseded => applied_before = true,
-                Attempt::Lost => {}
+                applied_before = true;
             }
         }
         Err(too_many_writers())
+    }
+
+    /// The bytes and the digest of the document, or nothing of a package that has none.
+    async fn content(
+        &self,
+        document: Option<&StoredDocument>,
+        max_bytes: u64,
+    ) -> Result<(Option<Bytes>, String), FormatError> {
+        Ok(match document {
+            Some(document) => (
+                Some(self.read(document, max_bytes).await?),
+                document.asset.checksums.sha256.clone(),
+            ),
+            None => (None, String::new()),
+        })
     }
 
     /// Runs `change` on the stored document `bytes`, and serializes what it wants stored.
@@ -384,14 +397,18 @@ impl<'a> DocStore<'a> {
             .await?
     }
 
-    /// Repairs a document this call wrote on top of one that was removed in the meantime.
+    /// Repairs a document this call wrote on top of one that was removed in the meantime, when
+    /// `needed` says that it did.
     ///
     /// The versions of the removed document came back with the write although their content is
     /// gone. A removal looks at the listing again after its deletes, so either it saw this write
     /// and took them out, or this call saw that its base is gone and does it here. What is left
     /// is a process that dies between the write and this repair. The write itself stands whatever
     /// happens here, so a failure is logged: taking it back would lose a published version.
-    async fn drop_what_was_deleted(&self, blocking: &Blocking, max_bytes: u64) {
+    async fn repair_if(&self, needed: bool, blocking: &Blocking, max_bytes: u64) {
+        if !needed {
+            return;
+        }
         let dropped = self.drop_versions(blocking, max_bytes, None, None).await;
         if let Err(error) = dropped {
             tracing::error!(
@@ -407,14 +424,15 @@ impl<'a> DocStore<'a> {
 /// How the attempt to store the next generation ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Attempt {
-    /// It is the current document.
-    Current {
-        /// The document it was made from was no longer there: the writer of that generation
-        /// found itself superseded by this one, or the package was removed in the meantime.
+    /// It was written.
+    Stored {
+        /// It is the current document. Otherwise it was below a newer generation, which may be
+        /// built on it, and was removed again.
+        current: bool,
+        /// The document it was made from was no longer there: another writer cleaned it up, or
+        /// the package was removed in the meantime and came back with this write.
         base_removed: bool,
     },
-    /// It was stored below a newer generation and removed again.
-    Superseded,
     /// Another writer created that generation first.
     Lost,
 }
