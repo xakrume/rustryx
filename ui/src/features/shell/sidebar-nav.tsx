@@ -63,11 +63,14 @@ function Section({
   section,
   items,
   collapsed,
+  spaced,
   onNavigate,
 }: {
   section: NavSection
   items: readonly NavItem[]
   collapsed: boolean
+  /** Twice the usual distance above: plain links and the collapsible groups are two lists. */
+  spaced: boolean
   onNavigate?: () => void
 }) {
   const pathname = useLocation({ select: (l) => l.pathname })
@@ -84,10 +87,15 @@ function Section({
   const heading = section.labelKey ? t(section.labelKey) : null
   const showItems = collapsed || !section.collapsible || open
   return (
-    <div className={cn(collapsed && heading && 'border-t border-border pt-3')}>
+    <div
+      className={cn(
+        collapsed && heading && 'border-t border-border pt-3',
+        !collapsed && spaced && 'mt-2',
+      )}
+    >
       {heading && !collapsed ? (
         section.collapsible ? (
-          <h2 className="mb-0.5">
+          <h2>
             <button
               type="button"
               aria-expanded={open}
@@ -107,7 +115,7 @@ function Section({
         )
       ) : null}
       {showItems ? (
-        <ul id={listId} className="m-0 flex list-none flex-col gap-0.5 p-0">
+        <ul id={listId} className={cn('m-0 flex list-none flex-col p-0', collapsed && 'gap-0.5')}>
           {items.map((item) => (
             <NavLink key={item.id} item={item} collapsed={collapsed} onNavigate={onNavigate} />
           ))}
@@ -158,14 +166,18 @@ export function SidebarNav({ collapsed = false, onNavigate, onToggleCollapsed }:
       <nav
         aria-label={t('a11y.mainNavigation')}
         onKeyDown={onKeyDown}
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2"
+        className={cn(
+          'flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-2',
+          collapsed ? 'gap-3' : 'gap-2',
+        )}
       >
-        {sections.map(({ section, items }) => (
+        {sections.map(({ section, items }, index) => (
           <Section
             key={section.id}
             section={section}
             items={items}
             collapsed={collapsed}
+            spaced={index > 0 && sections[index - 1]?.section.collapsible !== section.collapsible}
             onNavigate={onNavigate}
           />
         ))}
