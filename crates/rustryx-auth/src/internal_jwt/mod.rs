@@ -339,8 +339,8 @@ impl InternalJwtService {
     ///
     /// `good_at` is a time at which the credential behind the question was good:
     /// [`VerifiedJwt::issued_at`] of a token that is to be renewed, or the time before the
-    /// password of a login was checked. An error means that the state could not be read, so
-    /// nothing is known.
+    /// password or the SSO callback of a login was checked. An error means that the state could
+    /// not be read, so nothing is known.
     pub async fn is_live(
         &self,
         user_id: UserId,
