@@ -301,7 +301,9 @@ client-scenarios:
     RUSTRYX_IT_NETWORK: bridge
   script:
     - rustup toolchain install --profile minimal
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates python3 docker.io tar gzip xz-utils >/dev/null
+    # trixie splits the client out of docker.io. docker-cli is only a Recommends,
+    # and --no-install-recommends leaves `docker` off PATH. The daemon is the runner socket.
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates python3 docker-cli tar gzip xz-utils >/dev/null
     - ci/run-client-scenarios.sh
   artifacts:
     when: always
