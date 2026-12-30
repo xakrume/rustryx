@@ -13,7 +13,8 @@ use rustryx_core::identity::{
 };
 use rustryx_core::model::{NewComponent, RepoFormat, RepoType};
 use rustryx_core::ports::{
-    AuditSink, Authenticator, ComponentRepo, RepositoryRepo, SystemConfigRepo, UserRepo,
+    AuditSink, Authenticator, BlobStoreRepo, ComponentRepo, RepositoryRepo, SystemClock,
+    SystemConfigRepo, UserRepo,
 };
 use rustryx_testkit::MemStore;
 use rustryx_testkit::fixtures::{principal_with_roles, repository, user};
@@ -22,8 +23,9 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tower::ServiceExt;
 
-use crate::wiring::catalog::CatalogModule;
-use crate::wiring::catalog_search_tests::module;
+use crate::wiring::catalog::{CatalogDeps, CatalogModule};
+use crate::wiring::catalog_search_tests::{deps, module};
+use crate::wiring::store_health::doubles::{Behaviour, with_store};
 
 mod anonymous_access;
 mod content_selectors;
@@ -377,6 +379,35 @@ async fn the_system_status_is_the_document_of_this_node() {
     assert_eq!(status["readiness"]["status"], "not_ready");
     assert_eq!(status["readiness"]["advisories"][0]["status"], "ok");
     assert_eq!(status["checks"].as_array().map(Vec::len), Some(8));
+}
+
+#[tokio::test]
+async fn the_system_status_names_a_blob_store_that_does_not_answer() {
+    let store = MemStore::with_builtin_roles().with_default_blob_store();
+    let audit = Arc::new(store.audit_sink());
+    let id = BlobStoreRepo::list(&store).await.expect("stores")[0].id;
+    let node = node_of(store, audit, |store, audit| {
+        CatalogModule::new(CatalogDeps {
+            store_health: with_store(id, Behaviour::Fails, Arc::new(SystemClock)),
+            ..deps(store, audit)
+        })
+    })
+    .await;
+
+    let status = node.read("/api/v1/system/status", "admin").await;
+    let checks = status["checks"].as_array().expect("checks");
+    let health = checks
+        .iter()
+        .find(|check| check["id"] == "blob_store_health")
+        .expect("health");
+    assert_eq!(health["status"], "error");
+    assert_eq!(status["status"], "error");
+    assert_eq!(status["readiness"]["advisories"][0]["status"], "degraded");
+    assert_eq!(status["readiness"]["checks"][0]["status"], "fail");
+    assert!(
+        !status.to_string().contains("backend-detail"),
+        "the cause of a failure is for the log"
+    );
 }
 
 #[tokio::test]

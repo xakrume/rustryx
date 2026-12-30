@@ -1,4 +1,5 @@
-//! How a blob store is doing: the one answer the home page and the blob store API share.
+//! How a blob store is doing: the one answer the home page, the status page
+//! and the blob store API share.
 //!
 //! A probe goes through the open store of the registry ([`BlobStore::health`]) and is bounded in
 //! time. Its answer is kept for a short while, because a probe of a local store writes a file and
