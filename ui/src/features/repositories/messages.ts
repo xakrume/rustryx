@@ -313,7 +313,8 @@ export const repositoriesMessages = {
       username: 'User name',
       password: 'Password',
       passwordStored: 'A password is stored',
-      passwordKeep: 'Leave empty to keep the stored password. Typing here replaces it.',
+      passwordKeep:
+        'Leave empty to keep the stored password. Another remote host, port or scheme needs it again.',
       passwordWriteOnly: 'Write only: it cannot be read back after you save.',
       credentialsSet: 'Credentials set',
       removeCredentials: 'Remove the stored credentials',

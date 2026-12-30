@@ -44,6 +44,9 @@ use crate::model::{
 use crate::names::RepoName;
 use crate::ports::api_tokens::{OwnedToken, Revocation, TokenFilter};
 use crate::ports::asset_search::{AssetFilter, AssetOrder};
+use crate::repository_edit::{
+    DeletedRepository, RepositoryDelete, RepositoryDeleteError, RepositoryEditError,
+};
 
 /// Keyset pagination request. `after` is the opaque `next` of the previous page.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +100,45 @@ pub trait RepositoryRepo: Send + Sync {
     ) -> Result<bool, StoreError>;
     /// Deletes the repository and its component and asset rows. Blobs are left for GC.
     async fn delete(&self, id: RepositoryId) -> Result<(), StoreError>;
+    /// [`Self::create`] with typed refusals, for a repository a person describes. The members of
+    /// a group are judged by [`crate::repository_edit::check_members`] in the transaction that
+    /// writes them, so no other change of a group comes in between. Returns the stored row.
+    async fn create_checked(
+        &self,
+        _repository: &Repository,
+    ) -> Result<Repository, RepositoryEditError> {
+        Err(not_implemented("create repository").into())
+    }
+    /// [`Self::update`], only over the version the caller read and with typed refusals. Members
+    /// are judged as in [`Self::create_checked`] when they differ from the stored ones: a group
+    /// that lost a member by an older release can still be edited otherwise. Returns the row as
+    /// it is stored, which may differ from what was given (a project decides `allow_anonymous`).
+    async fn update_checked(
+        &self,
+        _repository: &Repository,
+        _expected_version: i64,
+    ) -> Result<Repository, RepositoryEditError> {
+        Err(not_implemented("update repository").into())
+    }
+    /// [`Self::delete`] that refuses what a deletion must not take along: see
+    /// [`RepositoryDeleteError`]. The checks and the deletion are one transaction, which waits
+    /// for a running publish and makes a later one fail.
+    async fn delete_checked(
+        &self,
+        _id: RepositoryId,
+        _request: &RepositoryDelete,
+    ) -> Result<DeletedRepository, RepositoryDeleteError> {
+        Err(not_implemented("delete repository").into())
+    }
+}
+
+/// What the default of a method answers that a store does not provide: it fails, so a caller
+/// never takes an unchecked write for a checked one.
+fn not_implemented(context: &'static str) -> StoreError {
+    StoreError::Backend {
+        context,
+        source: "the store does not implement this method".into(),
+    }
 }
 
 /// Blob store definitions.

@@ -1,7 +1,7 @@
-//! What a delete leaves in the filter of a synchronization: the path of the deleted package, so
-//! the next run does not fetch it again.
+//! Writes the filter of a synchronization: the lists an administrator saves, and what a delete
+//! leaves there, the path of the deleted package, so the next run does not fetch it again.
 //!
-//! Everyone with the delete right reaches this, the filter itself belongs to administrators. So a
+//! Everyone with the delete right reaches the second, the first belongs to administrators. So a
 //! delete adds the paths of packages only, and changes nothing else of the repository.
 
 use rustryx_core::error::StoreError;
@@ -16,36 +16,61 @@ const ATTEMPTS: usize = 5;
 
 /// After cached files are deleted, keep their paths out of the next synchronization.
 /// A repository that is not an RPM, APT, or APK proxy is left unchanged.
-///
-/// Only the configuration of the format is written, and only over the one that was read: an
-/// administrator who saves the repository at the same time loses nothing.
 pub(in crate::wiring) async fn remember_sync_exclusions(
     repositories: &dyn RepositoryRepo,
     id: RepositoryId,
     paths: &[&str],
 ) -> Result<(), StoreError> {
+    edit_filter(repositories, id, |format, config| {
+        for path in paths {
+            if !is_index(format, path) {
+                push_exclusion(config, path);
+            }
+        }
+    })
+    .await
+    .map(|_| ())
+}
+
+/// Replaces both lists of the filter. `false` when the repository is gone.
+pub(super) async fn replace_filter(
+    repositories: &dyn RepositoryRepo,
+    id: RepositoryId,
+    include: &[String],
+    exclude: &[String],
+) -> Result<bool, StoreError> {
+    edit_filter(repositories, id, |_, config| {
+        write_patterns(config, include, exclude);
+    })
+    .await
+}
+
+/// Applies `edit` to the configuration of the format. `false` when there is no such repository,
+/// or it has no filter.
+///
+/// Only that configuration is written, and only over the one that was read: an administrator who
+/// saves the repository at the same time loses nothing.
+async fn edit_filter(
+    repositories: &dyn RepositoryRepo,
+    id: RepositoryId,
+    edit: impl Fn(RepoFormat, &mut serde_json::Value) + Send + Sync,
+) -> Result<bool, StoreError> {
     for _ in 0..ATTEMPTS {
         let Some(repository) = repositories.get(id).await? else {
-            return Ok(());
+            return Ok(false);
         };
         if repository.repo_type != RepoType::Proxy || !syncable(repository.format) {
-            return Ok(());
+            return Ok(false);
         }
         let current = repository.format_config;
         let mut next = current.clone();
-        for path in paths {
-            if !is_index(repository.format, path) {
-                push_exclusion(&mut next, path);
-            }
-        }
-        if next == current {
-            return Ok(());
-        }
-        if repositories
-            .replace_format_config(id, &current, &next)
-            .await?
+        edit(repository.format, &mut next);
+        if next == current
+            || repositories
+                .replace_format_config(id, &current, &next)
+                .await?
         {
-            return Ok(());
+            return Ok(true);
         }
     }
     Err(StoreError::Conflict(
@@ -141,19 +166,41 @@ mod tests {
         }
     }
 
-    async fn excluded_while_busy(turns: usize) -> (Result<(), StoreError>, Repository) {
+    async fn busy_proxy(turns: usize) -> (Busy, RepositoryId) {
         let store = MemStore::with_builtin_roles().with_default_blob_store();
         let proxy = repository("rpm-proxy", RepoFormat::Rpm, RepoType::Proxy);
         RepositoryRepo::create(&store, &proxy)
             .await
             .expect("create");
-        let busy = Busy {
-            store: store.clone(),
-            left: std::sync::Mutex::new(turns),
-        };
-        let done = remember_sync_exclusions(&busy, proxy.id, &["pool/a.rpm", "pool/b.rpm"]).await;
-        let after = RepositoryRepo::get(&store, proxy.id).await.expect("read");
-        (done, after.expect("repository"))
+        let left = std::sync::Mutex::new(turns);
+        (Busy { store, left }, proxy.id)
+    }
+
+    async fn stored(busy: &Busy, id: RepositoryId) -> Repository {
+        let after = RepositoryRepo::get(&busy.store, id).await.expect("read");
+        after.expect("repository")
+    }
+
+    async fn excluded_while_busy(turns: usize) -> (Result<(), StoreError>, Repository) {
+        let (busy, id) = busy_proxy(turns).await;
+        let done = remember_sync_exclusions(&busy, id, &["pool/a.rpm", "pool/b.rpm"]).await;
+        (done, stored(&busy, id).await)
+    }
+
+    #[tokio::test]
+    async fn must_not_undo_a_change_of_the_settings_when_the_filter_is_saved() {
+        let (busy, id) = busy_proxy(1).await;
+        let (include, exclude) = (["*.rpm".to_owned()], ["*debug*".to_owned()]);
+        let done = replace_filter(&busy, id, &include, &exclude).await;
+        assert!(done.expect("stored"));
+        let after = stored(&busy, id).await;
+        assert!(!after.online, "the change of the settings stays");
+        assert_eq!(
+            after.format_config,
+            json!({"turn": 1, "sync_include": ["*.rpm"], "sync_exclude": ["*debug*"]})
+        );
+        let gone = replace_filter(&busy, RepositoryId::generate(), &include, &exclude).await;
+        assert!(!gone.expect("answer"));
     }
 
     #[tokio::test]

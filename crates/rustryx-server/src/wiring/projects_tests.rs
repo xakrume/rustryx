@@ -6,6 +6,7 @@
 mod audit_failure_tests;
 mod node;
 mod repositories_tests;
+mod repository_edit_tests;
 mod repository_settings_tests;
 
 use http::StatusCode;

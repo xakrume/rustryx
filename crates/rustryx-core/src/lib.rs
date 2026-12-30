@@ -31,6 +31,7 @@ pub mod promotion_run;
 pub mod quota;
 pub mod registry;
 pub mod replication;
+pub mod repository_edit;
 pub mod rfc3339;
 pub mod robot;
 pub mod routing;

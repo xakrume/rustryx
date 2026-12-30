@@ -101,7 +101,7 @@ impl RegistryRepo for MemStore {
         next.last_test.clone_from(&existing.last_test);
         // The proxy repositories keep an inline copy of the upstream, so the same step
         // rewrites every bound one: a repository must never fetch from the old address.
-        for repository in state.repositories.values_mut() {
+        state.edit_repositories(|repository| {
             if let Some(proxy) = repository
                 .proxy
                 .as_mut()
@@ -114,7 +114,7 @@ impl RegistryRepo for MemStore {
                     .clone_from(&next.ca_certificate_ids);
                 repository.updated_at = now;
             }
-        }
+        });
         state.registries.insert(next.id, next);
         drop(state);
         self.notify(rustryx_core::ports::InvalidationEvent::Reset);

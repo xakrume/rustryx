@@ -4,7 +4,6 @@ import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { resetContent } from '@/features/components/mock-content'
 import { buildRepositories } from '@/mocks/data'
-import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import { resetRepositories } from './mock-state'
 
@@ -14,7 +13,6 @@ configure({ asyncUtilTimeout: 10_000 })
 beforeEach(() => {
   resetRepositories()
   resetContent()
-  serveDeferred('deleteRepository')
 })
 
 async function listLoaded() {

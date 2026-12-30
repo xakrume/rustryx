@@ -1,4 +1,4 @@
-import { configure, screen, waitFor, within } from '@testing-library/react'
+import { configure, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { renderApp } from '@/test/utils'
@@ -18,13 +18,5 @@ describe('pages of deferred operations', () => {
     await user.click(await screen.findByRole('button', { name: 'View privilege nx-all' }))
     const dialog = await screen.findByRole('dialog')
     expect(await within(dialog).findByText('route_not_found')).toBeInTheDocument()
-  })
-
-  it('must_not_switch_a_repository_offline_when_the_node_cannot_change_it', async () => {
-    const user = userEvent.setup()
-    renderApp('/repositories/npm-releases', { user: 'admin' })
-    await user.click(await screen.findByRole('switch', { name: 'Online' }))
-    expect(await screen.findByText('method_not_allowed')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByRole('switch', { name: 'Online' })).toBeChecked())
   })
 })

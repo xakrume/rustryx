@@ -134,6 +134,15 @@ pub(super) async fn grant(
 /// `dev`, `maint`, `padmin`, `other` and `nobody`. `scoped` is the account `nobody` with a token
 /// that may only browse `open-raw`. [`setup`] makes the projects.
 pub(super) async fn node(anonymous: bool) -> Node {
+    node_of(anonymous, None).await
+}
+
+/// [`node`] with one more principal that signs in as `name`.
+pub(super) async fn node_with(anonymous: bool, name: &'static str, who: Principal) -> Node {
+    node_of(anonymous, Some((name, who))).await
+}
+
+async fn node_of(anonymous: bool, extra: Option<(&'static str, Principal)>) -> Node {
     let store = MemStore::with_builtin_roles().with_default_blob_store();
     for (name, kind) in [
         ("open-raw", RepoType::Hosted),
@@ -154,6 +163,7 @@ pub(super) async fn node(anonymous: bool) -> Node {
     let mut scoped = tokens["nobody"].clone();
     scoped.token_scopes = Some(vec!["repo:open-raw:browse".to_owned()]);
     tokens.insert("scoped", scoped);
+    tokens.extend(extra);
     let rbac = Arc::new(authorizer(
         AuthorizerStores {
             roles: Arc::new(store.clone()),

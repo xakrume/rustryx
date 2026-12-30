@@ -100,7 +100,9 @@ use rustryx_api::{
 };
 use rustryx_config::{AppConfig, LockBackendKind, LogFormat, ObservabilityConfig, OtlpProtocol};
 use rustryx_core::ports::{Authenticator, InvalidationBus, LockBackend, RbacChecker};
-use rustryx_db::repos::{PgDownloadStatsRepo, PgProjectAccessRepo, PgProjectRepo, PgQuotaRepo};
+use rustryx_db::repos::{
+    PgCleanupPolicyRepo, PgDownloadStatsRepo, PgProjectAccessRepo, PgProjectRepo, PgQuotaRepo,
+};
 use rustryx_db::{PgLockBackend, PgStore};
 use rustryx_observability::LogFormat as ObsLogFormat;
 use rustryx_observability::{
@@ -445,6 +447,7 @@ fn repository_module(
     repos: &Repos,
     rbac: &Arc<Rbac>,
     base_url: Option<url::Url>,
+    pool: &sqlx::PgPool,
     store_health: &Arc<store_health::StoreHealth>,
 ) -> anyhow::Result<Arc<dyn RouteModule>> {
     Ok(Arc::new(
@@ -460,6 +463,10 @@ fn repository_module(
                 anonymous_enabled: config.auth.anonymous_enabled,
                 upstream: formats::url_policy(&config.upstream)?,
             },
+        )
+        .with_references(
+            Arc::new(PgCleanupPolicyRepo::new(pool.clone())),
+            Arc::clone(&repos.routing_rules),
         )
         .with_blobs(Arc::clone(&repos.blobs))
         .with_store_health(Arc::clone(store_health))
@@ -503,7 +510,7 @@ fn management_modules(
     store_health: &Arc<store_health::StoreHealth>,
 ) -> anyhow::Result<Vec<Arc<dyn RouteModule>>> {
     Ok(vec![
-        repository_module(config, repos, rbac, base_url.clone(), store_health)?,
+        repository_module(config, repos, rbac, base_url.clone(), &pool, store_health)?,
         compat_module(config, repos, rbac, base_url.clone())?,
         Arc::new(browse::BrowseModule::new(
             Arc::clone(&repos.repositories),
@@ -602,6 +609,7 @@ fn compat_module(
         components: Arc::clone(&repos.components),
         assets: Arc::clone(&repos.assets),
         rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
+        audit: Arc::clone(&repos.audit),
         clock: Arc::clone(&repos.clock),
         base_url,
         require_https: config.server.require_https,

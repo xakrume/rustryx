@@ -23,6 +23,7 @@ mod publish;
 mod quota;
 mod rbac;
 mod registries;
+mod repository_edit;
 mod robots;
 mod scans;
 mod security;
