@@ -351,6 +351,8 @@ async fn load_for_change(
 }
 
 #[cfg(test)]
+mod address_tests;
+#[cfg(test)]
 mod audit_tests;
 #[cfg(test)]
 mod edit_tests;
@@ -380,7 +382,7 @@ pub(super) mod tests {
     };
     use rustryx_core::ids::RoleId;
     use rustryx_core::ports::{AuditSink, Authenticator, BlobStoreRepo, Decision, RbacChecker};
-    use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
+    use rustryx_format_core::proxy::ssrf::{HostPattern, UpstreamUrlPolicy};
     use rustryx_testkit::MemStore;
     use serde_json::Value;
     use tower::ServiceExt;
@@ -470,7 +472,10 @@ pub(super) mod tests {
                 base_url: None,
                 require_https: false,
                 anonymous_enabled: false,
-                upstream: UpstreamUrlPolicy::any_public(),
+                upstream: UpstreamUrlPolicy {
+                    http_hosts: vec![HostPattern::Exact("upstream.example".to_owned())],
+                    ..UpstreamUrlPolicy::any_public()
+                },
             },
         )
         .with_references(Arc::new(store.clone()), Arc::new(store.clone()))

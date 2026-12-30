@@ -83,7 +83,7 @@ fn host_of(proxy: &ProxyConfig) -> Option<String> {
     url.host_str().map(str::to_owned)
 }
 
-fn same_auth(before: Option<&UpstreamAuth>, after: Option<&UpstreamAuth>) -> bool {
+pub(super) fn same_auth(before: Option<&UpstreamAuth>, after: Option<&UpstreamAuth>) -> bool {
     match (before, after) {
         (None, None) => true,
         (Some(before), Some(after)) => {

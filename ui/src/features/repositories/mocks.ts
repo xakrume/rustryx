@@ -201,6 +201,22 @@ function misfits(repo: RepositoryWithSettings, patch: RepositoryPatch): Field[] 
     .map(([, field, code]) => ({ field, code, message: `A ${kind} repository does not have it` }))
 }
 
+/** Stored credentials do not follow a proxy to another scheme, host or port. */
+function credentialsLeftBehind(repo: RepositoryWithSettings, patch: RepositoryPatch): Field[] {
+  const url = patch.proxy?.remote_url
+  if (url === undefined || repo.proxy === null || repo.proxy.auth === null) return []
+  const { auth } = patch.proxy ?? {}
+  const settled = auth === null || auth?.password !== undefined
+  if (settled || new URL(url).origin === new URL(repo.proxy.remote_url).origin) return []
+  return [
+    {
+      field: '/proxy/auth/password',
+      code: 'required',
+      message: 'The stored password is not sent to another origin. Enter it again',
+    },
+  ]
+}
+
 function applyPatch(repo: RepositoryWithSettings, patch: RepositoryPatch): RepositoryWithSettings {
   const next: RepositoryWithSettings = { ...repo, updated_at: nowIso() }
   if (patch.write_policy !== undefined) next.write_policy = patch.write_policy
@@ -431,6 +447,8 @@ export const handlers: HttpHandler[] = [
       const rejected = checkRemoteUrl(patch.proxy.remote_url)
       if (rejected) return rejected
     }
+    const leftBehind = credentialsLeftBehind(repo, patch)
+    if (leftBehind.length > 0) return invalid(leftBehind)
     const next = applyPatch(repo, patch)
     replaceRepository(next)
     bumpVersion(next)

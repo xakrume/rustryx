@@ -403,6 +403,39 @@ describe('changing and deleting', () => {
     expect(keep.body.proxy.auth).toEqual({ username: 'z', password_set: false })
   })
 
+  it('must_not_take_the_stored_password_to_another_origin', async () => {
+    const base = 'https://upstream.example.org'
+    const auth = { username: 'x', password: 'y' }
+    const set = await patch('npm-proxy', { proxy: { auth } }, await etagOf('npm-proxy'))
+    const etag = set.headers.get('ETag')!
+    const elsewhere = [
+      'https://other.example.org/npm',
+      `${base}:8443/npm`,
+      'http://upstream.example.org/npm',
+    ]
+    for (const remote_url of elsewhere) {
+      const bare = await patch('npm-proxy', { proxy: { remote_url } }, etag)
+      expect(bare.status).toBe(400)
+      expect(bare.body.error.details.fields[0].field).toBe('/proxy/auth/password')
+      const named = { proxy: { remote_url, auth: { username: 'z' } } }
+      expect((await patch('npm-proxy', named, etag)).status).toBe(400)
+    }
+    const same = await patch('npm-proxy', { proxy: { remote_url: `${base}:443/other` } }, etag)
+    expect(same.body.proxy.auth).toEqual({ username: 'x', password_set: true })
+    const moved = await patch(
+      'npm-proxy',
+      { proxy: { remote_url: elsewhere[0], auth } },
+      same.headers.get('ETag')!,
+    )
+    expect(moved.status).toBe(200)
+    const dropped = await patch(
+      'npm-proxy',
+      { proxy: { remote_url: elsewhere[1], auth: null } },
+      moved.headers.get('ETag')!,
+    )
+    expect(dropped.body.proxy.auth).toBeNull()
+  })
+
   it('refuses to change a field that is fixed at creation, with the same value accepted', async () => {
     const etag = await etagOf('npm-releases')
     const refused = await patch('npm-releases', { name: 'other' }, etag)

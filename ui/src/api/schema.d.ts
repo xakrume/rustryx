@@ -6121,14 +6121,18 @@ export interface components {
             max_concurrent_upstream: number;
         };
         /**
-         * @description Merge patch of proxy settings. `auth: null` removes the credentials; `auth` without `password` keeps the stored password.
+         * @description Merge patch of proxy settings. `auth: null` removes the credentials; `auth` without `password` keeps the stored password. `remote_url` and `auth` of a repository that takes both from a registry cannot change here: 400 `invalid_input` with a field error on each.
          * @example {
          *       "metadata_max_age_secs": 600
          *     }
          */
         ProxyConfigPatch: {
-            /** Format: uri */
+            /**
+             * Format: uri
+             * @description A new origin (scheme, host or effective port) does not take the stored credentials along: the patch then has to carry `auth: null` or `auth` with a `password`, otherwise 400 `invalid_input` with a field error on `/proxy/auth/password`. Another path on the same origin keeps them.
+             */
             remote_url?: string;
+            /** @description Without `password` the stored one stays, which only works for the origin it was stored for (see `remote_url`). */
             auth?: components["schemas"]["UpstreamAuthInput"] | null;
             /** Format: int64 */
             content_max_age_secs?: number;

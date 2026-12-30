@@ -23,11 +23,11 @@ use crate::wiring::mutation_audit::tests::{BrokenSink, unavailable};
 
 const LIST: &str = "/api/v1/repositories";
 const FILES: &str = "/api/v1/repositories/files";
-const MIRROR: &str = "/api/v1/repositories/mirror";
-const SECRET: &str = "marker-password";
+pub(super) const MIRROR: &str = "/api/v1/repositories/mirror";
+pub(super) const SECRET: &str = "marker-password";
 
 /// The hosted `files`, the proxy `mirror` and the group `all` of both, made through the API.
-async fn node() -> (MemStore, Router) {
+pub(super) async fn node() -> (MemStore, Router) {
     let store = MemStore::with_builtin_roles().with_default_blob_store();
     let app = router_over(&store);
     for body in [
@@ -54,19 +54,19 @@ async fn create(app: &Router, mut body: Value) -> Answer {
 }
 
 /// Sends the patch with the current tag.
-async fn patch(app: &Router, uri: &str, body: Value) -> Answer {
+pub(super) async fn patch(app: &Router, uri: &str, body: Value) -> Answer {
     let tag = send(app, "GET", uri, None, None).await.etag.expect("tag");
     send(app, "PATCH", uri, Some(&tag), Some(&body)).await
 }
 
-async fn stored(store: &MemStore, name: &str) -> Repository {
+pub(super) async fn stored(store: &MemStore, name: &str) -> Repository {
     let name = RepoName::parse(name).expect("name");
     let found = RepositoryRepo::get_by_name(store, &name).await;
     found.expect("read").expect("repository")
 }
 
 /// The pointers of `details.fields`.
-fn fields(answer: &Answer) -> Vec<&str> {
+pub(super) fn fields(answer: &Answer) -> Vec<&str> {
     answer.body["error"]["details"]["fields"]
         .as_array()
         .into_iter()

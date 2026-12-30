@@ -8,10 +8,13 @@
 use http::StatusCode;
 use rustryx_api::{ApiError, ErrorDetails, FieldError};
 use rustryx_core::model::{GroupConfig, ProxyConfig, RepoType, Repository};
+use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use url::Url;
 
 use super::RepoApi;
+use super::changes::same_auth;
 use super::fields::{Faults, ProxyNumber, auth_of, check_quota, check_upstream, invalid};
 
 /// `current` with the patch applied. The members of a group are judged by the store, in the
@@ -52,14 +55,61 @@ pub(super) async fn merged(
             .await?;
     }
     faults.into_result()?;
-    // Only a new address is checked: a form that sends the stored one along with another change
-    // does not fail over a policy that became stricter since.
-    if let Some(proxy) = &next.proxy
-        && current.proxy.as_ref().map(|old| &old.remote_url) != Some(&proxy.remote_url)
-    {
-        check_upstream(&api.upstream, &proxy.remote_url)?;
+    if let (Some(stored), Some(next)) = (&current.proxy, &next.proxy) {
+        let new_password = body.pointer("/proxy/auth/password").is_some();
+        check_address(&api.upstream, stored, next, new_password)?;
     }
     Ok(next)
+}
+
+/// The rules that concern the address and the credentials together, so they are judged on the
+/// result of the merge.
+fn check_address(
+    policy: &UpstreamUrlPolicy,
+    stored: &ProxyConfig,
+    next: &ProxyConfig,
+    new_password: bool,
+) -> Result<(), ApiError> {
+    if stored.registry_id.is_some() {
+        unchanged_registry(stored, next)?;
+    }
+    // Only a new address is checked: a form that sends the stored one along with another change
+    // does not fail over a policy that became stricter since.
+    if next.remote_url == stored.remote_url {
+        return Ok(());
+    }
+    check_upstream(policy, &next.remote_url)?;
+    let mut faults = Faults::default();
+    // Otherwise an administrator who does not know the password could point the proxy at a host
+    // of their own and be sent it.
+    if next.auth.is_some() && !new_password && !same_origin(&stored.remote_url, &next.remote_url) {
+        let message = "The stored password is not sent to another origin. Enter it again";
+        faults.add("/proxy/auth/password", "required", message);
+    }
+    faults.into_result()
+}
+
+/// The next edit of the registry writes the address and the credentials of its proxies again, so
+/// a value of their own would be lost without a word.
+fn unchanged_registry(stored: &ProxyConfig, next: &ProxyConfig) -> Result<(), ApiError> {
+    let mut faults = Faults::default();
+    let message = "The registry of the repository sets it";
+    if next.remote_url != stored.remote_url {
+        faults.add("/proxy/remote_url", "set_by_registry", message);
+    }
+    if !same_auth(stored.auth.as_ref(), next.auth.as_ref()) {
+        faults.add("/proxy/auth", "set_by_registry", message);
+    }
+    faults.into_result()
+}
+
+/// Whether both have the same scheme, host and effective port. An address that is no URL has no
+/// origin to share.
+fn same_origin(stored: &str, next: &str) -> bool {
+    match (Url::parse(stored), Url::parse(next)) {
+        (Ok(stored), Ok(next)) => stored.origin() == next.origin(),
+        _ => false,
+    }
 }
 
 /// 400 `immutable_field` when the patch asks for another name, format, type or blob store.
