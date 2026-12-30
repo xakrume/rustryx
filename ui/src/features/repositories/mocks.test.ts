@@ -60,11 +60,7 @@ beforeEach(() => {
   server.use(...handlers)
   resetRepositories()
   resetContent()
-  serveDeferred(
-    'invalidateRepositoryCache',
-    'setRepositoryBlocked',
-    'checkProxyUpstream',
-  )
+  serveDeferred('invalidateRepositoryCache', 'setRepositoryBlocked', 'checkProxyUpstream')
 })
 
 describe('repository list and detail', () => {
@@ -371,7 +367,6 @@ describe('changing and deleting', () => {
     const result = await patch(
       'npm-proxy',
       {
-        write_policy: 'allow',
         allow_anonymous: false,
         quota_bytes: null,
         cleanup_policy_ids: ['0192f6c4-5a1e-7000-8000-00000000006f'],
@@ -485,6 +480,9 @@ describe('changing and deleting', () => {
       '/proxy',
       '/routing_rule_id',
     ])
+    const proxy = await patch('npm-proxy', { write_policy: 'allow' }, await etagOf('npm-proxy'))
+    expect(proxy.status).toBe(400)
+    expect(nth(proxy.body.error.details.fields, 0).field).toBe('/write_policy')
   })
 
   it('refuses a bad remote URL on a patch and an unknown repository, and a developer', async () => {
