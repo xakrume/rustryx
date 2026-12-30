@@ -18,12 +18,15 @@ use rustryx_api::{
 use rustryx_core::Secret;
 use rustryx_core::identity::Principal;
 use rustryx_core::names::RepoName;
-use rustryx_format_core::{ClientInfo, RequestHead, RequestLabels as FormatLabels};
+use rustryx_format_core::{
+    ClientInfo, NormalizedPath, PathRules, RequestHead, RequestLabels as FormatLabels,
+};
+use rustryx_format_oci::parse::OciRoute;
 use rustryx_format_oci::parse::scope::Action;
 use rustryx_format_oci::token::sign_in_again;
 use rustryx_format_oci::{
-    GrantResource, OciError, OciErrorCode, RegistryTokenClaims, TokenRequest, bearer_challenge,
-    catalog_response, challenge_scope, ping_challenge, ping_ok, token_response,
+    OciError, OciErrorCode, TokenRequest, bearer_challenge, catalog_response, challenge_scope,
+    ping_challenge, ping_ok, token_response,
 };
 
 use super::{ArtifactState, base_url, metric_labels, sensitive_authorization};
@@ -146,19 +149,30 @@ pub(super) async fn repository(
     // The access log names the repository here as on `/repository/...`: an anonymous pull is
     // one of the reads it must show.
     record_repo(raw_name);
+    // The engine decodes the path once and parses the route from the end. The grant check
+    // has to see that same image, or a pull token can reach a write by encoding `blobs`.
+    let image = addressed_image(image_path);
+    let mut query = parts.uri.query().map(str::to_owned);
     if let Some(token) = bearer(&parts.headers)
         && let Ok(claims) = state.tokens.verify(token)
     {
-        let action = required_action(&parts.method);
-        if let Some(image) = image_name(image_path) {
-            let docker_name = format!("{raw_name}/{image}");
-            if !claims.permits(&docker_name, action) {
-                let scope = challenge_scope(raw_name, &image, &parts.method);
-                return insufficient(state, &parts.headers, &scope);
-            }
-        } else if !grant_covers_repository(&claims, raw_name) {
+        let Some(image) = image.as_deref() else {
             let scope = format!("repository:{raw_name}:pull");
             return insufficient(state, &parts.headers, &scope);
+        };
+        let action = required_action(&parts.method);
+        let docker_name = format!("{raw_name}/{image}");
+        if !claims.permits(&docker_name, action) {
+            let scope = challenge_scope(raw_name, image, &parts.method);
+            return insufficient(state, &parts.headers, &scope);
+        }
+        // A mount reads `from`. Without pull on that name the grant must not link the blob;
+        // the upload then starts as an ordinary session, the same answer as a refused mount.
+        if parts.method == Method::POST
+            && let Some(source) = query.as_deref().and_then(mount_source)
+            && !claims.permits(&source, Action::Pull)
+        {
+            query = query.as_deref().map(without_mount);
         }
     }
     let repository = match state.repositories.get_by_name(&name).await {
@@ -170,8 +184,9 @@ pub(super) async fn repository(
         Ok(url) => url,
         Err(error) => return error.into_response(),
     };
-    let scope =
-        image_name(image_path).map(|image| challenge_scope(raw_name, &image, &parts.method));
+    let scope = image
+        .as_deref()
+        .map(|image| challenge_scope(raw_name, image, &parts.method));
     let user_agent = parts
         .headers
         .get(http::header::USER_AGENT)
@@ -190,7 +205,7 @@ pub(super) async fn repository(
             request_id: current_request_id().map(|id| id.as_str().to_owned()),
             ..ClientInfo::default()
         });
-    if let Some(query) = parts.uri.query() {
+    if let Some(query) = query.as_deref() {
         head = head.with_query(query);
     }
     let mut response = state.engine.serve(Arc::new(repository), head, body).await;
@@ -258,32 +273,48 @@ fn field<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
-/// True when the bearer was issued for an image in this Rustryx repository.
-fn grant_covers_repository(claims: &RegistryTokenClaims, repository: &str) -> bool {
-    claims.access.iter().any(|grant| match &grant.resource {
-        GrantResource::Repository(name) => {
-            name.split('/').next() == Some(repository) && !grant.actions.is_empty()
-        }
-        GrantResource::Catalog => false,
-    })
+/// The image the engine will serve, from the same decode and the same route parse.
+/// `None` when the path does not name an image: a bearer then opens nothing.
+fn addressed_image(image_path: &str) -> Option<String> {
+    let rules = PathRules {
+        max_len: 512,
+        allow_trailing_slash: true,
+        ..PathRules::default()
+    };
+    let raw = if image_path.is_empty() {
+        "v2".to_owned()
+    } else {
+        format!("v2/{image_path}")
+    };
+    let normalized = NormalizedPath::parse_with(&raw, &rules).ok()?;
+    let below = normalized.strip_prefix("v2")?;
+    let route = OciRoute::parse(below.as_str()).ok()?;
+    route.image().map(|name| name.as_str().to_owned())
 }
 
-/// The image path in front of the protocol marker, when the request names one.
-fn image_name(image_path: &str) -> Option<String> {
-    let segments: Vec<&str> = image_path
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .collect();
-    let marker = segments.iter().position(|part| {
-        matches!(
-            *part,
-            "manifests" | "blobs" | "tags" | "referrers" | "uploads"
-        )
-    })?;
-    if marker == 0 {
-        return None;
+/// The `from` of a mount request, when both `mount` and `from` are present.
+fn mount_source(query: &str) -> Option<String> {
+    let mut mount = false;
+    let mut from = None;
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        if key == "mount" {
+            mount = true;
+        } else if key == "from" {
+            from = Some(value.into_owned());
+        }
     }
-    Some(segments[..marker].join("/"))
+    mount.then_some(from).flatten()
+}
+
+/// The query without the mount pair, so the engine starts an ordinary upload.
+fn without_mount(query: &str) -> String {
+    let mut encoded = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        if key != "mount" && key != "from" {
+            encoded.append_pair(&key, &value);
+        }
+    }
+    encoded.finish()
 }
 
 fn required_action(method: &Method) -> Action {

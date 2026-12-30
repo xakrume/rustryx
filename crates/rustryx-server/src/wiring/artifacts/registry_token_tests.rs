@@ -296,3 +296,137 @@ async fn must_not_read_an_unnamed_member_through_the_group_or_a_registry_token()
         .await;
     assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.body);
 }
+
+fn blob_digest(body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let mut hex = String::new();
+    for byte in Sha256::digest(body.as_bytes()) {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    format!("sha256:{hex}")
+}
+
+async fn password_bearer(node: &Node, scope: &str) -> String {
+    let form = format!(
+        "grant_type=password&service=rustryx&username=alice&password={PASSWORD}&scope={scope}"
+    );
+    let issued = node.send("POST", "/v2/token", None, &form).await;
+    assert_eq!(issued.status, StatusCode::OK, "{}", issued.body);
+    issued.body["access_token"]
+        .as_str()
+        .or_else(|| issued.body["token"].as_str())
+        .expect("token")
+        .to_owned()
+}
+
+/// A registry bearer opens only the image and the action it was issued for. The path is
+/// read the way the engine reads it, and a mount needs pull on `from`.
+#[tokio::test]
+async fn must_not_let_a_registry_bearer_exceed_its_grants() {
+    let node = node().await;
+    let vault = repository("vault", RepoFormat::Docker, RepoType::Hosted);
+    RepositoryRepo::create(&node.store, &vault)
+        .await
+        .expect("vault");
+
+    let body = "layer-bytes";
+    let digest = blob_digest(body);
+    let writer = password_bearer(&node, "repository:images/app:pull,push").await;
+    let pushed = node
+        .send(
+            "POST",
+            &format!("/v2/images/app/blobs/uploads/?digest={digest}"),
+            Some(&writer),
+            body,
+        )
+        .await;
+    assert_eq!(pushed.status, StatusCode::CREATED, "{}", pushed.body);
+
+    let pull = password_bearer(&node, "repository:images/app:pull").await;
+    let plain_delete = node
+        .send(
+            "DELETE",
+            &format!("/v2/images/app/blobs/{digest}"),
+            Some(&pull),
+            "",
+        )
+        .await;
+    assert_eq!(plain_delete.status, StatusCode::UNAUTHORIZED);
+
+    for uri in [
+        format!("/v2/images/app/%62lobs/{digest}"),
+        "/v2/images/app/%62lobs/%75ploads/".to_owned(),
+        "/v2/images/other/%62lobs/%75ploads/".to_owned(),
+        "/v2/images/app/manifests/x/blobs/uploads/".to_owned(),
+    ] {
+        let method = if uri.contains(&digest) {
+            "DELETE"
+        } else {
+            "POST"
+        };
+        let reply = node.send(method, &uri, Some(&pull), "").await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    let still = node
+        .send(
+            "GET",
+            &format!("/v2/images/app/blobs/{digest}"),
+            Some(&pull),
+            "",
+        )
+        .await;
+    assert_eq!(still.status, StatusCode::OK, "the layer must stay");
+
+    let vault_writer = password_bearer(&node, "repository:vault/app:pull,push").await;
+    let vault_pushed = node
+        .send(
+            "POST",
+            &format!("/v2/vault/app/blobs/uploads/?digest={digest}"),
+            Some(&vault_writer),
+            body,
+        )
+        .await;
+    assert_eq!(
+        vault_pushed.status,
+        StatusCode::CREATED,
+        "{}",
+        vault_pushed.body
+    );
+
+    let narrow = password_bearer(&node, "repository:images/app:pull,push").await;
+    let other = "vault-only-layer";
+    let other_digest = blob_digest(other);
+    let vault_only = node
+        .send(
+            "POST",
+            &format!("/v2/vault/app/blobs/uploads/?digest={other_digest}"),
+            Some(&vault_writer),
+            other,
+        )
+        .await;
+    assert_eq!(
+        vault_only.status,
+        StatusCode::CREATED,
+        "{}",
+        vault_only.body
+    );
+    let refused = node
+        .send(
+            "POST",
+            &format!("/v2/images/app/blobs/uploads/?mount={other_digest}&from=vault/app"),
+            Some(&narrow),
+            "",
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::ACCEPTED, "{}", refused.body);
+    let hidden = node
+        .send(
+            "GET",
+            &format!("/v2/images/app/blobs/{other_digest}"),
+            Some(&narrow),
+            "",
+        )
+        .await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{}", hidden.body);
+}

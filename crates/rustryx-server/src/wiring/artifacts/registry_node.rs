@@ -271,7 +271,8 @@ impl Node {
             .uri(uri)
             .extension(ConnectInfo(self.peer))
             .header("host", "node.test")
-            .header("content-type", "application/x-www-form-urlencoded");
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("content-length", form.len().to_string());
         if let Some(authorization) = authorization {
             request = request.header("authorization", authorization);
         }
