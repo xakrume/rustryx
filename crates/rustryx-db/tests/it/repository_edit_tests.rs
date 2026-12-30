@@ -200,14 +200,10 @@ async fn members_are_judged_when_they_change() {
         matches!(&cycle, Err(RepositoryEditError::Membership(MembershipError::Cycle(m))) if m == &[name("g2")]),
         "{cycle:?}"
     );
-    repositories
-        .create_checked(&group("g3", bs, &["g2"]))
-        .await
-        .unwrap();
-    repositories
-        .create_checked(&group("g4", bs, &["g3"]))
-        .await
-        .unwrap();
+    for (outer, inner) in [("g3", "g2"), ("g4", "g3")] {
+        let nested = group(outer, bs, &[inner]);
+        repositories.create_checked(&nested).await.unwrap();
+    }
     let deep = repositories.create_checked(&group("g5", bs, &["g4"])).await;
     assert!(
         matches!(
