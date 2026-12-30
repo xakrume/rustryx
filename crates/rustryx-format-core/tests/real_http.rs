@@ -32,11 +32,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum_core::body::Body;
 use gzip_fixture::GZIP_HELLO;
-use http::{Method, StatusCode};
+use http::{HeaderMap, Method, StatusCode};
 use rustryx_core::Secret;
 use rustryx_core::model::{Repository, UpstreamAuth};
+use rustryx_format_core::UpstreamError;
+use rustryx_format_core::proxy::probe::UpstreamProbe;
 use rustryx_format_core::proxy::ssrf::{
-    HostAllowlist, HostPattern, HostResolver, UpstreamUrlPolicy,
+    HostAllowlist, HostPattern, HostResolver, UpstreamUrlPolicy, UrlRejection,
 };
 use rustryx_format_core::proxy::upstream::ReqwestClientConfig;
 use support::{World, body_bytes, body_text, header_of, principal};
@@ -256,6 +258,39 @@ async fn must_not_connect_to_loopback_unless_the_policy_allows_it() {
         0,
         "the connection must never have been opened"
     );
+}
+
+/// The probe of a candidate upstream uses the same client: a name is refused for the address it
+/// resolves to, and as a refusal and not as a failed connection, which is what the API reports.
+#[tokio::test]
+async fn must_not_probe_a_name_that_resolves_to_loopback() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let url = format!("http://localhost:{}/", server.address().port());
+    let probe = UpstreamProbe {
+        method: Method::GET,
+        url: url.parse().unwrap(),
+        headers: HeaderMap::new(),
+        credentials: None,
+    };
+    let guarded = World::real_http(policy(false), ReqwestClientConfig::default());
+    let refused = guarded.engine.probe_upstream(&probe).await.unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            UpstreamError::Blocked(UrlRejection::ForbiddenAddress { .. })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(count(&server).await, 0, "no connection was opened");
+
+    let open = World::real_http(policy(true), ReqwestClientConfig::default());
+    let answer = open.engine.probe_upstream(&probe).await.unwrap();
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(count(&server).await, 1);
 }
 
 #[tokio::test]

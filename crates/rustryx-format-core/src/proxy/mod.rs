@@ -16,7 +16,7 @@
 //! Two settings of the repository change the flow, both set by an administrator and both read
 //! from the repository of the request, so they act on every node at once:
 //!
-//! * the **manual block** ([`blocked`]): nothing is sent to the upstream. A cached copy is
+//! * the **manual block** (`blocked`): nothing is sent to the upstream. A cached copy is
 //!   served whatever its age, a remembered 404 stays a 404, and anything else is a 503;
 //! * the **cache reset** ([`freshness`]): a copy written at or before the reset is not fresh
 //!   and a 404 remembered at or before it is forgotten, so the next read asks the upstream.

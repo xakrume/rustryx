@@ -10,7 +10,7 @@
 //! What it shares with proxy traffic is everything that makes an outbound request safe: the URL
 //! policy on the first URL and on every redirect, the client with its guarded resolver and its
 //! connect timeout, and the rule that credentials stay on the origin they were given for
-//! ([`super::redirect`]).
+//! (`proxy::redirect`).
 //!
 //! Probes are few and cheap, and an administrator can start many: a small cap for the whole node
 //! and one time budget for the wait for a slot and the request together keep them that way.
