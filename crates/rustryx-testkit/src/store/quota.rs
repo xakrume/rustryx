@@ -91,13 +91,16 @@ impl QuotaRepo for MemStore {
                 state.project_quotas.insert(id, quota);
             }
             QuotaScope::Repository(id) => {
-                // The repository limit is the phase 1 column `repositories.quota_bytes`, which
-                // has no version, so `expected_version` has nothing to be compared with.
-                let repository = state
+                // The repository limit is the phase 1 column `repositories.quota_bytes`. The
+                // caller read a version of the quota, not of the repository, so
+                // `expected_version` has nothing to be compared with.
+                let mut repository = state
                     .repositories
-                    .get_mut(&id)
+                    .get(&id)
+                    .cloned()
                     .ok_or_else(|| not_found("repository", id))?;
                 repository.quota_bytes = limit_bytes;
+                state.write_repository(repository);
                 state.repository_warn.insert(id, warn_percent);
             }
         }

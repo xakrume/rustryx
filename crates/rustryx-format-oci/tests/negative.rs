@@ -1,7 +1,8 @@
 //! Negative requirements that need the engine: a wrong digest stores nothing, a mount does
 //! not cross into a repository the caller cannot read, a chunk past the blob cap is refused
 //! before it is staged, and an anonymous pull is refused unless the repository flag is on.
-//! A proxy allow list is the other gate: a name it excludes is not fetched.
+//! A proxy allow list is the other gate: a name it excludes is not fetched. A proxy that was
+//! pointed at another upstream takes neither the token of the old one nor its realm along.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,14 +19,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use axum_core::body::Body;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, header};
+use rustryx_core::Secret;
 use rustryx_core::error::{AuthError, BlobError};
 use rustryx_core::identity::{Action, AuthMethod, Principal};
 use rustryx_core::ids::BlobStoreId;
-use rustryx_core::model::{RepoFormat, RepoType, Repository};
+use rustryx_core::model::{RepoFormat, RepoType, Repository, UpstreamAuth};
 use rustryx_core::ports::{
     AssetRepo, BlobStore, Decision, RbacChecker, RepositoryRepo, ResourceRef,
 };
-use rustryx_format_core::testing::FakeUpstream;
+use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
+use rustryx_format_core::testing::{FakeUpstream, RecordedRequest, Reply};
 use rustryx_format_core::{
     BlobStoreRegistry, FormatEngine, FormatRegistry, Limits, Ports, RequestHead,
 };
@@ -164,6 +167,8 @@ impl World {
         let engine = FormatEngine::builder(ports, registry)
             .limits(limits)
             .upstream_client(upstream.clone())
+            // The default policy refuses every host, which would hide a call that must not happen.
+            .url_policy(UpstreamUrlPolicy::any_public())
             .build()
             .expect("engine builds");
         Self {
@@ -573,5 +578,96 @@ async fn must_not_pull_through_a_proxy_outside_the_namespace_allow_list() {
         world.upstream.calls(),
         0,
         "a pattern that does not compile must not open the proxy"
+    );
+}
+
+/// An upstream registry at `https://<name>.example/<name>` that wants a bearer token. The fake
+/// answers by path alone, so every upstream has paths of its own.
+fn registry_with_tokens(upstream: &FakeUpstream, name: &str) {
+    let realm = format!(r#"Bearer realm="https://auth.{name}.example/{name}-token",service="s""#);
+    upstream.route(
+        &format!("/{name}/v2/"),
+        vec![Reply::status(401).header("www-authenticate", &realm)],
+    );
+    let token = format!(r#"{{"token":"{name}-bearer","expires_in":3600}}"#);
+    upstream.route(&format!("/{name}-token"), vec![Reply::ok(token)]);
+    upstream.route(
+        &format!("/{name}/v2/team/app/tags/list"),
+        vec![Reply::ok(r#"{"name":"team/app","tags":["1"]}"#)],
+    );
+}
+
+fn point_at(repository: &mut Repository, name: &str) {
+    let proxy = repository.proxy.as_mut().expect("proxy settings");
+    proxy.remote_url = format!("https://{name}.example/{name}");
+    proxy.auth = Some(UpstreamAuth {
+        username: name.to_owned(),
+        password: Secret::new(format!("{name}-password")),
+    });
+}
+
+async fn list_tags(world: &World, repository: &Repository) {
+    let response = call(
+        world,
+        Arc::new(repository.clone()),
+        Method::GET,
+        "v2/team/app/tags/list",
+        None,
+        user("reader"),
+        HeaderMap::new(),
+        b"",
+    )
+    .await;
+    let (status, _, text) = error_of(response).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+}
+
+fn authorization_at(requests: &[RecordedRequest], path: &str) -> Vec<String> {
+    requests
+        .iter()
+        .filter(|request| request.path == path)
+        .map(|request| {
+            let value = request.headers.get(header::AUTHORIZATION);
+            value.map_or_else(String::new, |v| v.to_str().expect("text").to_owned())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn must_not_use_the_token_or_the_realm_of_the_upstream_a_proxy_had_before() {
+    let world = World::open(FakeRbac::allow_all(), Limits::default());
+    registry_with_tokens(&world.upstream, "old");
+    registry_with_tokens(&world.upstream, "new");
+    let mut repository = world.proxy("docker", &[], false).await.as_ref().clone();
+    point_at(&mut repository, "old");
+    let version = repository.version;
+    let stored = RepositoryRepo::update_checked(&world.store, &repository, version)
+        .await
+        .expect("points at the old upstream");
+
+    // Both caches are warm: the second listing asks for neither a probe nor a token.
+    list_tags(&world, &stored).await;
+    list_tags(&world, &stored).await;
+    assert_eq!(world.upstream.calls_for("/old/v2/"), 1);
+    assert_eq!(world.upstream.calls_for("/old-token"), 1);
+
+    let mut edited = stored.clone();
+    point_at(&mut edited, "new");
+    let moved = RepositoryRepo::update_checked(&world.store, &edited, stored.version)
+        .await
+        .expect("points at the new upstream");
+    let before = world.upstream.requests().len();
+    list_tags(&world, &moved).await;
+
+    let requests = world.upstream.requests().split_off(before);
+    let paths: Vec<&str> = requests.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["/new/v2/", "/new-token", "/new/v2/team/app/tags/list"],
+        "the new upstream is probed and asked for a token, the old one is left alone"
+    );
+    assert_eq!(
+        authorization_at(&requests, "/new/v2/team/app/tags/list"),
+        ["Bearer new-bearer"]
     );
 }

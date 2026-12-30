@@ -6717,6 +6717,16 @@
    "path": "/api/v1/repositories/{name}"
   },
   {
+   "operationId": "patchRepository",
+   "method": "patch",
+   "path": "/api/v1/repositories/{name}"
+  },
+  {
+   "operationId": "deleteRepository",
+   "method": "delete",
+   "path": "/api/v1/repositories/{name}"
+  },
+  {
    "operationId": "getRepositorySync",
    "method": "get",
    "path": "/api/v1/repositories/{name}/actions/sync"
@@ -7174,18 +7184,6 @@
    "method": "put",
    "path": "/api/v1/anonymous-access/repositories",
    "issue": 63
-  },
-  {
-   "operationId": "patchRepository",
-   "method": "patch",
-   "path": "/api/v1/repositories/{name}",
-   "issue": 59
-  },
-  {
-   "operationId": "deleteRepository",
-   "method": "delete",
-   "path": "/api/v1/repositories/{name}",
-   "issue": 59
   },
   {
    "operationId": "invalidateRepositoryCache",

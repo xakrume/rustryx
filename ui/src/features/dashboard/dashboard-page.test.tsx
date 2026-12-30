@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
-import { answer, FAILED_RUN, FOR_A_DEVELOPER, UNAVAILABLE } from './summary-fixture'
+import { ABANDONED_RUN, answer, FAILED_RUN, FOR_A_DEVELOPER, UNAVAILABLE } from './summary-fixture'
 
 // The first renders of a file are slow when many test files run at once.
 configure({ asyncUtilTimeout: 10_000 })
@@ -133,6 +133,19 @@ describe('dashboard', () => {
       '95',
     )
     expect(main.getByText(/\(95%\)/)).toBeInTheDocument()
+  })
+
+  it('gives each run of the failed list its own status', async () => {
+    renderApp('/', {
+      user: 'admin',
+      overrides: [answer({ failed_tasks: [FAILED_RUN, ABANDONED_RUN] })],
+    })
+    const block = within(await screen.findByRole('region', { name: 'Failed task runs' }))
+    const [failed, abandoned, ...others] = block.getAllByRole('listitem')
+    expect(others).toHaveLength(0)
+    expect(failed).toHaveTextContent('Failed')
+    expect(abandoned).toHaveTextContent('Abandoned')
+    expect(abandoned).not.toHaveTextContent('Failed')
   })
 
   it('must_not_show_a_list_of_failed_runs_when_there_are_none', async () => {

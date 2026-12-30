@@ -917,14 +917,14 @@ export interface paths {
         post?: never;
         /**
          * Delete a repository
-         * @description Blocked with 409 `resource_in_use` while the repository is a member of a group (`details.dependents` lists the groups) and with 409 `repository_not_empty` while it holds components, unless `include_content=true`. Deleting removes component and asset rows; blobs are left to garbage collection (minimum age applies). A second DELETE answers 404, which clients treat as success.
+         * @description Blocked with 409 `resource_in_use` while the repository is a member of a group (`details.dependents` lists the groups) and with 409 `repository_not_empty` while it holds components or, if hosted, uploads that belong to none (`component_count` may then be 0), unless `include_content=true`. A legal hold, an immutable version or a promotion that names the repository blocks the deletion with 409 even then. Deleting removes component and asset rows; blobs are left to garbage collection (minimum age applies). A second DELETE answers 404, which clients treat as success.
          */
         delete: operations["deleteRepository"];
         options?: never;
         head?: never;
         /**
          * Change a repository
-         * @description `application/merge-patch+json`. The change reaches every node on its next request (no cache beyond seconds). 409 `conflict` when the new group membership would form a cycle.
+         * @description `application/merge-patch+json`. The change reaches every node on its next request (no cache beyond seconds). 409 `conflict` when the new group membership would form a cycle or nest deeper than 4 levels.
          */
         patch: operations["patchRepository"];
         trace?: never;
@@ -6121,14 +6121,18 @@ export interface components {
             max_concurrent_upstream: number;
         };
         /**
-         * @description Merge patch of proxy settings. `auth: null` removes the credentials; `auth` without `password` keeps the stored password.
+         * @description Merge patch of proxy settings. `auth: null` removes the credentials; `auth` without `password` keeps the stored password. `remote_url` and `auth` of a repository that takes both from a registry cannot change here: 400 `invalid_input` with a field error on each.
          * @example {
          *       "metadata_max_age_secs": 600
          *     }
          */
         ProxyConfigPatch: {
-            /** Format: uri */
+            /**
+             * Format: uri
+             * @description A new origin (scheme, host or effective port) does not take the stored credentials along: the patch then has to carry `auth: null` or `auth` with a `password`, otherwise 400 `invalid_input` with a field error on `/proxy/auth/password`. Another path on the same origin keeps them.
+             */
             remote_url?: string;
+            /** @description Without `password` the stored one stays, which only works for the origin it was stored for (see `remote_url`). */
             auth?: components["schemas"]["UpstreamAuthInput"] | null;
             /** Format: int64 */
             content_max_age_secs?: number;
@@ -7890,8 +7894,11 @@ export interface components {
             /** Format: uuid */
             id: string;
             dry_run: boolean;
-            /** @enum {string} */
-            status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+            /**
+             * @description `skipped`: not run, for example because read only mode is on. `abandoned`: the lease expired (the node died or lost the lock) and the kind cannot resume.
+             * @enum {string}
+             */
+            status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped" | "abandoned";
             /** Format: date-time */
             finished_at: string | null;
             /** Format: int64 */
@@ -8046,8 +8053,11 @@ export interface components {
             policy_name: string | null;
             /** @description A dry run stores the plan and deletes nothing. */
             dry_run: boolean;
-            /** @enum {string} */
-            status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+            /**
+             * @description `skipped`: not run, for example because read only mode is on. `abandoned`: the lease expired (the node died or lost the lock) and the kind cannot resume.
+             * @enum {string}
+             */
+            status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped" | "abandoned";
             /** @enum {string} */
             trigger: "manual" | "schedule" | "api";
             triggered_by: components["schemas"]["UserRef"] | null;
@@ -8414,10 +8424,10 @@ export interface components {
             /** Format: uuid */
             task_id: string;
             /**
-             * @description `aborted`: the run lost its lock or its node died.
+             * @description `skipped`: not run, for example because read only mode is on. `abandoned`: the lease expired (the node died or lost the lock) and the kind cannot resume.
              * @enum {string}
              */
-            status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "aborted";
+            status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped" | "abandoned";
             dry_run: boolean;
             /** @enum {string} */
             trigger: "schedule" | "manual" | "api" | "startup";
@@ -16116,7 +16126,7 @@ export interface operations {
                 /** @description Only dry runs or only real runs. */
                 dry_run?: boolean;
                 /** @description Status. */
-                status?: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+                status?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped" | "abandoned";
             };
             header?: never;
             path?: never;
@@ -16696,7 +16706,7 @@ export interface operations {
                 /** @description Opaque page token: the `next` of the previous page. Valid only with the same filters and sort. */
                 after?: components["parameters"]["After"];
                 /** @description Status. */
-                status?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "aborted";
+                status?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped" | "abandoned";
                 /** @description Started at or after. */
                 from?: string;
                 /** @description Started before. */

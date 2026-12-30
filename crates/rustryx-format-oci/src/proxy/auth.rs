@@ -11,7 +11,9 @@
 //!
 //! Both results are cached: the outcome of the probe per repository (so a hot repository does
 //! not ping the upstream before every pull) and the tokens per `(repository, scope)` for as
-//! long as the upstream says they live, less a safety margin.
+//! long as the upstream says they live, less a safety margin. "Repository" is its id AND its
+//! version there: an edit can point the repository at another upstream, and neither a token
+//! of the old one nor the realm it named may be used after that.
 //!
 //! Where credentials go, and where they must never go: the Basic credentials are sent to the
 //! probe URL and the realm only, by the executor, which sends credentials to the origin of
@@ -29,7 +31,7 @@ use moka::Expiry;
 use moka::future::Cache;
 use rustryx_core::error::UpstreamError as CoreUpstreamError;
 use rustryx_core::ids::RepositoryId;
-use rustryx_core::model::ProxyConfig;
+use rustryx_core::model::{ProxyConfig, Repository};
 use rustryx_format_core::proxy::executor::{CallClass, UpstreamCall};
 use rustryx_format_core::stream::collect_bounded;
 use rustryx_format_core::{FormatContext, FormatError, UpstreamFailureKind};
@@ -65,9 +67,27 @@ enum Probe {
     Bearer(BearerChallenge),
 }
 
+/// One state of the settings of a repository: every edit moves the version, so what was
+/// learned from one upstream is never found under the settings that name another. The entries
+/// of an older version are not looked up again and end by their own lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct SettingsKey {
+    repository: RepositoryId,
+    version: i64,
+}
+
+impl SettingsKey {
+    fn of(repository: &Repository) -> Self {
+        Self {
+            repository: repository.id,
+            version: repository.version,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct TokenKey {
-    repository: RepositoryId,
+    settings: SettingsKey,
     scope: String,
 }
 
@@ -93,7 +113,7 @@ impl Expiry<TokenKey, CachedToken> for TokenExpiry {
 
 /// The caches of probe results and upstream tokens, shared by every proxy repository.
 pub(crate) struct UpstreamTokens {
-    probes: Cache<RepositoryId, Probe>,
+    probes: Cache<SettingsKey, Probe>,
     tokens: Cache<TokenKey, CachedToken>,
     max_token_ttl: Duration,
     token_response_cap: u64,
@@ -130,13 +150,13 @@ impl UpstreamTokens {
         upstream_name: &str,
         refresh: bool,
     ) -> Result<UpstreamAuth, FormatError> {
-        let repository = cx.repository();
+        let settings = SettingsKey::of(cx.repository());
         let config = proxy_config(cx)?;
-        let probe = match self.probes.get(&repository.id).await {
+        let probe = match self.probes.get(&settings).await {
             Some(probe) if !refresh => probe,
             _ => {
                 let probe = probe(cx, config).await?;
-                self.probes.insert(repository.id, probe.clone()).await;
+                self.probes.insert(settings, probe.clone()).await;
                 probe
             }
         };
@@ -145,7 +165,7 @@ impl UpstreamTokens {
         };
         let scope = format!("repository:{upstream_name}:pull");
         let key = TokenKey {
-            repository: repository.id,
+            settings,
             scope: scope.clone(),
         };
         if !refresh && let Some(cached) = self.tokens.get(&key).await {
@@ -157,11 +177,12 @@ impl UpstreamTokens {
     }
 
     /// Forgets what is cached for a repository and name, after the upstream refused a token.
-    pub(crate) async fn forget(&self, repository: RepositoryId, upstream_name: &str) {
-        self.probes.invalidate(&repository).await;
+    pub(crate) async fn forget(&self, repository: &Repository, upstream_name: &str) {
+        let settings = SettingsKey::of(repository);
+        self.probes.invalidate(&settings).await;
         self.tokens
             .invalidate(&TokenKey {
-                repository,
+                settings,
                 scope: format!("repository:{upstream_name}:pull"),
             })
             .await;

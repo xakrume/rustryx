@@ -60,10 +60,11 @@ are never cancelled: cancelling one could leave a tag without an image.
 | `ui` | `npm ci` in `ui/`, then `npm run check` (typecheck, lint, vitest, licences) and `npm run build`; same as `make ui-check` / `make ui-build` | blocking |
 | `architecture` | `easement check` (full on `main`, `--diff origin/main` on pull requests) | blocking |
 | `test` | unit tests and in-process integration tests (nextest under llvm-cov), doc tests, JUnit, Cobertura. Docker/testcontainers tests are excluded | blocking |
-| `test`, coverage step | 80% workspace, 90% for `rustryx-auth`, `rustryx-rbac` and the format parser crates, no drop against main | observation |
+| `test`, coverage step | 80% workspace, 90% for `rustryx-auth`, `rustryx-rbac` and the format parser crates. `rustryx-format-oci` floor 50.3 and `rustryx-format-pypi` floor 84.0 sit below the line-count spread of recent pipelines (oci 2075–2076 of 4113, pypi 5056–5064 of 6007). GitLab runs the gate without a baseline, so the floor is the check that keeps a crate from falling further | blocking |
 | `client-scenarios` | real `mvn`, `npm`, `pip`, `helm`, `dart pub` and `skopeo` against a built node; OCI distribution-spec suite; failed checks saved as an artifact | blocking |
 | `fixtures` | `ci/verify-fixtures.sh`: realm and LDIF behave as README 8.6 needs | blocking |
-| `code-security`, every step | exceptions record, `cargo deny`, deny.toml negative tests, `cargo audit` (high and above), gitleaks, Trivy on `Cargo.lock`, SBOM not empty | observation |
+| `code-security`, `cargo-deny`, `cargo-audit`, `secret-detection` | exceptions record, `cargo deny`, deny.toml negative tests, `cargo audit` (high and above), gitleaks | blocking |
+| `code-security`, the other steps | Trivy on `Cargo.lock`, SBOM not empty | observation |
 | `semgrep` | `p/rust`, only when the repository variable `ENABLE_SEMGREP` is `true` | observation |
 | `build` | the four images, `ci/test-image.sh` on each | blocking |
 | `image-security` | Trivy per digest, component count, SBOM with Rust crates | CRITICAL and a broken scanner block, the rest follows `SECURITY_GATES_ENFORCE` |
@@ -361,7 +362,7 @@ no second, shorter pipeline.
 | `architecture` | lint | `easement check` |
 | `ui` | lint | typecheck, lint, unit tests, production UI build |
 | `test` | test | workspace tests, including Docker integration tests (`RUSTRYX_IT=1`) |
-| `coverage-gate` | test | coverage report (observation until the marker is removed) |
+| `coverage-gate` | test | coverage report |
 | `client-scenarios` | test | real format clients against a built node; failed OCI conformance checks are an artifact |
 | `fixtures` | test | compose fixtures through the runner's container socket |
 | `cargo-audit` | code-security | Rust advisories |

@@ -20,8 +20,11 @@ use rustryx_core::model::{
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::RepositoryRepo;
 use rustryx_core::project::{ProjectName, ProjectVisibility};
+use rustryx_core::repository_edit::{
+    DeletedRepository, RepositoryDelete, RepositoryDeleteError, RepositoryEditError,
+};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -38,12 +41,14 @@ macro_rules! select {
              r.allow_anonymous, r.online, r.quota_bytes, r.cleanup_policy_ids, \
              r.routing_rule_id, r.proxy_config, r.group_config, r.format_config, \
              r.project_id, p.name AS project_name, p.visibility AS project_visibility, \
-             r.created_at, r.updated_at \
+             r.created_at, r.updated_at, r.version \
              FROM repositories r LEFT JOIN projects p ON p.id = r.project_id ",
             $($tail),*
         )
     };
 }
+
+mod edit;
 
 /// Repositories.
 #[derive(Debug, Clone)]
@@ -247,6 +252,7 @@ struct Row {
     project_visibility: Option<String>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
+    version: i64,
 }
 
 impl Row {
@@ -297,6 +303,7 @@ impl Row {
             (Some(_), _, _) => return Err(corrupt("read repository")),
         };
         repository.updated_at = self.updated_at;
+        repository.version = self.version;
         Ok(repository)
     }
 }
@@ -339,39 +346,88 @@ impl PgRepositoryRepo {
     }
 }
 
+/// Inserts the row at version 1. The error is not mapped yet: the callers tell constraints apart
+/// differently.
+async fn insert_row(
+    conn: &mut PgConnection,
+    repository: &Repository,
+    p: &Prepared,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO repositories (id, name, format, repo_type, blob_store_id, write_policy, \
+         allow_anonymous, online, quota_bytes, cleanup_policy_ids, routing_rule_id, \
+         proxy_config, group_config, format_config, created_at, updated_at, project_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+    )
+    .bind(repository.id.as_uuid())
+    .bind(repository.name.as_str())
+    .bind(repository.format.as_str())
+    .bind(repository.repo_type.as_str())
+    .bind(repository.blob_store_id.as_uuid())
+    .bind(write_policy_label(repository.write_policy))
+    .bind(repository.allow_anonymous)
+    .bind(repository.online)
+    .bind(p.quota)
+    .bind(&p.cleanup)
+    .bind(repository.routing_rule_id.map(|id| id.as_uuid()))
+    .bind(&p.proxy)
+    .bind(&p.group)
+    .bind(&repository.format_config)
+    .bind(repository.created_at)
+    .bind(repository.updated_at)
+    .bind(repository.project.as_ref().map(|p| p.id.as_uuid()))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Writes the mutable columns, see [`RepositoryRepo::update`] on this store. Returns the number
+/// of rows that matched.
+async fn update_row(
+    conn: &mut PgConnection,
+    repository: &Repository,
+    p: &Prepared,
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE repositories SET write_policy = $2, allow_anonymous = $3, online = $4, \
+         quota_bytes = $5, cleanup_policy_ids = $6, routing_rule_id = $7, proxy_config = $8, \
+         group_config = $9, format_config = $10, updated_at = $11 \
+         WHERE id = $1 AND name = $12 AND format = $13 AND repo_type = $14 AND blob_store_id = $15",
+    )
+    .bind(repository.id.as_uuid())
+    .bind(write_policy_label(repository.write_policy))
+    .bind(repository.allow_anonymous)
+    .bind(repository.online)
+    .bind(p.quota)
+    .bind(&p.cleanup)
+    .bind(repository.routing_rule_id.map(|id| id.as_uuid()))
+    .bind(&p.proxy)
+    .bind(&p.group)
+    .bind(&repository.format_config)
+    .bind(repository.updated_at)
+    .bind(repository.name.as_str())
+    .bind(repository.format.as_str())
+    .bind(repository.repo_type.as_str())
+    .bind(repository.blob_store_id.as_uuid())
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 #[async_trait]
 impl RepositoryRepo for PgRepositoryRepo {
     /// A repository created with a `project` is attached to it at once; the same trigger
     /// sets `allow_anonymous` from the project visibility whatever the struct says.
     async fn create(&self, repository: &Repository) -> Result<(), StoreError> {
         let p = self.prepare(repository)?;
-        sqlx::query(
-            "INSERT INTO repositories (id, name, format, repo_type, blob_store_id, write_policy, \
-             allow_anonymous, online, quota_bytes, cleanup_policy_ids, routing_rule_id, \
-             proxy_config, group_config, format_config, created_at, updated_at, project_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
-        )
-        .bind(repository.id.as_uuid())
-        .bind(repository.name.as_str())
-        .bind(repository.format.as_str())
-        .bind(repository.repo_type.as_str())
-        .bind(repository.blob_store_id.as_uuid())
-        .bind(write_policy_label(repository.write_policy))
-        .bind(repository.allow_anonymous)
-        .bind(repository.online)
-        .bind(p.quota)
-        .bind(&p.cleanup)
-        .bind(repository.routing_rule_id.map(|id| id.as_uuid()))
-        .bind(&p.proxy)
-        .bind(&p.group)
-        .bind(&repository.format_config)
-        .bind(repository.created_at)
-        .bind(repository.updated_at)
-        .bind(repository.project.as_ref().map(|p| p.id.as_uuid()))
-        .execute(&self.pool)
-        .await
-        .map_err(|e| map_err("create repository", e))?;
-        Ok(())
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| map_err("create repository", e))?;
+        insert_row(&mut conn, repository, &p)
+            .await
+            .map_err(|e| map_err("create repository", e))
     }
 
     async fn get(&self, id: RepositoryId) -> Result<Option<Repository>, StoreError> {
@@ -415,37 +471,21 @@ impl RepositoryRepo for PgRepositoryRepo {
     /// that would orphan the content. `NotFound` when the id does not exist.
     async fn update(&self, repository: &Repository) -> Result<(), StoreError> {
         let p = self.prepare(repository)?;
-        let result = sqlx::query(
-            "UPDATE repositories SET write_policy = $2, allow_anonymous = $3, online = $4, \
-             quota_bytes = $5, cleanup_policy_ids = $6, routing_rule_id = $7, proxy_config = $8, \
-             group_config = $9, format_config = $10, updated_at = $11 \
-             WHERE id = $1 AND name = $12 AND format = $13 AND repo_type = $14 AND blob_store_id = $15",
-        )
-        .bind(repository.id.as_uuid())
-        .bind(write_policy_label(repository.write_policy))
-        .bind(repository.allow_anonymous)
-        .bind(repository.online)
-        .bind(p.quota)
-        .bind(&p.cleanup)
-        .bind(repository.routing_rule_id.map(|id| id.as_uuid()))
-        .bind(&p.proxy)
-        .bind(&p.group)
-        .bind(&repository.format_config)
-        .bind(repository.updated_at)
-        .bind(repository.name.as_str())
-        .bind(repository.format.as_str())
-        .bind(repository.repo_type.as_str())
-        .bind(repository.blob_store_id.as_uuid())
-        .execute(&self.pool)
-        .await
-        .map_err(|e| map_err("update repository", e))?;
-        if result.rows_affected() > 0 {
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| map_err("update repository", e))?;
+        let updated = update_row(&mut conn, repository, &p)
+            .await
+            .map_err(|e| map_err("update repository", e))?;
+        if updated > 0 {
             return Ok(());
         }
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM repositories WHERE id = $1)")
                 .bind(repository.id.as_uuid())
-                .fetch_one(&self.pool)
+                .fetch_one(&mut *conn)
                 .await
                 .map_err(|e| map_err("update repository", e))?;
         if exists {
@@ -486,5 +526,28 @@ impl RepositoryRepo for PgRepositoryRepo {
             return Err(StoreError::NotFound("repository".to_owned()));
         }
         Ok(())
+    }
+
+    async fn create_checked(
+        &self,
+        repository: &Repository,
+    ) -> Result<Repository, RepositoryEditError> {
+        self.create_with_checks(repository).await
+    }
+
+    async fn update_checked(
+        &self,
+        repository: &Repository,
+        expected_version: i64,
+    ) -> Result<Repository, RepositoryEditError> {
+        self.update_with_checks(repository, expected_version).await
+    }
+
+    async fn delete_checked(
+        &self,
+        id: RepositoryId,
+        request: &RepositoryDelete,
+    ) -> Result<DeletedRepository, RepositoryDeleteError> {
+        self.delete_with_checks(id, request).await
     }
 }

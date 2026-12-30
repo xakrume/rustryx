@@ -12,6 +12,9 @@ use rustryx_core::ports::{
     UnreferencedCursor,
 };
 use rustryx_core::project::ProjectVisibility;
+use rustryx_core::repository_edit::{
+    DeletedRepository, RepositoryDelete, RepositoryDeleteError, RepositoryEditError,
+};
 use time::OffsetDateTime;
 
 use super::state::State;
@@ -22,7 +25,7 @@ impl State {
     /// The `repositories_project_sync` trigger: a repository in a project is public exactly
     /// when the project is, whatever the caller wrote, and carries the project as it is now.
     /// A repository outside any project keeps the flag it was given.
-    fn sync_project(&self, repository: &mut Repository) -> Result<(), StoreError> {
+    pub(super) fn sync_project(&self, repository: &mut Repository) -> Result<(), StoreError> {
         let Some(reference) = repository.project.clone() else {
             return Ok(());
         };
@@ -44,7 +47,7 @@ impl State {
     /// The guards that fire when a repository delete cascades: `assets_readonly` and
     /// `components_readonly` (statement level, so they fire even for a repository without
     /// content), then the component and asset guards for every row that would go.
-    fn guard_repository_delete(
+    pub(super) fn guard_repository_delete(
         &self,
         repository: &Repository,
         now: OffsetDateTime,
@@ -84,7 +87,7 @@ impl RepositoryRepo for MemStore {
         }
         let mut stored = repository.clone();
         state.sync_project(&mut stored)?;
-        state.repositories.insert(stored.id, stored);
+        state.write_repository(stored);
         Ok(())
     }
 
@@ -114,11 +117,12 @@ impl RepositoryRepo for MemStore {
         next: &serde_json::Value,
     ) -> Result<bool, StoreError> {
         let mut state = self.tables()?;
-        let stored = state.repositories.get_mut(&id);
-        let Some(repository) = stored.filter(|r| r.format_config == *expected) else {
+        let stored = state.repositories.get(&id).cloned();
+        let Some(mut repository) = stored.filter(|r| r.format_config == *expected) else {
             return Ok(false);
         };
         repository.format_config = next.clone();
+        state.write_repository(repository);
         Ok(true)
     }
 
@@ -152,7 +156,7 @@ impl RepositoryRepo for MemStore {
         next.created_at = created_at;
         next.project = project;
         state.sync_project(&mut next)?;
-        state.repositories.insert(next.id, next);
+        state.write_repository(next);
         Ok(())
     }
 
@@ -172,6 +176,30 @@ impl RepositoryRepo for MemStore {
         state.repositories.remove(&id);
         state.remove_repository_rows(id);
         Ok(())
+    }
+
+    async fn create_checked(
+        &self,
+        repository: &Repository,
+    ) -> Result<Repository, RepositoryEditError> {
+        self.tables()?.create_checked(repository)
+    }
+
+    async fn update_checked(
+        &self,
+        repository: &Repository,
+        expected_version: i64,
+    ) -> Result<Repository, RepositoryEditError> {
+        self.tables()?.update_checked(repository, expected_version)
+    }
+
+    async fn delete_checked(
+        &self,
+        id: RepositoryId,
+        request: &RepositoryDelete,
+    ) -> Result<DeletedRepository, RepositoryDeleteError> {
+        let now = self.now();
+        self.tables()?.delete_checked(id, request, now)
     }
 }
 

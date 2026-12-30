@@ -111,7 +111,7 @@ fn router() -> axum::Router {
     router_over(MemStore::with_builtin_roles().with_default_blob_store())
 }
 
-fn router_over(store: MemStore) -> axum::Router {
+pub(super) fn router_over(store: MemStore) -> axum::Router {
     router_deciding(store, Arc::new(Gate))
 }
 
@@ -120,7 +120,8 @@ fn router_deciding(store: MemStore, rbac: Arc<dyn RbacChecker>) -> axum::Router 
         repositories: Arc::new(store.clone()),
         blob_stores: Arc::new(store.clone()),
         components: Arc::new(store.clone()),
-        assets: Arc::new(store),
+        assets: Arc::new(store.clone()),
+        audit: Arc::new(store.audit_sink()),
         rbac: Arc::clone(&rbac),
         clock: Arc::new(SystemClock),
         base_url: None,
@@ -136,7 +137,7 @@ fn router_deciding(store: MemStore, rbac: Arc<dyn RbacChecker>) -> axum::Router 
     RouterBuilder::new(state).module(Arc::new(module)).build()
 }
 
-async fn call(
+pub(super) async fn call(
     app: &axum::Router,
     method: &str,
     uri: &str,

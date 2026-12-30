@@ -16,12 +16,7 @@ configure({ asyncUtilTimeout: 10_000 })
 beforeEach(() => {
   resetRepositories()
   resetContent()
-  serveDeferred(
-    'patchRepository',
-    'deleteRepository',
-    'invalidateRepositoryCache',
-    'setRepositoryBlocked',
-  )
+  serveDeferred('invalidateRepositoryCache', 'setRepositoryBlocked')
 })
 
 const stored = (name: string) => repositories.find((r) => r.name === name)!
@@ -159,6 +154,27 @@ describe('repository settings', () => {
     await waitFor(() => expect(bodies).toHaveLength(2))
     expect(bodies[1]).toEqual({ proxy: { auth: null } })
     expect(stored('npm-proxy').proxy?.auth).toBeNull()
+  })
+
+  it('asks for the password again when the remote URL moves to another host', async () => {
+    const user = userEvent.setup()
+    const proxy = stored('npm-proxy')
+    repositories.splice(repositories.indexOf(proxy), 1, {
+      ...proxy,
+      proxy: { ...proxy.proxy!, auth: { username: 'reader', password_set: true } },
+    })
+    await open('/repositories/npm-proxy/settings')
+    await user.clear(screen.getByLabelText(/^Remote URL/))
+    await user.type(screen.getByLabelText(/^Remote URL/), 'https://other.example.org/npm')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.getByLabelText('Password')).toBeInvalid())
+    expect(screen.getByText(/not sent to another origin/)).toBeInTheDocument()
+    expect(stored('npm-proxy').proxy?.remote_url).toBe(proxy.proxy!.remote_url)
+
+    await user.type(screen.getByLabelText('Password'), 'typed again')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText('Settings of npm-proxy saved.')
+    expect(stored('npm-proxy').proxy?.remote_url).toBe('https://other.example.org/npm')
   })
 
   it('puts the server field errors on the fields', async () => {

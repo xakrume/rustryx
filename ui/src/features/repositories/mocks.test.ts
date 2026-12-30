@@ -60,13 +60,7 @@ beforeEach(() => {
   server.use(...handlers)
   resetRepositories()
   resetContent()
-  serveDeferred(
-    'patchRepository',
-    'deleteRepository',
-    'invalidateRepositoryCache',
-    'setRepositoryBlocked',
-    'checkProxyUpstream',
-  )
+  serveDeferred('invalidateRepositoryCache', 'setRepositoryBlocked', 'checkProxyUpstream')
 })
 
 describe('repository list and detail', () => {
@@ -109,7 +103,7 @@ describe('repository list and detail', () => {
     expect(hidden.body.error.code).toBe('repository_not_found')
     expect(
       (await call('GET', '/api/v1/repositories/maven-proxy', undefined, null)).headers.get('ETag'),
-    ).toMatch(/^"repo-/)
+    ).toBe('"1"')
   })
 
   it('computes the permissions of the caller on each repository', async () => {
@@ -373,7 +367,6 @@ describe('changing and deleting', () => {
     const result = await patch(
       'npm-proxy',
       {
-        write_policy: 'allow',
         allow_anonymous: false,
         quota_bytes: null,
         cleanup_policy_ids: ['0192f6c4-5a1e-7000-8000-00000000006f'],
@@ -403,6 +396,39 @@ describe('changing and deleting', () => {
       again.headers.get('ETag')!,
     )
     expect(keep.body.proxy.auth).toEqual({ username: 'z', password_set: false })
+  })
+
+  it('must_not_take_the_stored_password_to_another_origin', async () => {
+    const base = 'https://upstream.example.org'
+    const auth = { username: 'x', password: 'y' }
+    const set = await patch('npm-proxy', { proxy: { auth } }, await etagOf('npm-proxy'))
+    const etag = set.headers.get('ETag')!
+    const elsewhere = [
+      'https://other.example.org/npm',
+      `${base}:8443/npm`,
+      'http://upstream.example.org/npm',
+    ]
+    for (const remote_url of elsewhere) {
+      const bare = await patch('npm-proxy', { proxy: { remote_url } }, etag)
+      expect(bare.status).toBe(400)
+      expect(nth(bare.body.error.details.fields, 0).field).toBe('/proxy/auth/password')
+      const named = { proxy: { remote_url, auth: { username: 'z' } } }
+      expect((await patch('npm-proxy', named, etag)).status).toBe(400)
+    }
+    const same = await patch('npm-proxy', { proxy: { remote_url: `${base}:443/other` } }, etag)
+    expect(same.body.proxy.auth).toEqual({ username: 'x', password_set: true })
+    const moved = await patch(
+      'npm-proxy',
+      { proxy: { remote_url: elsewhere[0], auth } },
+      same.headers.get('ETag')!,
+    )
+    expect(moved.status).toBe(200)
+    const dropped = await patch(
+      'npm-proxy',
+      { proxy: { remote_url: elsewhere[1], auth: null } },
+      moved.headers.get('ETag')!,
+    )
+    expect(dropped.body.proxy.auth).toBeNull()
   })
 
   it('refuses to change a field that is fixed at creation, with the same value accepted', async () => {
@@ -442,6 +468,23 @@ describe('changing and deleting', () => {
     ).toBe('conflict')
   })
 
+  it('refuses settings that the type of the repository does not have', async () => {
+    const etag = await etagOf('npm-releases')
+    const refused = await patch(
+      'npm-releases',
+      { proxy: { content_max_age_secs: 1 }, routing_rule_id: 'r1' },
+      etag,
+    )
+    expect(refused.status).toBe(400)
+    expect(refused.body.error.details.fields.map((f: { field: string }) => f.field)).toEqual([
+      '/proxy',
+      '/routing_rule_id',
+    ])
+    const proxy = await patch('npm-proxy', { write_policy: 'allow' }, await etagOf('npm-proxy'))
+    expect(proxy.status).toBe(400)
+    expect(nth(proxy.body.error.details.fields, 0).field).toBe('/write_policy')
+  })
+
   it('refuses a bad remote URL on a patch and an unknown repository, and a developer', async () => {
     const etag = await etagOf('npm-proxy')
     expect(
@@ -472,7 +515,10 @@ describe('changing and deleting', () => {
       (await call('DELETE', '/api/v1/repositories/team-002-pypi?include_content=true')).status,
     ).toBe(204)
     expect((await call('DELETE', '/api/v1/repositories/team-002-pypi')).status).toBe(404)
-    expect((await call('DELETE', '/api/v1/repositories/team-005-raw')).status).toBe(204)
+    const raw = '/api/v1/repositories/team-005-raw'
+    const stale = await call('DELETE', raw, undefined, 'admin', { 'If-Match': '"99"' })
+    expect(stale.status).toBe(412)
+    expect((await call('DELETE', raw)).status).toBe(204)
     expect(
       (await call('DELETE', '/api/v1/repositories/maven-group', undefined, 'alice')).status,
     ).toBe(403)

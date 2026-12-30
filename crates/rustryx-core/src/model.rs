@@ -290,12 +290,20 @@ pub struct Repository {
     /// Last change time.
     #[serde(with = "crate::rfc3339")]
     pub updated_at: OffsetDateTime,
+    /// Moves with every change of the row, whoever makes it. The store owns it: a value a writer
+    /// puts here is not stored.
+    #[serde(default = "first_version")]
+    pub version: i64,
+}
+
+const fn first_version() -> i64 {
+    1
 }
 
 impl Repository {
     /// A repository with `WritePolicy::Allow`, `allow_anonymous` false, `online` true, no
     /// quota, no policies, no routing rule, no proxy or group config, an empty
-    /// `format_config`, no project and both times `now`. Assign the rest as needed.
+    /// `format_config`, no project, both times `now` and version 1. Assign the rest as needed.
     #[must_use]
     pub fn new(
         id: RepositoryId,
@@ -323,6 +331,7 @@ impl Repository {
             project: None,
             created_at: now,
             updated_at: now,
+            version: first_version(),
         }
     }
 }

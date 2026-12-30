@@ -42,7 +42,7 @@ env:
   # Findings below CRITICAL in scans: "false" reports them as warnings, "true"
   # blocks HIGH and above (check-trivy.py --enforce). CRITICAL blocks in both modes.
   # Change it in a PR of its own once the first scan is clean.
-  SECURITY_GATES_ENFORCE: "false"
+  SECURITY_GATES_ENFORCE: "true"
 
 jobs:
   # Values every later job needs, computed once so that build, publish and sign
@@ -228,7 +228,7 @@ jobs:
       # PostgreSQL binaries; RUSTRYX_IT=1 for SeaweedFS, Keycloak, OpenLDAP and real
       # clients). GitLab's test job still runs the full set with RUSTRYX_IT=1.
       # This job does not set RUSTRYX_IT, so a gated test that the filter misses
-      # skips instead of starting a container. Coverage gate stays observation (DSO-17).
+      # skips instead of starting a container. The coverage gate is blocking.
       - name: Unit tests with coverage
         id: llvm_cov
         env:
@@ -267,7 +267,6 @@ jobs:
       - name: Coverage thresholds and regression against main
         id: coverage
         if: steps.llvm_cov.outcome == 'success'
-        continue-on-error: true # OBSERVATION MODE (DSO-17): remove this line to make the coverage gate blocking
         run: |
           python3 ci/coverage-gate.py --baseline coverage-baseline.json \
             --save-summary coverage-current.json --summary "$GITHUB_STEP_SUMMARY" coverage-summary.json
@@ -362,7 +361,6 @@ jobs:
         run: python3 ci/check-exceptions.py
 
       - name: cargo deny (advisories, bans, licenses, sources)
-        continue-on-error: true # OBSERVATION MODE (DSO-17): remove this line to make the gate blocking
         run: |
           set +e
           cargo deny check 2>&1 | tee deny.txt
@@ -375,7 +373,6 @@ jobs:
         run: ci/tests/deny-negative.sh
 
       - name: cargo audit, fail on high and above
-        continue-on-error: true # OBSERVATION MODE (DSO-17): remove this line to make the gate blocking
         run: |
           set +e
           cargo audit --json >audit.json 2>audit.err
@@ -388,7 +385,6 @@ jobs:
           exit "$rc"
 
       - name: Secret detection (gitleaks, history and working tree)
-        continue-on-error: true # OBSERVATION MODE (DSO-17): remove this line to make the gate blocking
         run: |
           set +e
           # Keep scanner output out of the tree until the directory scan finishes.

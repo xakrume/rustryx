@@ -12,10 +12,7 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use http::{HeaderMap, StatusCode};
-use rustryx_api::{
-    AdminGrant, ApiError, ApiJson, ApiPath, ApiQuery, Authorized, RequestPrincipal, Requires,
-    RouteModule, RouteSet,
-};
+use rustryx_api::{ApiError, ApiPath, ApiQuery, RequestPrincipal, Requires, RouteModule, RouteSet};
 use rustryx_core::error::StoreError;
 use rustryx_core::identity::Principal;
 use rustryx_core::ids::RepositoryId;
@@ -24,8 +21,8 @@ use rustryx_core::model::{
 };
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AssetRepo, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, PageRequest, RbacChecker,
-    RepositoryRepo,
+    AssetRepo, AuditSink, BlobStoreRepo, Clock, ComponentFilter, ComponentRepo, PageRequest,
+    RbacChecker, RepositoryRepo,
 };
 use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
 use serde::Deserialize;
@@ -34,6 +31,8 @@ use url::Url;
 
 use super::component_listing::{ComponentBudget, ComponentListing, Scope, Unlisted};
 use super::visibility::{Sight, sight, sights};
+
+mod changes;
 
 /// What the compatibility routes need besides the HTTP settings.
 pub struct CompatDeps {
@@ -47,6 +46,8 @@ pub struct CompatDeps {
     pub assets: Arc<dyn AssetRepo>,
     /// Authorization.
     pub rbac: Arc<dyn RbacChecker>,
+    /// Audit log, behind the scrubber.
+    pub audit: Arc<dyn AuditSink>,
     /// Clock for new rows.
     pub clock: Arc<dyn Clock>,
     /// `server.base_url`.
@@ -73,6 +74,7 @@ impl CompatModule {
                 components: deps.components,
                 assets: deps.assets,
                 rbac: deps.rbac,
+                audit: deps.audit,
                 clock: deps.clock,
                 base_url: deps.base_url,
                 fallback_scheme: super::public_url::fallback_scheme(deps.require_https),
@@ -120,12 +122,12 @@ impl RouteModule for CompatModule {
             .route(
                 "/service/rest/v1/repositories/{name}",
                 Requires::Admin,
-                delete(delete_repository).with_state(state.clone()),
+                delete(changes::delete_repository).with_state(state.clone()),
             )
             .route(
                 "/service/rest/v1/repositories/{format}/{kind}",
                 Requires::Admin,
-                post(create_repository).with_state(state.clone()),
+                post(changes::create_repository).with_state(state.clone()),
             )
             .route(
                 "/service/rest/v1/search",
@@ -147,6 +149,7 @@ struct CompatApi {
     components: Arc<dyn ComponentRepo>,
     assets: Arc<dyn AssetRepo>,
     rbac: Arc<dyn RbacChecker>,
+    audit: Arc<dyn AuditSink>,
     clock: Arc<dyn Clock>,
     base_url: Option<Url>,
     fallback_scheme: &'static str,
@@ -260,38 +263,6 @@ async fn get_repository(
         .await
         .map_err(|error| CompatFail::Stored(Box::new(error)))?;
     Ok(Json(summary(&repository, &origin, admin)))
-}
-
-async fn delete_repository(
-    State(api): State<CompatApi>,
-    _proof: Authorized<AdminGrant>,
-    ApiPath(path): ApiPath<NamePath>,
-) -> Result<StatusCode, CompatFail> {
-    let name = parse_name(&path.name)?;
-    let Some(repository) = api.repositories.get_by_name(&name).await.map_err(store)? else {
-        return Err(missing());
-    };
-    api.repositories
-        .delete(repository.id)
-        .await
-        .map_err(store)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn create_repository(
-    State(api): State<CompatApi>,
-    _proof: Authorized<AdminGrant>,
-    ApiPath(path): ApiPath<RecipePath>,
-    ApiJson(body): ApiJson<CreateBody>,
-) -> Result<StatusCode, CompatFail> {
-    let repository = build(&api, &path, body).await?;
-    match api.repositories.create(&repository).await {
-        Ok(()) => Ok(StatusCode::CREATED),
-        Err(StoreError::Conflict(_)) => {
-            Err(fail(StatusCode::BAD_REQUEST, "Repository already exists"))
-        }
-        Err(error) => Err(store(error)),
-    }
 }
 
 async fn search(
@@ -652,5 +623,7 @@ fn store(error: StoreError) -> CompatFail {
     CompatFail::Stored(Box::new(ApiError::from(error)))
 }
 
+#[cfg(test)]
+mod changes_tests;
 #[cfg(test)]
 mod tests;

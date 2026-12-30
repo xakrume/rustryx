@@ -61,9 +61,9 @@ export function TaskRunPage({ taskId, runId }: { taskId: string; runId: string }
               {t('tasks.run.errorDetail', { code: run.error_code ?? 'unknown' })}
             </Alert>
           ) : null}
-          {run.status === 'aborted' ? (
-            <Alert variant="warning" title={t('tasks.run.abortedTitle')}>
-              {t('tasks.run.abortedDetail')}
+          {run.status === 'abandoned' ? (
+            <Alert variant="warning" title={t('tasks.run.abandonedTitle')}>
+              {t('tasks.run.abandonedDetail')}
             </Alert>
           ) : null}
           {active ? (

@@ -305,6 +305,7 @@ const POINTERS: Readonly<Record<string, keyof RepositoryFormValues>> = {
   '/cleanup_policy_ids': 'cleanup_policy_ids',
   '/routing_rule_id': 'routing_rule_id',
   '/proxy/remote_url': 'remote_url',
+  '/proxy/auth': 'auth_username',
   '/proxy/auth/username': 'auth_username',
   '/proxy/auth/password': 'auth_password',
   '/proxy/content_max_age_secs': 'content_max_age_secs',

@@ -362,6 +362,7 @@ fn router(
         components: shared(),
         assets: Arc::new(files),
         rbac: Arc::clone(&rbac),
+        audit: Arc::new(store.audit_sink()),
         clock: Arc::new(SystemClock),
         base_url: None,
         require_https: false,

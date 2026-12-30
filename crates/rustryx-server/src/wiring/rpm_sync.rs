@@ -312,11 +312,12 @@ async fn filter_put(
     Path(name): Path<String>,
     Json(body): Json<SyncFilterBody>,
 ) -> Result<Json<SyncFilterBody>, ApiError> {
-    let mut repository = load_syncable(&api, &name).await?;
+    let id = load_syncable(&api, &name).await?.id;
     let include = clean_patterns(&body.include)?;
     let exclude = clean_patterns(&body.exclude)?;
-    write_patterns(&mut repository.format_config, &include, &exclude);
-    api.repositories.update(&repository).await?;
+    if !exclusion::replace_filter(api.repositories.as_ref(), id, &include, &exclude).await? {
+        return Err(ApiError::route_not_found());
+    }
     Ok(Json(SyncFilterBody { include, exclude }))
 }
 
