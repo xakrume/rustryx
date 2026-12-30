@@ -408,6 +408,7 @@ fn compat(store: &MemStore, rbac: &Arc<dyn RbacChecker>) -> CompatModule {
         components: shared(),
         assets: shared(),
         rbac: Arc::clone(rbac),
+        audit: Arc::new(store.audit_sink()),
         clock: Arc::new(SystemClock),
         base_url: None,
         require_https: false,

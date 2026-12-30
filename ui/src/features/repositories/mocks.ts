@@ -186,6 +186,21 @@ function buildView(body: RepositoryCreate): RepositoryWithSettings {
   }
 }
 
+/** Settings the type of the repository does not have. */
+function misfits(repo: RepositoryWithSettings, patch: RepositoryPatch): Field[] {
+  const kind = repo.repo_type
+  const ruled = (patch.routing_rule_id ?? null) !== null
+  const rules: [present: boolean, field: string, code: string][] = [
+    [patch.write_policy !== undefined && kind !== 'hosted', '/write_policy', 'not_hosted'],
+    [patch.proxy !== undefined && kind !== 'proxy', '/proxy', 'not_proxy'],
+    [patch.group !== undefined && kind !== 'group', '/group', 'not_group'],
+    [ruled && kind === 'hosted', '/routing_rule_id', 'not_proxy'],
+  ]
+  return rules
+    .filter(([present]) => present)
+    .map(([, field, code]) => ({ field, code, message: `A ${kind} repository does not have it` }))
+}
+
 function applyPatch(repo: RepositoryWithSettings, patch: RepositoryPatch): RepositoryWithSettings {
   const next: RepositoryWithSettings = { ...repo, updated_at: nowIso() }
   if (patch.write_policy !== undefined) next.write_policy = patch.write_policy
@@ -374,13 +389,14 @@ export const handlers: HttpHandler[] = [
     await delay(LATENCY_MS)
     const guard = requireSession(request)
     if (guard instanceof Response) return guard
-    if (sessionUser()?.admin !== true) return forbidden()
+    // As on the node: who cannot see the repository learns nothing but 404.
     const repo = findVisible(String(params.name))
     if (repo === undefined) return problem(404, 'repository_not_found', 'Repository not found')
+    if (sessionUser()?.admin !== true) return forbidden()
     const ifMatch = request.headers.get('if-match')
     if (ifMatch === null)
       return problem(428, 'precondition_required', 'The request needs an If-Match header')
-    if (ifMatch === '"stale"' || ifMatch !== etagOf(repo)) {
+    if (ifMatch !== etagOf(repo)) {
       return problem(412, 'precondition_failed', 'The repository was changed by someone else')
     }
     const patch = await readBody<RepositoryPatch & Record<string, unknown>>(request)
@@ -396,6 +412,8 @@ export const handlers: HttpHandler[] = [
         })
       }
     }
+    const unfit = misfits(repo, patch)
+    if (unfit.length > 0) return invalid(unfit)
     if (patch.group !== undefined) {
       const fields = validateGroup(patch.group.members, repo.format, repo.name)
       if (fields.length > 0) return invalid(fields)
@@ -423,9 +441,14 @@ export const handlers: HttpHandler[] = [
     await delay(LATENCY_MS)
     const guard = requireSession(request)
     if (guard instanceof Response) return guard
-    if (sessionUser()?.admin !== true) return forbidden()
+    // As on the node: who cannot see the repository learns nothing but 404.
     const repo = findVisible(String(params.name))
     if (repo === undefined) return problem(404, 'repository_not_found', 'Repository not found')
+    if (sessionUser()?.admin !== true) return forbidden()
+    const ifMatch = request.headers.get('if-match')
+    if (ifMatch !== null && ifMatch !== etagOf(repo)) {
+      return problem(412, 'precondition_failed', 'The repository was changed by someone else')
+    }
     const groups = repositories.filter((r) => r.group?.members.includes(repo.name))
     if (groups.length > 0) {
       return problem(409, 'resource_in_use', 'The repository is a member of a group', {

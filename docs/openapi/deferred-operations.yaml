@@ -129,11 +129,9 @@ deferred:
   - updateLdapProvider
   - verifyLdapProvider
   - updateOidcProvider
-# API-02: repository changed and deleted (5)
+# API-02: cache and upstream of a proxy (3)
 - issue: 59
   operations:
-  - patchRepository
-  - deleteRepository
   - invalidateRepositoryCache
   - setRepositoryBlocked
   - checkProxyUpstream

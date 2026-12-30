@@ -144,6 +144,7 @@ async fn node(base_url: Option<&str>) -> axum::Router {
         components: Arc::new(store.clone()),
         assets: Arc::new(store.clone()),
         rbac: Arc::clone(&checker),
+        audit: Arc::new(store.audit_sink()),
         clock: Arc::new(SystemClock),
         base_url: base_url.clone(),
         require_https: false,

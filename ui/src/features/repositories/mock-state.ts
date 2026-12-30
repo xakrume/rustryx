@@ -61,7 +61,8 @@ export function bumpVersion(repo: RepositoryView): void {
   versions.set(repo.id, versionOf(repo) + 1)
 }
 
-export const etagOf = (repo: RepositoryView): string => `"repo-${repo.id}-v${versionOf(repo)}"`
+/** The version of the row, as the node sends it. */
+export const etagOf = (repo: RepositoryView): string => `"${versionOf(repo)}"`
 
 const BLOB_STORES: Readonly<Record<string, { name: string; kind: 'local' | 's3' }>> = {
   '0192f6c4-5a1e-7000-8000-000000000029': { name: 'default', kind: 'local' },

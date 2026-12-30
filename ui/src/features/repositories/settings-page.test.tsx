@@ -16,12 +16,7 @@ configure({ asyncUtilTimeout: 10_000 })
 beforeEach(() => {
   resetRepositories()
   resetContent()
-  serveDeferred(
-    'patchRepository',
-    'deleteRepository',
-    'invalidateRepositoryCache',
-    'setRepositoryBlocked',
-  )
+  serveDeferred('invalidateRepositoryCache', 'setRepositoryBlocked')
 })
 
 const stored = (name: string) => repositories.find((r) => r.name === name)!

@@ -61,8 +61,6 @@ beforeEach(() => {
   resetRepositories()
   resetContent()
   serveDeferred(
-    'patchRepository',
-    'deleteRepository',
     'invalidateRepositoryCache',
     'setRepositoryBlocked',
     'checkProxyUpstream',
@@ -109,7 +107,7 @@ describe('repository list and detail', () => {
     expect(hidden.body.error.code).toBe('repository_not_found')
     expect(
       (await call('GET', '/api/v1/repositories/maven-proxy', undefined, null)).headers.get('ETag'),
-    ).toMatch(/^"repo-/)
+    ).toBe('"1"')
   })
 
   it('computes the permissions of the caller on each repository', async () => {
@@ -442,6 +440,20 @@ describe('changing and deleting', () => {
     ).toBe('conflict')
   })
 
+  it('refuses settings that the type of the repository does not have', async () => {
+    const etag = await etagOf('npm-releases')
+    const refused = await patch(
+      'npm-releases',
+      { proxy: { content_max_age_secs: 1 }, routing_rule_id: 'r1' },
+      etag,
+    )
+    expect(refused.status).toBe(400)
+    expect(refused.body.error.details.fields.map((f: { field: string }) => f.field)).toEqual([
+      '/proxy',
+      '/routing_rule_id',
+    ])
+  })
+
   it('refuses a bad remote URL on a patch and an unknown repository, and a developer', async () => {
     const etag = await etagOf('npm-proxy')
     expect(
@@ -472,7 +484,10 @@ describe('changing and deleting', () => {
       (await call('DELETE', '/api/v1/repositories/team-002-pypi?include_content=true')).status,
     ).toBe(204)
     expect((await call('DELETE', '/api/v1/repositories/team-002-pypi')).status).toBe(404)
-    expect((await call('DELETE', '/api/v1/repositories/team-005-raw')).status).toBe(204)
+    const raw = '/api/v1/repositories/team-005-raw'
+    const stale = await call('DELETE', raw, undefined, 'admin', { 'If-Match': '"99"' })
+    expect(stale.status).toBe(412)
+    expect((await call('DELETE', raw)).status).toBe(204)
     expect(
       (await call('DELETE', '/api/v1/repositories/maven-group', undefined, 'alice')).status,
     ).toBe(403)

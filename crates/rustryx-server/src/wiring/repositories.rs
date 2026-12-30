@@ -1,46 +1,53 @@
 //! `/api/v1/repositories` and `GET /api/v1/blob-stores`.
 //!
-//! The list omits a repository of which the caller may browse nothing. Creating one needs
-//! `nx-admin`. A taken name is `409 already_exists`. An unknown blob store, a
-//! missing member or a member of another format is `400`, never `404`.
+//! The list omits a repository of which the caller may browse nothing. Creating, changing and
+//! deleting one needs `nx-admin`. The routes that change one are open to every caller and check
+//! that themselves, because a caller who cannot see the repository gets the 404 of an unknown
+//! name and not 403.
 
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::header::{ETAG, LOCATION};
+use axum::http::header::ETAG;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use http::HeaderMap;
-use rustryx_api::{
-    AdminGrant, ApiError, ApiJson, ApiPath, ApiQuery, Authorized, RequestPrincipal, Requires,
-    RouteModule, RouteSet,
-};
-use rustryx_core::error::StoreError;
+use http::{HeaderMap, HeaderValue, StatusCode};
+use rustryx_api::{ApiError, ApiPath, ApiQuery, RequestPrincipal, Requires, RouteModule, RouteSet};
 use rustryx_core::identity::Principal;
-use rustryx_core::ids::{BlobStoreId, RepositoryId};
-use rustryx_core::model::{
-    GroupConfig, ProxyConfig, RepoFormat, RepoType, Repository, WritePolicy,
-};
+use rustryx_core::model::{RepoFormat, RepoType, Repository};
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{
-    AuditSink, BlobRepo, BlobStoreRepo, Clock, ComponentRepo, RbacChecker, RepositoryRepo, ScanRepo,
+    AuditSink, BlobRepo, BlobStoreRepo, CleanupPolicyRepo, Clock, ComponentRepo, RbacChecker,
+    RepositoryRepo, RoutingRuleRepo, ScanRepo,
 };
 use rustryx_format_core::proxy::ssrf::UpstreamUrlPolicy;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::mutation_audit::{AuditedCaller, Change};
+use super::if_match;
 use super::store_health::StoreHealth;
-use super::visibility::{Sight, sight};
+use super::visibility::{Sight, require_admin, sight};
 
+pub(super) mod changes;
+mod create;
+mod fields;
 mod listing;
+mod merge;
 mod numbers;
+mod patch;
+pub(super) mod refusal;
+mod remove;
 mod stores;
 mod view;
 
+use fields::References;
 use numbers::Counted;
 pub(super) use view::{RepositoryView, RepositoryViews};
+
+/// Why the route table does not refuse the callers of PATCH and DELETE itself.
+const CHANGE_REASON: &str =
+    "needs nx-admin; the handler asks, so a caller who cannot see the repository gets 404";
 
 /// Public URL and upstream rules the repository routes need.
 pub struct RepoHttp {
@@ -86,6 +93,7 @@ impl RepositoriesModule {
                 audit,
                 clock,
                 upstream: http.upstream,
+                references: References::default(),
                 scans: None,
                 blobs: None,
                 components: None,
@@ -98,6 +106,21 @@ impl RepositoriesModule {
     #[must_use]
     pub fn with_blobs(mut self, blobs: Arc<dyn BlobRepo>) -> Self {
         self.state.blobs = Some(blobs);
+        self
+    }
+
+    /// The objects a repository refers to by id. Without them no such id is known, so the routes
+    /// refuse every one, and the composition root always passes them.
+    #[must_use]
+    pub fn with_references(
+        mut self,
+        cleanup_policies: Arc<dyn CleanupPolicyRepo>,
+        routing_rules: Arc<dyn RoutingRuleRepo>,
+    ) -> Self {
+        self.state.references = References {
+            cleanup_policies: Some(cleanup_policies),
+            routing_rules: Some(routing_rules),
+        };
         self
     }
 
@@ -146,12 +169,19 @@ impl RouteModule for RepositoriesModule {
             .route(
                 "/api/v1/repositories",
                 Requires::Admin,
-                post(create).with_state(state.clone()),
+                post(create::create).with_state(state.clone()),
             )
             .route(
                 "/api/v1/repositories/{name}",
                 Requires::Public,
                 get(get_one).with_state(state.clone()),
+            )
+            .route(
+                "/api/v1/repositories/{name}",
+                Requires::Delegated(CHANGE_REASON),
+                axum::routing::patch(patch::patch)
+                    .delete(remove::remove)
+                    .with_state(state.clone()),
             );
         stores::mount(routes, state)
     }
@@ -165,6 +195,7 @@ struct RepoApi {
     audit: Arc<dyn AuditSink>,
     clock: Arc<dyn Clock>,
     upstream: UpstreamUrlPolicy,
+    references: References,
     scans: Option<Arc<dyn ScanRepo>>,
     blobs: Option<Arc<dyn BlobRepo>>,
     components: Option<Arc<dyn ComponentRepo>>,
@@ -193,50 +224,6 @@ struct ListQuery {
     kind: Option<String>,
     #[serde(default)]
     blob_store: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CreateBody {
-    name: RepoName,
-    format: RepoFormat,
-    repo_type: RepoType,
-    blob_store_id: BlobStoreId,
-    #[serde(default)]
-    write_policy: Option<WritePolicy>,
-    #[serde(default)]
-    allow_anonymous: bool,
-    #[serde(default = "yes")]
-    online: bool,
-    #[serde(default)]
-    quota_bytes: Option<u64>,
-    #[serde(default)]
-    format_config: serde_json::Value,
-    #[serde(default)]
-    proxy: Option<ProxyBody>,
-    #[serde(default)]
-    group: Option<GroupBody>,
-}
-
-fn yes() -> bool {
-    true
-}
-
-#[derive(Debug, Deserialize)]
-struct ProxyBody {
-    remote_url: String,
-    #[serde(default)]
-    content_max_age_secs: Option<u64>,
-    #[serde(default)]
-    metadata_max_age_secs: Option<u64>,
-    #[serde(default)]
-    negative_cache_ttl_secs: Option<u64>,
-    #[serde(default)]
-    max_concurrent_upstream: Option<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GroupBody {
-    members: Vec<RepoName>,
 }
 
 #[derive(Serialize)]
@@ -292,51 +279,7 @@ async fn get_one(
         .views
         .view(&principal, &repository, sight, &origin, numbers)
         .await?;
-    let mut response = Json(body).into_response();
-    let etag = format!("\"{}\"", repository.updated_at.unix_timestamp());
-    if let Ok(value) = http::HeaderValue::from_str(&etag) {
-        response.headers_mut().insert(ETAG, value);
-    }
-    Ok(response)
-}
-
-async fn create(
-    State(api): State<RepoApi>,
-    _proof: Authorized<AdminGrant>,
-    caller: AuditedCaller,
-    headers: HeaderMap,
-    ApiJson(body): ApiJson<CreateBody>,
-) -> Result<Response, ApiError> {
-    // The address is checked before anything is written: an invalid `Host` creates nothing.
-    let origin = api.views.public_origin(&headers)?;
-    let repository = build(&api, body).await?;
-    match api.repositories.create(&repository).await {
-        Ok(()) => {}
-        Err(StoreError::Conflict(_)) => {
-            return Err(ApiError::new(
-                http::StatusCode::CONFLICT,
-                "already_exists",
-                "A repository with this name already exists",
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    }
-    let change = Change::repository_created(&repository);
-    caller
-        .record(api.audit.as_ref(), api.clock.now(), change)
-        .await?;
-    // Only an administrator gets here.
-    let principal = caller.principal();
-    let body = api
-        .views
-        .view(principal, &repository, Sight::Whole, &origin, None)
-        .await?;
-    let mut response = (http::StatusCode::CREATED, Json(body)).into_response();
-    let location = format!("/api/v1/repositories/{}", repository.name);
-    if let Ok(value) = http::HeaderValue::from_str(&location) {
-        response.headers_mut().insert(LOCATION, value);
-    }
-    Ok(response)
+    Ok(tagged(StatusCode::OK, body, repository.version))
 }
 
 fn wants_stats(query: &ListQuery) -> bool {
@@ -383,148 +326,38 @@ async fn load_visible(
     Ok((repository, sight))
 }
 
-async fn build(api: &RepoApi, body: CreateBody) -> Result<Repository, ApiError> {
-    if !body.format_config.is_object() && !body.format_config.is_null() {
-        return Err(invalid("format_config must be an object"));
+/// A repository with its entity tag.
+fn tagged(status: StatusCode, body: RepositoryView, version: i64) -> Response {
+    let mut response = (status, Json(body)).into_response();
+    if let Ok(value) = HeaderValue::from_str(&if_match::version_tag(version)) {
+        response.headers_mut().insert(ETAG, value);
     }
-    if api.blob_stores.get(body.blob_store_id).await?.is_none() {
-        return Err(invalid("Unknown blob store"));
+    response
+}
+
+/// The repository for a caller who changes or deletes it. The order of the refusals keeps the
+/// secret of a hidden repository: who cannot see it learns nothing but 404.
+async fn load_for_change(
+    api: &RepoApi,
+    principal: &Principal,
+    name: &RepoName,
+) -> Result<Repository, ApiError> {
+    if principal.is_anonymous() && !api.views.anonymous_enabled {
+        return Err(ApiError::unauthenticated());
     }
-    let mut repository = Repository::new(
-        RepositoryId::generate(),
-        body.name,
-        body.format,
-        body.repo_type,
-        body.blob_store_id,
-        api.clock.now(),
-    );
-    repository.allow_anonymous = body.allow_anonymous;
-    repository.online = body.online;
-    repository.quota_bytes = body.quota_bytes;
-    if body.format_config.is_object() {
-        repository.format_config = body.format_config;
-    }
-    match body.repo_type {
-        RepoType::Hosted => {
-            hosted(
-                &mut repository,
-                body.write_policy,
-                body.proxy.is_some(),
-                body.group.is_some(),
-            )?;
-        }
-        RepoType::Proxy => {
-            proxy_of(
-                &mut repository,
-                &api.upstream,
-                body.proxy,
-                body.group.is_some(),
-            )?;
-        }
-        RepoType::Group => {
-            group_of(
-                &mut repository,
-                &api.repositories,
-                body.group,
-                body.proxy.is_some(),
-            )
-            .await?;
-        }
-    }
+    let (repository, _) = load_visible(api, principal, name).await?;
+    require_admin(api.views.rbac.as_ref(), principal).await?;
     Ok(repository)
-}
-
-fn hosted(
-    repository: &mut Repository,
-    write_policy: Option<WritePolicy>,
-    has_proxy: bool,
-    has_group: bool,
-) -> Result<(), ApiError> {
-    if has_proxy || has_group {
-        return Err(invalid(
-            "A hosted repository has no proxy or group settings",
-        ));
-    }
-    repository.write_policy = write_policy.unwrap_or(WritePolicy::AllowOnce);
-    Ok(())
-}
-
-fn proxy_of(
-    repository: &mut Repository,
-    policy: &UpstreamUrlPolicy,
-    proxy: Option<ProxyBody>,
-    has_group: bool,
-) -> Result<(), ApiError> {
-    if has_group {
-        return Err(invalid("A proxy repository has no group settings"));
-    }
-    let Some(proxy) = proxy else {
-        return Err(invalid("A proxy repository needs an upstream URL"));
-    };
-    let url = Url::parse(&proxy.remote_url).map_err(|_| rejected())?;
-    if policy.check_url(&url).is_err() {
-        return Err(rejected());
-    }
-    let mut config = ProxyConfig::new(proxy.remote_url);
-    if let Some(value) = proxy.content_max_age_secs {
-        config.content_max_age_secs = value;
-    }
-    if let Some(value) = proxy.metadata_max_age_secs {
-        config.metadata_max_age_secs = value;
-    }
-    if let Some(value) = proxy.negative_cache_ttl_secs {
-        config.negative_cache_ttl_secs = value;
-    }
-    if let Some(value) = proxy.max_concurrent_upstream {
-        config.max_concurrent_upstream = value;
-    }
-    repository.proxy = Some(config);
-    repository.write_policy = WritePolicy::Deny;
-    Ok(())
-}
-
-async fn group_of(
-    repository: &mut Repository,
-    repositories: &Arc<dyn RepositoryRepo>,
-    group: Option<GroupBody>,
-    has_proxy: bool,
-) -> Result<(), ApiError> {
-    if has_proxy {
-        return Err(invalid("A group repository has no proxy settings"));
-    }
-    let Some(group) = group.filter(|group| !group.members.is_empty()) else {
-        return Err(invalid("A group repository needs members"));
-    };
-    for member in &group.members {
-        if member == &repository.name {
-            return Err(invalid("A group cannot contain itself"));
-        }
-        let Some(existing) = repositories.get_by_name(member).await? else {
-            return Err(invalid("A group member does not exist"));
-        };
-        if existing.format != repository.format {
-            return Err(invalid("A group member must use the same format"));
-        }
-    }
-    repository.group = Some(GroupConfig {
-        members: group.members,
-    });
-    repository.write_policy = WritePolicy::Deny;
-    Ok(())
-}
-
-fn invalid(message: &str) -> ApiError {
-    ApiError::bad_request("invalid_input", message)
-}
-
-fn rejected() -> ApiError {
-    ApiError::bad_request("upstream_url_rejected", "The upstream URL is not allowed")
 }
 
 #[cfg(test)]
 mod audit_tests;
 #[cfg(test)]
+mod edit_tests;
+#[cfg(test)]
 mod if_match_tests;
+#[cfg(test)]
+mod remove_tests;
 #[cfg(test)]
 mod sight_tests;
 #[cfg(test)]
@@ -640,6 +473,7 @@ pub(super) mod tests {
                 upstream: UpstreamUrlPolicy::any_public(),
             },
         )
+        .with_references(Arc::new(store.clone()), Arc::new(store.clone()))
         .with_components(Arc::new(store.clone()));
         router_with(Arc::new(module))
     }
