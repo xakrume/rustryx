@@ -153,7 +153,7 @@ async fn must_not_leak_data_through_group_without_member_rights() {
 }
 
 #[tokio::test]
-async fn a_token_scoped_to_the_group_still_reads_a_member() {
+async fn a_token_that_names_the_member_reads_it_through_the_group() {
     let Fixture {
         world,
         internal,
@@ -163,13 +163,37 @@ async fn a_token_scoped_to_the_group_still_reads_a_member() {
     world
         .put(&internal, "lib/a.bin", &principal("alice"), SECRET)
         .await;
-    // A registry bearer is scoped to the repository the client addressed. The
-    // member check must use the caller's rights on the member, not that scope.
     let mut scoped = principal("alice");
-    scoped.token_scopes = Some(vec!["repo:all:read".into(), "repo:all:browse".into()]);
+    scoped.token_scopes = Some(vec![
+        "repo:all:read".into(),
+        "repo:all:browse".into(),
+        "repo:internal:read".into(),
+        "repo:internal:browse".into(),
+    ]);
     let response = world.get(&group, "lib/a.bin", &scoped).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(&body_bytes(response).await[..], SECRET);
+}
+
+#[tokio::test]
+async fn must_not_read_a_member_the_token_does_not_name() {
+    let Fixture {
+        world,
+        internal,
+        group,
+        ..
+    } = fixture().await;
+    world
+        .put(&internal, "lib/a.bin", &principal("alice"), SECRET)
+        .await;
+    let mut scoped = principal("alice");
+    scoped.token_scopes = Some(vec!["repo:all:read".into(), "repo:all:browse".into()]);
+    let direct = world.get(&internal, "lib/a.bin", &scoped).await;
+    assert_ne!(direct.status(), StatusCode::OK);
+    assert!(!body_text(direct).await.contains("internal secret"));
+    let through_group = world.get(&group, "lib/a.bin", &scoped).await;
+    assert_eq!(through_group.status(), StatusCode::NOT_FOUND);
+    assert!(!body_text(through_group).await.contains("internal secret"));
 }
 
 #[tokio::test]

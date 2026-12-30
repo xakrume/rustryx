@@ -22,8 +22,8 @@ use rustryx_format_core::{ClientInfo, RequestHead, RequestLabels as FormatLabels
 use rustryx_format_oci::parse::scope::Action;
 use rustryx_format_oci::token::sign_in_again;
 use rustryx_format_oci::{
-    OciError, OciErrorCode, TokenRequest, bearer_challenge, catalog_response, challenge_scope,
-    ping_challenge, ping_ok, token_response,
+    GrantResource, OciError, OciErrorCode, RegistryTokenClaims, TokenRequest, bearer_challenge,
+    catalog_response, challenge_scope, ping_challenge, ping_ok, token_response,
 };
 
 use super::{ArtifactState, base_url, metric_labels, sensitive_authorization};
@@ -146,14 +146,18 @@ pub(super) async fn repository(
     // The access log names the repository here as on `/repository/...`: an anonymous pull is
     // one of the reads it must show.
     record_repo(raw_name);
-    if let Some(image) = image_name(image_path)
-        && let Some(token) = bearer(&parts.headers)
+    if let Some(token) = bearer(&parts.headers)
         && let Ok(claims) = state.tokens.verify(token)
     {
         let action = required_action(&parts.method);
-        let docker_name = format!("{raw_name}/{image}");
-        if !claims.permits(&docker_name, action) {
-            let scope = challenge_scope(raw_name, &image, &parts.method);
+        if let Some(image) = image_name(image_path) {
+            let docker_name = format!("{raw_name}/{image}");
+            if !claims.permits(&docker_name, action) {
+                let scope = challenge_scope(raw_name, &image, &parts.method);
+                return insufficient(state, &parts.headers, &scope);
+            }
+        } else if !grant_covers_repository(&claims, raw_name) {
+            let scope = format!("repository:{raw_name}:pull");
             return insufficient(state, &parts.headers, &scope);
         }
     }
@@ -252,6 +256,16 @@ fn field<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .iter()
         .find(|(name, _)| name == key)
         .map(|(_, value)| value.as_str())
+}
+
+/// True when the bearer was issued for an image in this Rustryx repository.
+fn grant_covers_repository(claims: &RegistryTokenClaims, repository: &str) -> bool {
+    claims.access.iter().any(|grant| match &grant.resource {
+        GrantResource::Repository(name) => {
+            name.split('/').next() == Some(repository) && !grant.actions.is_empty()
+        }
+        GrantResource::Catalog => false,
+    })
 }
 
 /// The image path in front of the protocol marker, when the request names one.

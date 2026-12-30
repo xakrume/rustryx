@@ -8,9 +8,11 @@ root=$(cd "$here/.." && pwd)
 prefix=${RUSTRYX_CLIENT_PREFIX:-$root/.client-tools}
 mkdir -p "$prefix"
 
-for tool in python jre maven node helm dart skopeo go distribution-spec; do
+for tool in python jre maven node helm dart go distribution-spec; do
   "$here/install-client.sh" "$tool" "$prefix"
 done
+# skopeo comes from the distribution package, not from a third-party binary.
+command -v skopeo >/dev/null || { echo "run-client-scenarios: skopeo is not installed" >&2; exit 1; }
 
 export RUSTRYX_CLIENT_PREFIX="$prefix"
 export PATH="$prefix/bin:$PATH"

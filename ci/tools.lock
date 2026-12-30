@@ -34,8 +34,7 @@ python 3.12.16 x86_64 bcf13b51a5db1de95ae4e72498c0d46f14dd79a7fee55b58cb7f416668
 python 3.12.16 aarch64 71bdb4f0109369e12e46517eaf12b0b665164afa7742845e7bca9344ae66e7ae https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-unknown-linux-gnu-install_only.tar.gz python
 dart 3.14.1 x86_64 759bed01e0aeb50e1a0b0a19474ba5c80c6087ce1d37b3214e475c81a44430e8 https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.1/sdk/dartsdk-linux-x64-release.zip dart-sdk
 dart 3.14.1 aarch64 c6e5581d478ac43ecf7d7028798b1bd10aef509f5e351184c755ec7eeeb1bea9 https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.1/sdk/dartsdk-linux-arm64-release.zip dart-sdk
-skopeo 1.22.4 x86_64 652d0ae75683f5e634feadf11cfe767513a15c57d6171047742ed851d5aff1fe https://github.com/lework/skopeo-binary/releases/download/v1.22.4/skopeo-linux-amd64
-skopeo 1.22.4 aarch64 f1d2c35e4120e598e70ead282050c804c449d098aafe109df79082ed8dc4631c https://github.com/lework/skopeo-binary/releases/download/v1.22.4/skopeo-linux-arm64
+# skopeo is the distribution package installed by the CI job, not a downloaded binary.
 go 1.27.5 x86_64 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 https://go.dev/dl/go1.27.5.linux-amd64.tar.gz go
 go 1.27.5 aarch64 6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb https://go.dev/dl/go1.27.5.linux-arm64.tar.gz go
 distribution-spec 1.1.1 x86_64 c69c7e8d69a56a9264fa5150c5c03cc6f68c29f2db861f9e8a3dda2332d3f2e3 https://github.com/opencontainers/distribution-spec/archive/refs/tags/v1.1.1.tar.gz distribution-spec-1.1.1

@@ -5,6 +5,10 @@ use std::time::Duration;
 
 use http::StatusCode;
 use rustryx_auth::tokens::{TokenSpec, create_token};
+use rustryx_core::model::{GroupConfig, RepoFormat, RepoType};
+use rustryx_core::names::RepoName;
+use rustryx_core::ports::{ComponentRepo, RepositoryRepo};
+use rustryx_testkit::fixtures::repository;
 use time::macros::datetime;
 
 use super::registry_bearer_tests::revoke;
@@ -190,4 +194,105 @@ async fn an_api_token_in_its_last_second_gets_no_bearer() {
     assert_sign_in_again(&reply, "Bearer");
     let reply = node.send("POST", "/v2/token", None, &form).await;
     assert_sign_in_again(&reply, "password grant");
+}
+
+/// A personal token that does not name a member cannot read that member, directly
+/// or through the group, and a registry bearer issued from that token keeps the
+/// same limit. A password login still reads the member through the group.
+#[tokio::test]
+async fn must_not_read_an_unnamed_member_through_the_group_or_a_registry_token() {
+    let node = node().await;
+    let first = repository("first", RepoFormat::Docker, RepoType::Hosted);
+    let secret = repository("secret", RepoFormat::Docker, RepoType::Hosted);
+    let mut group = repository("all", RepoFormat::Docker, RepoType::Group);
+    group.group = Some(GroupConfig {
+        members: vec![
+            RepoName::parse("first").expect("name"),
+            RepoName::parse("secret").expect("name"),
+        ],
+    });
+    for repo in [&first, &secret, &group] {
+        RepositoryRepo::create(&node.store, repo)
+            .await
+            .expect("repository");
+    }
+    ComponentRepo::find_or_create(
+        &node.store,
+        &rustryx_core::model::NewComponent::new(secret.id, RepoFormat::Docker, "app"),
+    )
+    .await
+    .expect("image");
+
+    let mut spec = TokenSpec::new("group-limit");
+    spec.scopes = vec![
+        "repo:all:read".into(),
+        "repo:all:browse".into(),
+        "repo:first:read".into(),
+        "repo:first:browse".into(),
+    ];
+    let token = create_token(&node.store, &node.clock, node.alice.id, spec)
+        .await
+        .expect("API token");
+    let secret_token = token.secret.expose();
+    let direct = node
+        .send("GET", "/v2/secret/app/tags/list", Some(secret_token), "")
+        .await;
+    assert_ne!(direct.status, StatusCode::OK, "{}", direct.body);
+    let through_group = node
+        .send("GET", "/v2/all/app/tags/list", Some(secret_token), "")
+        .await;
+    assert_eq!(
+        through_group.status,
+        StatusCode::NOT_FOUND,
+        "{}",
+        through_group.body
+    );
+
+    let form = format!(
+        "grant_type=password&service=rustryx&username=alice&password={secret_token}\
+         &scope=repository:all/app:pull"
+    );
+    let issued = node.send("POST", "/v2/token", None, &form).await;
+    assert_eq!(issued.status, StatusCode::OK, "{}", issued.body);
+    let bearer = issued.body["access_token"]
+        .as_str()
+        .or_else(|| issued.body["token"].as_str())
+        .expect("token");
+    let bearer_direct = node
+        .send("GET", "/v2/secret/app/tags/list", Some(bearer), "")
+        .await;
+    assert_ne!(
+        bearer_direct.status,
+        StatusCode::OK,
+        "{}",
+        bearer_direct.body
+    );
+    let bearer_group = node
+        .send("GET", "/v2/all/app/tags/list", Some(bearer), "")
+        .await;
+    assert_eq!(
+        bearer_group.status,
+        StatusCode::NOT_FOUND,
+        "{}",
+        bearer_group.body
+    );
+
+    let password_form = "grant_type=password&service=rustryx&username=alice&password=".to_owned()
+        + PASSWORD
+        + "&scope=repository:all/app:pull";
+    let password_issued = node.send("POST", "/v2/token", None, &password_form).await;
+    assert_eq!(
+        password_issued.status,
+        StatusCode::OK,
+        "{}",
+        password_issued.body
+    );
+    let password_bearer = password_issued.body["access_token"]
+        .as_str()
+        .or_else(|| password_issued.body["token"].as_str())
+        .expect("token");
+    let allowed = node
+        .send("GET", "/v2/all/app/tags/list", Some(password_bearer), "")
+        .await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.body);
 }

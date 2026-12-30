@@ -51,8 +51,8 @@ class MissingToolTests(unittest.TestCase):
             "node",
             "python",
             "dart",
-            "skopeo",
             "go",
             "distribution-spec",
         ):
             self.assertRegex(text, rf"(?m)^{tool} ")
+        self.assertNotIn("lework/skopeo-binary", text)

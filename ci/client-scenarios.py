@@ -235,6 +235,8 @@ def start_node(binary: Path, db_url: str, admin_password: str, blob_dir: Path, u
             # Anonymous pull needs the global switch and the repository flag.
             # Create ignores proxy auth, so the OCI upstream is an anonymous repository.
             "RUSTRYX_AUTH_ANONYMOUS_ENABLED": "true",
+            # The conformance suite sends more requests than the default burst.
+            "RUSTRYX_LIMITS_RATE_LIMIT_ENABLED": "false",
         }
     )
     run([str(binary), "migrate"], env=env, timeout=120)
@@ -261,29 +263,29 @@ def npm_tarball(name: str, version: str) -> bytes:
     return buf.getvalue()
 
 
-def helm_chart() -> bytes:
+def helm_chart(name: str = "web", version: str = "1.0.0") -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        chart = b"apiVersion: v2\nname: web\nversion: 1.0.0\n"
-        info = tarfile.TarInfo("web/Chart.yaml")
+        chart = f"apiVersion: v2\nname: {name}\nversion: {version}\n".encode()
+        info = tarfile.TarInfo(f"{name}/Chart.yaml")
         info.size = len(chart)
         tar.addfile(info, io.BytesIO(chart))
     return buf.getvalue()
 
 
-def pypi_wheel() -> bytes:
+def pypi_wheel(dist: str = "demo-pkg", module: str = "demo_pkg") -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr(
-            "demo_pkg-1.0.dist-info/METADATA",
-            "Metadata-Version: 2.1\nName: demo-pkg\nVersion: 1.0\n",
+            f"{module}-1.0.dist-info/METADATA",
+            f"Metadata-Version: 2.1\nName: {dist}\nVersion: 1.0\n",
         )
         zf.writestr(
-            "demo_pkg-1.0.dist-info/WHEEL",
+            f"{module}-1.0.dist-info/WHEEL",
             "Wheel-Version: 1.0\nGenerator: client-scenarios\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         )
-        zf.writestr("demo_pkg/__init__.py", "")
-        zf.writestr("demo_pkg-1.0.dist-info/RECORD", "")
+        zf.writestr(f"{module}/__init__.py", "")
+        zf.writestr(f"{module}-1.0.dist-info/RECORD", "")
     return buf.getvalue()
 
 
@@ -330,7 +332,9 @@ def seed_upstream(base: str) -> None:
 </project>
 """
     tarball = npm_tarball("demo-pkg", "1.0.0")
+    remote_tarball = npm_tarball("remote-pkg", "1.0.0")
     integrity = "sha512-" + base64.b64encode(hashlib.sha512(tarball).digest()).decode()
+    remote_integrity = "sha512-" + base64.b64encode(hashlib.sha512(remote_tarball).digest()).decode()
     packument = {
         "name": "demo-pkg",
         "dist-tags": {"latest": "1.0.0"},
@@ -346,18 +350,35 @@ def seed_upstream(base: str) -> None:
             }
         },
     }
+    remote_packument = {
+        "name": "remote-pkg",
+        "dist-tags": {"latest": "1.0.0"},
+        "versions": {
+            "1.0.0": {
+                "name": "remote-pkg",
+                "version": "1.0.0",
+                "dist": {
+                    "tarball": f"{base}/npm/remote-pkg/-/remote-pkg-1.0.0.tgz",
+                    "shasum": hashlib.sha1(remote_tarball).hexdigest(),
+                    "integrity": remote_integrity,
+                },
+            }
+        },
+    }
     wheel = pypi_wheel()
+    remote_wheel = pypi_wheel("remote-pkg", "remote_pkg")
     chart = helm_chart()
-    digest = hashlib.sha256(chart).hexdigest()
+    remote_chart = helm_chart("upstream", "1.0.0")
+    remote_digest = hashlib.sha256(remote_chart).hexdigest()
     index = (
         "apiVersion: v1\n"
         "entries:\n"
-        "  web:\n"
-        "    - name: web\n"
+        "  upstream:\n"
+        "    - name: upstream\n"
         "      version: 1.0.0\n"
-        f"      digest: {digest}\n"
+        f"      digest: {remote_digest}\n"
         "      urls:\n"
-        "        - charts/web-1.0.0.tgz\n"
+        "        - charts/upstream-1.0.0.tgz\n"
     )
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w:gz") as tar:
@@ -381,22 +402,54 @@ def seed_upstream(base: str) -> None:
         "versions": [],
     }
     listing["versions"] = [listing["latest"]]
+    remote_buf = io.BytesIO()
+    with tarfile.open(fileobj=remote_buf, mode="w:gz") as tar:
+        pubspec = b"name: remote\nversion: 1.0.0\nenvironment:\n  sdk: ^3.0.0\n"
+        info = tarfile.TarInfo("pubspec.yaml")
+        info.size = len(pubspec)
+        tar.addfile(info, io.BytesIO(pubspec))
+    remote_archive = remote_buf.getvalue()
+    remote_listing = {
+        "name": "remote",
+        "latest": {
+            "version": "1.0.0",
+            "archive_url": f"{base}/pub/packages/remote/versions/1.0.0.tar.gz",
+            "archive_sha256": hashlib.sha256(remote_archive).hexdigest(),
+            "pubspec": {
+                "name": "remote",
+                "version": "1.0.0",
+                "environment": {"sdk": "^3.0.0"},
+            },
+        },
+        "versions": [],
+    }
+    remote_listing["versions"] = [remote_listing["latest"]]
     pom_sha1 = hashlib.sha1(pom).hexdigest().encode()
     Upstream.files = {
         "/maven/io/rustryx/it/remote/2.0/remote-2.0.pom": (pom, "text/xml"),
         "/maven/io/rustryx/it/remote/2.0/remote-2.0.pom.sha1": (pom_sha1, "text/plain"),
         "/npm/demo-pkg": (json.dumps(packument).encode(), "application/json"),
         "/npm/demo-pkg/-/demo-pkg-1.0.0.tgz": (tarball, "application/octet-stream"),
+        "/npm/remote-pkg": (json.dumps(remote_packument).encode(), "application/json"),
+        "/npm/remote-pkg/-/remote-pkg-1.0.0.tgz": (remote_tarball, "application/octet-stream"),
         "/pypi/simple/demo-pkg/": (
             b'<html><body><a href="../../packages/demo-pkg/demo_pkg-1.0-py3-none-any.whl">demo_pkg-1.0-py3-none-any.whl</a></body></html>',
             "text/html",
         ),
         "/pypi/packages/demo-pkg/demo_pkg-1.0-py3-none-any.whl": (wheel, "application/octet-stream"),
+        "/pypi/simple/remote-pkg/": (
+            b'<html><body><a href="../../packages/remote-pkg/remote_pkg-1.0-py3-none-any.whl">remote_pkg-1.0-py3-none-any.whl</a></body></html>',
+            "text/html",
+        ),
+        "/pypi/packages/remote-pkg/remote_pkg-1.0-py3-none-any.whl": (remote_wheel, "application/octet-stream"),
         "/helm/index.yaml": (index.encode(), "text/yaml"),
-        "/helm/charts/web-1.0.0.tgz": (chart, "application/gzip"),
+        "/helm/charts/upstream-1.0.0.tgz": (remote_chart, "application/gzip"),
         "/pub/api/packages/demo": (json.dumps(listing).encode(), "application/vnd.pub.v2+json"),
         "/pub/packages/demo/versions/1.0.0.tar.gz": (pub_archive, "application/octet-stream"),
+        "/pub/api/packages/remote": (json.dumps(remote_listing).encode(), "application/vnd.pub.v2+json"),
+        "/pub/packages/remote/versions/1.0.0.tar.gz": (remote_archive, "application/octet-stream"),
         "/raw/hello.txt": (b"hello from upstream\n", "text/plain"),
+        "/raw/only-proxy.txt": (b"only on the proxy\n", "text/plain"),
     }
 
 
@@ -430,23 +483,40 @@ def scenario_maven(work: Path, base: str, user: str, password: str) -> None:
         f"<settings><servers><server><id>rustryx</id><username>{user}</username><password>{password}</password></server></servers></settings>\n",
         encoding="utf-8",
     )
-    run(["mvn", "-B", "-ntp", "-s", "settings.xml", "deploy"], cwd=project, timeout=600)
-    for repo in ("maven-hosted", "maven-proxy", "maven-group"):
-        artifact = "io.rustryx.it:demo:1.0:pom" if repo != "maven-proxy" else "io.rustryx.it:remote:2.0:pom"
+    deploy_repo = work / "m2-deploy"
+    run(
+        ["mvn", "-B", "-ntp", "-s", "settings.xml", f"-Dmaven.repo.local={deploy_repo}", "deploy"],
+        cwd=project,
+        timeout=600,
+    )
+    pulls = (
+        ("maven-hosted", "io.rustryx.it:demo:1.0:pom", "demo", "1.0"),
+        ("maven-proxy", "io.rustryx.it:remote:2.0:pom", "remote", "2.0"),
+        ("maven-group", "io.rustryx.it:demo:1.0:pom", "demo", "1.0"),
+        ("maven-group", "io.rustryx.it:remote:2.0:pom", "remote", "2.0"),
+    )
+    for repo, artifact, name, version in pulls:
+        local = work / f"m2-{repo}-{name}"
+        # Run outside the deployed project. dependency:get treats a matching
+        # reactor artifact as already resolved and never asks the node.
         run(
             [
                 "mvn",
                 "-B",
                 "-ntp",
                 "-s",
-                "settings.xml",
+                str(project / "settings.xml"),
+                f"-Dmaven.repo.local={local}",
                 "dependency:get",
                 f"-Dartifact={artifact}",
                 f"-DremoteRepositories=rustryx::default::{base}/repository/{repo}",
             ],
-            cwd=project,
+            cwd=work,
             timeout=300,
         )
+        pom = local / "io" / "rustryx" / "it" / name / version / f"{name}-{version}.pom"
+        if not pom.is_file():
+            raise RuntimeError(f"maven {repo} did not download {artifact}")
 
 
 def scenario_npm(work: Path, base: str, user: str, password: str) -> None:
@@ -459,16 +529,26 @@ def scenario_npm(work: Path, base: str, user: str, password: str) -> None:
         encoding="utf-8",
     )
     (project / "package.json").write_text('{"name":"demo-pkg","version":"1.0.0"}\n', encoding="utf-8")
-    run(["npm", "publish"], cwd=project)
-    for repo, pkg in (("npm-hosted", "demo-pkg"), ("npm-proxy", "demo-pkg"), ("npm-group", "demo-pkg")):
-        dest = work / f"npm-install-{repo}"
+    run(["npm", "publish"], cwd=project, env={"npm_config_cache": str(work / "npm-cache-publish")})
+    pulls = (
+        ("npm-hosted", "demo-pkg"),
+        ("npm-proxy", "demo-pkg"),
+        ("npm-proxy", "remote-pkg"),
+        ("npm-group", "demo-pkg"),
+        ("npm-group", "remote-pkg"),
+    )
+    for repo, pkg in pulls:
+        dest = work / f"npm-install-{repo}-{pkg}"
         dest.mkdir()
         (dest / ".npmrc").write_text(
             f"registry={base}/repository/{repo}/\n{host}/repository/{repo}/:_auth={token}\n",
             encoding="utf-8",
         )
         (dest / "package.json").write_text('{"name":"consumer","version":"1.0.0"}\n', encoding="utf-8")
-        run(["npm", "install", pkg], cwd=dest)
+        run(["npm", "install", pkg], cwd=dest, env={"npm_config_cache": str(work / f"npm-cache-{repo}-{pkg}")})
+        installed = dest / "node_modules" / pkg / "package.json"
+        if not installed.is_file():
+            raise RuntimeError(f"npm {repo} did not install {pkg}")
 
 
 def scenario_pip(work: Path, base: str, user: str, password: str) -> None:
@@ -494,37 +574,53 @@ def scenario_pip(work: Path, base: str, user: str, password: str) -> None:
         ]
     )
     host = base.removeprefix("http://")
-    for repo in ("pypi-hosted", "pypi-proxy", "pypi-group"):
-        target = work / f"pip-{repo}"
+    pulls = (
+        ("pypi-hosted", "demo-pkg", "demo_pkg"),
+        ("pypi-proxy", "demo-pkg", "demo_pkg"),
+        ("pypi-proxy", "remote-pkg", "remote_pkg"),
+        ("pypi-group", "demo-pkg", "demo_pkg"),
+        ("pypi-group", "remote-pkg", "remote_pkg"),
+    )
+    for repo, dist, module in pulls:
+        target = work / f"pip-{repo}-{module}"
         index = f"http://{user}:{password}@{host}/repository/{repo}/simple/"
         run(
             [
                 "pip",
                 "install",
                 "--no-deps",
+                "--no-cache-dir",
                 "--target",
                 str(target),
                 "--index-url",
                 index,
                 "--trusted-host",
                 host.split(":")[0],
-                "demo-pkg==1.0",
+                f"{dist}==1.0",
             ]
         )
+        if not (target / module / "__init__.py").is_file():
+            raise RuntimeError(f"pip {repo} did not install {dist}")
 
 
 def scenario_helm(work: Path, base: str, user: str, password: str) -> None:
     chart = work / "web-1.0.0.tgz"
     chart.write_bytes(helm_chart())
     run(curl_auth(user, password) + ["-T", str(chart), f"{base}/repository/helm-hosted/charts/web-1.0.0.tgz"])
-    for repo in ("helm-hosted", "helm-proxy", "helm-group"):
-        dest = work / f"helm-{repo}"
+    pulls = (
+        ("helm-hosted", "web"),
+        ("helm-proxy", "upstream"),
+        ("helm-group", "web"),
+        ("helm-group", "upstream"),
+    )
+    for repo, chart_name in pulls:
+        dest = work / f"helm-{repo}-{chart_name}"
         dest.mkdir()
         run(
             [
                 "helm",
                 "pull",
-                "web",
+                chart_name,
                 "--version",
                 "1.0.0",
                 "--repo",
@@ -537,6 +633,8 @@ def scenario_helm(work: Path, base: str, user: str, password: str) -> None:
                 str(dest),
             ]
         )
+        if not (dest / f"{chart_name}-1.0.0.tgz").is_file():
+            raise RuntimeError(f"helm {repo} did not download {chart_name}")
 
 
 def scenario_pub(work: Path, base: str, token: str) -> None:
@@ -553,16 +651,28 @@ def scenario_pub(work: Path, base: str, token: str) -> None:
     url = f"{base}/repository/pub-hosted"
     run(["dart", "pub", "token", "add", url, "--env-var", "PUB_TOKEN"], cwd=package, env={"PUB_TOKEN": token})
     run(["dart", "pub", "publish", "--force"], cwd=package, env={"PUB_HOSTED_URL": url, "PUB_TOKEN": token})
-    for repo in ("pub-hosted", "pub-proxy", "pub-group"):
-        consumer = work / f"pub-{repo}"
+    pulls = (
+        ("pub-hosted", "demo"),
+        ("pub-proxy", "demo"),
+        ("pub-proxy", "remote"),
+        ("pub-group", "demo"),
+        ("pub-group", "remote"),
+    )
+    for repo, package in pulls:
+        consumer = work / f"pub-{repo}-{package}"
         consumer.mkdir()
         hosted = f"{base}/repository/{repo}"
         (consumer / "pubspec.yaml").write_text(
-            f"name: probe\nenvironment:\n  sdk: ^3.0.0\ndependencies:\n  demo:\n    hosted: {hosted}\n    version: 1.0.0\n",
+            f"name: probe\nenvironment:\n  sdk: ^3.0.0\ndependencies:\n  {package}:\n    hosted: {hosted}\n    version: 1.0.0\n",
             encoding="utf-8",
         )
-        run(["dart", "pub", "token", "add", hosted, "--env-var", "PUB_TOKEN"], cwd=consumer, env={"PUB_TOKEN": token})
-        run(["dart", "pub", "get"], cwd=consumer, env={"PUB_TOKEN": token})
+        cache = work / f"pub-cache-{repo}-{package}"
+        env = {"PUB_TOKEN": token, "PUB_CACHE": str(cache)}
+        run(["dart", "pub", "token", "add", hosted, "--env-var", "PUB_TOKEN"], cwd=consumer, env=env)
+        run(["dart", "pub", "get"], cwd=consumer, env=env)
+        config = consumer / ".dart_tool" / "package_config.json"
+        if not config.is_file() or package not in config.read_text(encoding="utf-8"):
+            raise RuntimeError(f"pub {repo} did not fetch {package}")
 
 
 def write_oci_layout(directory: Path) -> None:
@@ -652,13 +762,26 @@ def scenario_oci(work: Path, registry: str, user: str, password: str) -> None:
     )
     # The proxy asks the upstream for the same image path the client used. The
     # upstream here is this node, where the image lives under repository oci-up.
+    run(
+        [
+            "skopeo",
+            "copy",
+            "--dest-tls-verify=false",
+            "--authfile",
+            str(auth),
+            f"oci:{layout}:1",
+            f"docker://{registry}/oci-up/proxyonly:1",
+        ]
+    )
     pulls = (
         ("oci-hosted", "app"),
         ("oci-proxy", "oci-up/app"),
+        ("oci-proxy", "oci-up/proxyonly"),
         ("oci-group", "app"),
+        ("oci-group", "oci-up/proxyonly"),
     )
     for repo, image in pulls:
-        dest = work / f"oci-{repo}"
+        dest = work / f"oci-{repo}-{image.replace('/', '-')}"
         run(
             [
                 "skopeo",
@@ -670,18 +793,22 @@ def scenario_oci(work: Path, registry: str, user: str, password: str) -> None:
                 f"dir:{dest}",
             ]
         )
+        if not any(dest.iterdir()):
+            raise RuntimeError(f"oci {repo} did not copy {image}")
 
 
 def scenario_raw(work: Path, base: str, user: str, password: str) -> None:
     payload = work / "hello.txt"
     payload.write_text("hello hosted\n", encoding="utf-8")
     run(curl_auth(user, password) + ["-T", str(payload), f"{base}/repository/raw-hosted/hello.txt"])
-    for repo, needle in (
-        ("raw-hosted", "hello hosted"),
-        ("raw-proxy", "hello from upstream"),
-        ("raw-group", "hello hosted"),
+    for repo, path, needle in (
+        ("raw-hosted", "hello.txt", "hello hosted"),
+        ("raw-proxy", "hello.txt", "hello from upstream"),
+        ("raw-proxy", "only-proxy.txt", "only on the proxy"),
+        ("raw-group", "hello.txt", "hello hosted"),
+        ("raw-group", "only-proxy.txt", "only on the proxy"),
     ):
-        out = run(curl_auth(user, password) + [f"{base}/repository/{repo}/hello.txt"]).stdout
+        out = run(curl_auth(user, password) + [f"{base}/repository/{repo}/{path}"]).stdout
         if needle not in out:
             raise RuntimeError(f"raw {repo} returned {out!r}")
 
@@ -875,10 +1002,21 @@ def main() -> int:
                 failed = True
                 results.append(f"{name}: FAILED: {err}")
                 print(results[-1], file=sys.stderr)
-        run_conformance(work, registry, "admin", admin_password, ROOT / "oci-conformance")
         (ROOT / "client-scenarios-report.txt").write_text("\n".join(results) + "\n", encoding="utf-8")
+        try:
+            run_conformance(work, registry, "admin", admin_password, ROOT / "oci-conformance")
+        except Exception:
+            log_path = work / "node.log"
+            if log_path.is_file():
+                shutil.copy(log_path, ROOT / "client-scenarios-node.log")
+            raise
         return 1 if failed else 0
     finally:
+        if not (ROOT / "client-scenarios-report.txt").is_file() and results:
+            (ROOT / "client-scenarios-report.txt").write_text("\n".join(results) + "\n", encoding="utf-8")
+        log_path = work / "node.log"
+        if log_path.is_file() and not (ROOT / "client-scenarios-node.log").is_file():
+            shutil.copy(log_path, ROOT / "client-scenarios-node.log")
         if upstream is not None:
             upstream.shutdown()
         if node is not None:

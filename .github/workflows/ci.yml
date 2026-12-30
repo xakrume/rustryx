@@ -293,10 +293,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  # Boots Keycloak and OpenLDAP from deploy/compose and checks the shared fixtures
-  # (README 8.6): groups and audience in the token, membership change, LDAP bind
-  # with the right and with an empty password. Blocking: it checks files of this
-  # repository only, so a failure is always a real change.
   client-scenarios:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -309,6 +305,8 @@ jobs:
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Distribution skopeo
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends skopeo
       - name: Real clients against a built node
         run: ci/run-client-scenarios.sh
       - name: Save the client report and failed OCI checks
@@ -318,11 +316,16 @@ jobs:
           name: client-scenarios
           path: |
             client-scenarios-report.txt
+            client-scenarios-node.log
             oci-conformance-failed.txt
             oci-conformance/
           if-no-files-found: warn
           retention-days: 30
 
+  # Boots Keycloak and OpenLDAP from deploy/compose and checks the shared fixtures
+  # (README 8.6): groups and audience in the token, membership change, LDAP bind
+  # with the right and with an empty password. Blocking: it checks files of this
+  # repository only, so a failure is always a real change.
   fixtures:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

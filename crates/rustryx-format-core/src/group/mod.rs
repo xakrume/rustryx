@@ -231,17 +231,7 @@ impl<'a> GroupPipeline<'a> {
         } else {
             Action::Read
         };
-        // The engine already required the token to cover the group. A registry
-        // bearer is scoped to that group, so checking the same scopes against a
-        // member would hide every member and turn a permitted pull into a 404.
-        let mut member_principal = principal.clone();
-        member_principal.token_scopes = None;
-        match cx
-            .ports()
-            .rbac
-            .check(&member_principal, action, &resource)
-            .await
-        {
+        match cx.ports().rbac.check(principal, action, &resource).await {
             Ok(Decision::Allow) => Ok(true),
             Ok(Decision::Deny) => {
                 metrics::group_member_skipped("denied");

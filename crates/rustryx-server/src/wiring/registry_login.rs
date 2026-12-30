@@ -1,10 +1,9 @@
 //! Turns a verified registry bearer into a principal for `/v2`.
 //!
-//! The token can only narrow what the account may do. Repository grants become `repo:` scopes
-//! (pull is read and browse, push is write, delete is delete). An image path inside the grant
-//! is checked again by the `/v2` handler, because a scope string cannot name an image. A token
-//! with no repository grant carries one malformed scope on purpose: an empty scope list means
-//! no restriction.
+//! The token can only narrow what the account may do. The `/v2` handler checks the repository
+//! grant on the addressed image. The principal keeps the scopes of the API token the caller
+//! signed in with, or no token scopes after a password login, so a group can still apply those
+//! scopes to each member. A grant names the repository the client addressed, not the members.
 //!
 //! A bearer obtained with an API token is good only while that token is: the token is read on
 //! every request, so a revocation holds from the next one on. Nothing between the bearer and this
@@ -21,7 +20,9 @@ use rustryx_core::error::{AuthError, StoreError};
 use rustryx_core::identity::{AuthMethod, Principal, User};
 use rustryx_core::ids::{ApiTokenId, UserId};
 use rustryx_core::ports::{Clock, TokenRepo, TokenState, UserRepo};
-use rustryx_format_oci::{Action, GrantResource, OciTokenService, RegistryTokenClaims, TokenError};
+#[cfg(test)]
+use rustryx_format_oci::{Action, GrantResource};
+use rustryx_format_oci::{OciTokenService, RegistryTokenClaims, TokenError};
 
 /// Verifies registry bearers and loads the account they name.
 pub struct RegistryLogin {
@@ -61,13 +62,11 @@ impl RegistryLogin {
     }
 
     async fn principal(&self, claims: RegistryTokenClaims) -> Result<Principal, AuthError> {
-        let scopes = repo_scopes(&claims);
         if claims.subject == "anonymous"
             && claims.subject_id.is_none()
             && claims.api_token_id.is_none()
         {
             let mut principal = Principal::anonymous();
-            principal.token_scopes = Some(scopes);
             principal.expires_at = Some(claims.expires_at);
             return Ok(principal);
         }
@@ -75,9 +74,11 @@ impl RegistryLogin {
             return Err(AuthError::InvalidToken("registry token has no account"));
         };
         let user = self.account(user_id, &claims).await?;
-        if let Some(id) = claims.api_token_id {
-            self.check_api_token(id, user.id).await?;
-        }
+        let token_scopes = if let Some(id) = claims.api_token_id {
+            Some(self.api_token_scopes(id, user.id).await?)
+        } else {
+            None
+        };
         let roles = self
             .users
             .roles_of(user.id)
@@ -90,7 +91,7 @@ impl RegistryLogin {
         principal.email = user.email;
         principal.display_name = user.display_name;
         principal.roles = roles.into_iter().map(|(role, _)| role).collect();
-        principal.token_scopes = Some(scopes);
+        principal.token_scopes = token_scopes;
         // The API token the caller signed in with, as on a request that presents it directly. Not
         // the id of the bearer, which is not an API token.
         principal.token_id = claims.api_token_id;
@@ -118,8 +119,12 @@ impl RegistryLogin {
         Ok(user)
     }
 
-    /// Refuses unless the API token exists, belongs to `owner` and can be used now.
-    async fn check_api_token(&self, id: ApiTokenId, owner: UserId) -> Result<(), AuthError> {
+    /// The scopes of the API token, unless it is gone, belongs to someone else, or cannot be used now.
+    async fn api_token_scopes(
+        &self,
+        id: ApiTokenId,
+        owner: UserId,
+    ) -> Result<Vec<String>, AuthError> {
         let found = self
             .api_tokens
             .get_owned(id)
@@ -130,7 +135,7 @@ impl RegistryLogin {
             return Err(AuthError::InvalidToken("API token of another account"));
         }
         match TokenState::of(&found.token, self.clock.now()) {
-            TokenState::Active => Ok(()),
+            TokenState::Active => Ok(found.token.scopes),
             TokenState::Expired => Err(AuthError::TokenExpired),
             TokenState::Revoked => Err(AuthError::TokenRevoked),
         }
@@ -177,6 +182,7 @@ fn token_error(error: TokenError) -> AuthError {
 }
 
 /// `repo:<repository>:<action>` for every repository grant. Pull also grants browse.
+#[cfg(test)]
 fn repo_scopes(claims: &RegistryTokenClaims) -> Vec<String> {
     let mut scopes = Vec::new();
     for grant in &claims.access {
@@ -212,7 +218,7 @@ mod tests {
     use rustryx_core::Secret;
     use rustryx_core::identity::UserSource;
     use rustryx_core::ports::SystemClock;
-    use rustryx_format_oci::{AccessGrant, TokenRequest};
+    use rustryx_format_oci::{AccessGrant, Action, GrantResource, TokenRequest};
     use rustryx_rbac::{Rbac, RbacConfig};
     use rustryx_testkit::MemStore;
     use rustryx_testkit::fixtures::user;
@@ -272,7 +278,38 @@ mod tests {
             let principal = accepted.expect("accepted").expect("a registry token");
             assert_eq!(principal.user_id, Some(alice.id));
             assert_eq!(principal.token_id, signed_in_with);
+            assert_eq!(principal.token_scopes, signed_in_with.map(|_| Vec::new()));
         }
+    }
+
+    #[tokio::test]
+    async fn a_registry_bearer_keeps_the_scopes_of_the_api_token() {
+        let store = MemStore::with_builtin_roles();
+        let alice = UserRepo::create(&store, &user("alice", UserSource::Local))
+            .await
+            .expect("account");
+        let mut spec = TokenSpec::new("ci");
+        spec.scopes = vec!["repo:all:read".into(), "repo:first:read".into()];
+        let token = create_token(&store, &SystemClock, alice.id, spec)
+            .await
+            .expect("API token");
+        let shared = Arc::new(store.clone());
+        let rbac = Rbac::new(shared.clone(), shared.clone(), &RbacConfig::default());
+        let key = Secret::new("test-cookie-key");
+        let bearers = token_service(shared, Arc::new(rbac), Arc::new(SystemClock), &key)
+            .expect("token service");
+        let login = RegistryLogin::in_memory(&bearers, &store);
+        let mut caller = Principal::new("alice", UserSource::Local, AuthMethod::ApiToken);
+        caller.user_id = Some(alice.id);
+        caller.token_id = Some(token.record.id);
+        caller.token_scopes = Some(token.record.scopes.clone());
+        let issued = bearers.issue(&caller, &TokenRequest::default()).await;
+        let accepted = login.accept(&issued.expect("a bearer").token).await;
+        let principal = accepted.expect("accepted").expect("a registry token");
+        assert_eq!(
+            principal.token_scopes.as_deref(),
+            Some(["repo:all:read".to_owned(), "repo:first:read".to_owned()].as_slice())
+        );
     }
 
     #[test]
