@@ -33,6 +33,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::component_listing::{ComponentBudget, ComponentListing, Scope};
+use super::store_health::StoreHealth;
 use super::visibility::{Sight, sights};
 
 mod anonymous_access;
@@ -80,6 +81,8 @@ pub struct CatalogDeps {
     pub config: Arc<dyn SystemConfigRepo>,
     /// Blob store definitions.
     pub blob_stores: Arc<dyn BlobStoreRepo>,
+    /// How the stores are, for the status page.
+    pub store_health: Arc<StoreHealth>,
     /// Metadata pool for the scheduler counts.
     pub pool: sqlx::PgPool,
     /// `database.sealing_key` is set. The key is not stored here.
@@ -117,6 +120,7 @@ impl CatalogModule {
                 rbac: deps.rbac,
                 config: deps.config,
                 blob_stores: deps.blob_stores,
+                store_health: deps.store_health,
                 pool: deps.pool,
                 sealing_key_configured: deps.sealing_key_configured,
                 node: deps.node,
@@ -223,6 +227,7 @@ struct CatalogApi {
     rbac: Arc<dyn RbacChecker>,
     config: Arc<dyn SystemConfigRepo>,
     blob_stores: Arc<dyn BlobStoreRepo>,
+    store_health: Arc<StoreHealth>,
     pool: sqlx::PgPool,
     sealing_key_configured: bool,
     node: String,
@@ -308,23 +313,9 @@ async fn system_status(
     State(api): State<CatalogApi>,
 ) -> Result<Json<Value>, ApiError> {
     let frozen = read_only_state(api.config.as_ref()).await?;
-    let mut stores = match api.blob_stores.list().await {
-        Ok(stores) => Some(
-            stores
-                .into_iter()
-                .map(|store| super::node_status::StoreQuota {
-                    name: store.name,
-                    quota_bytes: store.quota_bytes,
-                    blob_count: None,
-                    used_bytes: None,
-                })
-                .collect::<Vec<_>>(),
-        ),
-        Err(_) => None,
-    };
-    if let Some(stores) = stores.as_mut() {
-        super::node_status::measure_stores(&api.pool, stores).await;
-    }
+    let stores =
+        super::node_status::read_stores(api.blob_stores.as_ref(), &api.store_health, &api.pool)
+            .await;
     let scheduler = super::node_status::scheduler(&api.pool).await;
     let mut usage = super::node_status::usage(&api.pool).await;
     if let Ok(Some(entry)) = api

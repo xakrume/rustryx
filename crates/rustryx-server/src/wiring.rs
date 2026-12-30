@@ -541,6 +541,7 @@ fn management_modules(
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,
             config: Arc::clone(&repos.config),
             blob_stores: Arc::clone(&repos.blob_stores),
+            store_health: Arc::clone(store_health),
             pool: pool.clone(),
             sealing_key_configured: config.database.sealing_key.is_some(),
             node: node_status::node_name(),

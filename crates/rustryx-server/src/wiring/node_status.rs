@@ -10,18 +10,11 @@ use sqlx::Row;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-/// One configured blob store, as far as the status page needs it.
-#[derive(Debug, Clone)]
-pub struct StoreQuota {
-    /// Store name.
-    pub name: String,
-    /// Hard quota, when one is set.
-    pub quota_bytes: Option<u64>,
-    /// Blobs in the metadata catalog. `None` when the count could not be read.
-    pub blob_count: Option<u64>,
-    /// Sum of catalogued blob sizes. `None` when the sum could not be read.
-    pub used_bytes: Option<u64>,
-}
+mod stores;
+#[cfg(test)]
+mod tests;
+
+pub use stores::{StoreFacts, read_stores};
 
 /// Whether the scheduler could be read, and what it is doing.
 #[derive(Debug, Clone, Copy)]
@@ -47,7 +40,7 @@ pub struct Facts<'a> {
     /// `database.sealing_key` is configured. The key is not included.
     pub sealing_key_configured: bool,
     /// Blob stores, or `None` when the list could not be read.
-    pub stores: Option<&'a [StoreQuota]>,
+    pub stores: Option<&'a [StoreFacts]>,
     /// Scheduler counts.
     pub scheduler: SchedulerView,
     /// The write freeze.
@@ -123,14 +116,13 @@ pub fn document(facts: Facts<'_>) -> Value {
     let checks = vec![
         processors(facts.processors),
         encryption_key(facts.sealing_key_configured),
-        storage(facts.stores),
-        quota(facts.stores),
+        stores::health(facts.stores),
+        stores::quota(facts.stores),
         scheduler_check(facts.scheduler),
         read_only(facts.frozen),
         catalog_size(facts.usage),
         requests_per_day(facts.usage),
     ];
-    let storage_ready = matches!(facts.stores, Some(stores) if !stores.is_empty());
     let probes_known = facts.scheduler.known && facts.usage.known;
     json!({
         "status": worst(&checks),
@@ -141,11 +133,11 @@ pub fn document(facts: Facts<'_>) -> Value {
             "status": if probes_known { "ready" } else { "not_ready" },
             "checks": [{
                 "name": "database",
-                "status": if probes_known { "ok" } else { "unknown" }
+                "status": if probes_known { "ok" } else { "fail" }
             }],
             "advisories": [{
                 "name": "blob_stores",
-                "status": if storage_ready { "ok" } else { "degraded" }
+                "status": if stores::all_ok(facts.stores) { "ok" } else { "degraded" }
             }]
         }
     })
@@ -205,161 +197,6 @@ fn encryption_key(configured: bool) -> Value {
             Some("Set database.sealing_key before storing secrets that must survive a restart."),
             None,
         )
-    }
-}
-
-fn storage(stores: Option<&[StoreQuota]>) -> Value {
-    match stores {
-        None => check(
-            "blob_store_health",
-            "Blob stores",
-            "unknown",
-            "warning",
-            "Blob stores could not be listed.",
-            None,
-            Some("/admin/blob-stores"),
-        ),
-        Some([]) => check(
-            "blob_store_health",
-            "Blob stores",
-            "warning",
-            "warning",
-            "No blob store is configured.",
-            Some("Create a blob store."),
-            Some("/admin/blob-stores"),
-        ),
-        Some(stores) => check(
-            "blob_store_health",
-            "Blob stores",
-            "ok",
-            "info",
-            format!("{} blob stores are configured.", stores.len()),
-            None,
-            Some("/admin/blob-stores"),
-        ),
-    }
-}
-
-fn quota(stores: Option<&[StoreQuota]>) -> Value {
-    let Some(stores) = stores else {
-        return check(
-            "blob_store_quota",
-            "Blob store quota",
-            "unknown",
-            "warning",
-            "Quota could not be read.",
-            None,
-            Some("/admin/blob-stores"),
-        );
-    };
-    if stores.is_empty() {
-        return check(
-            "blob_store_quota",
-            "Blob store quota",
-            "ok",
-            "info",
-            "No blob store has a hard quota.",
-            None,
-            Some("/admin/blob-stores"),
-        );
-    }
-    let unmeasured = stores.iter().any(|store| store.used_bytes.is_none());
-    if unmeasured {
-        let limited = stores
-            .iter()
-            .filter(|store| store.quota_bytes.is_some())
-            .count();
-        let (status, message) = if limited == 0 {
-            let message = match stores {
-                [store] => format!("{} has no hard quota.", store.name),
-                _ => "No blob store has a hard quota.".to_owned(),
-            };
-            ("ok", message)
-        } else if limited == 1 {
-            let name = stores
-                .iter()
-                .find(|store| store.quota_bytes.is_some())
-                .map_or("A store", |store| store.name.as_str());
-            (
-                "unknown",
-                format!("{name} has a hard quota. Usage has not been measured."),
-            )
-        } else {
-            (
-                "unknown",
-                format!("{limited} stores have a hard quota. Usage has not been measured."),
-            )
-        };
-        return check(
-            "blob_store_quota",
-            "Blob store quota",
-            status,
-            "info",
-            message,
-            None,
-            Some("/admin/blob-stores"),
-        );
-    }
-    let over = stores.iter().any(|store| {
-        matches!((store.used_bytes, store.quota_bytes), (Some(used), Some(limit)) if used > limit)
-    });
-    let message = stores.iter().map(quota_line).collect::<Vec<_>>().join(" ");
-    check(
-        "blob_store_quota",
-        "Blob store quota",
-        if over { "warning" } else { "ok" },
-        if over { "warning" } else { "info" },
-        message,
-        over.then_some("Catalogued bytes are above a store quota. Reads are still served."),
-        Some("/admin/blob-stores"),
-    )
-}
-
-fn quota_line(store: &StoreQuota) -> String {
-    let blobs = store.blob_count.unwrap_or(0);
-    let used = store.used_bytes.unwrap_or(0);
-    match store.quota_bytes {
-        Some(limit) => {
-            let free = limit.saturating_sub(used);
-            format!(
-                "{name}: {blobs} blobs, {used} bytes used, {free} bytes free of {limit}.",
-                name = store.name
-            )
-        }
-        None => format!(
-            "{name}: {blobs} blobs, {used} bytes used. No hard quota.",
-            name = store.name
-        ),
-    }
-}
-
-/// Fills blob counts from the catalog. A failed query leaves the counts unset.
-pub async fn measure_stores(pool: &PgPool, stores: &mut [StoreQuota]) {
-    let rows = sqlx::query(
-        "SELECT s.name, count(b.id) AS blobs, COALESCE(SUM(b.size_bytes), 0)::bigint AS used \
-         FROM blob_stores s \
-         LEFT JOIN blobs b ON b.blob_store_id = s.id \
-         GROUP BY s.name",
-    )
-    .fetch_all(pool)
-    .await;
-    let Ok(rows) = rows else {
-        return;
-    };
-    for row in rows {
-        let Ok(name) = row.try_get::<String, _>("name") else {
-            continue;
-        };
-        let Some(blobs) = nonneg(&row, "blobs") else {
-            continue;
-        };
-        let Some(used) = nonneg(&row, "used") else {
-            continue;
-        };
-        if let Some(store) = stores.iter_mut().find(|store| store.name == name) {
-            store.blob_count = Some(blobs);
-            store.used_bytes = Some(used);
-        }
     }
 }
 
@@ -624,208 +461,4 @@ fn nonneg(row: &sqlx::postgres::PgRow, column: &str) -> Option<u64> {
 
 fn stamp(time: OffsetDateTime) -> String {
     time.format(&Rfc3339).unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use time::macros::datetime;
-
-    fn open() -> ReadOnlyState {
-        ReadOnlyState::default()
-    }
-
-    fn facts<'a>(
-        stores: &'a [StoreQuota],
-        scheduler: SchedulerView,
-        frozen: &'a ReadOnlyState,
-        sealing: bool,
-    ) -> Facts<'a> {
-        Facts {
-            now: datetime!(2026-12-06 06:00 UTC),
-            node: "rustryx",
-            processors: Some(4),
-            sealing_key_configured: sealing,
-            stores: Some(stores),
-            scheduler,
-            frozen,
-            usage: quiet_usage(),
-        }
-    }
-
-    fn quiet_usage() -> UsageView {
-        UsageView {
-            known: true,
-            components: 0,
-            component_peak_30d: 0,
-            requests_today: 0,
-            request_peak_30d: 0,
-            component_warn_at: None,
-            request_warn_at: None,
-        }
-    }
-
-    fn idle() -> SchedulerView {
-        SchedulerView {
-            known: true,
-            enabled: 0,
-            running: 0,
-            failed: 0,
-        }
-    }
-
-    #[test]
-    fn a_development_node_with_one_store_warns_about_the_key_and_shows_the_rest() {
-        let stores = [StoreQuota {
-            name: "default".into(),
-            quota_bytes: None,
-            blob_count: None,
-            used_bytes: None,
-        }];
-        let frozen = open();
-        let body = document(facts(&stores, idle(), &frozen, false));
-        assert_eq!(body["status"], "warning");
-        assert_eq!(body["node"], "rustryx");
-        assert_eq!(body["readiness"]["status"], "ready");
-        assert_eq!(body["readiness"]["advisories"][0]["status"], "ok");
-        let checks = body["checks"].as_array().expect("checks");
-        assert_eq!(checks[0]["message"], "4 processors");
-        assert_eq!(checks[1]["id"], "encryption_key");
-        assert_eq!(checks[1]["status"], "warning");
-        assert!(
-            checks[1]["message"]
-                .as_str()
-                .expect("message")
-                .contains("this process")
-        );
-        assert!(checks[1].get("key").is_none());
-        assert_eq!(checks[2]["status"], "ok");
-        assert_eq!(checks[3]["message"], "default has no hard quota.");
-        assert_eq!(checks[4]["message"], "No tasks are scheduled.");
-        assert_eq!(checks[5]["status"], "ok");
-    }
-
-    #[test]
-    fn a_missing_store_list_and_a_failed_run_are_not_reported_as_healthy() {
-        let frozen = ReadOnlyState {
-            enabled: true,
-            reason: "backup".into(),
-            ..ReadOnlyState::default()
-        };
-        let body = document(Facts {
-            now: datetime!(2026-12-06 06:00 UTC),
-            node: "rustryx",
-            processors: None,
-            sealing_key_configured: true,
-            stores: None,
-            scheduler: SchedulerView {
-                known: true,
-                enabled: 2,
-                running: 0,
-                failed: 1,
-            },
-            frozen: &frozen,
-            usage: quiet_usage(),
-        });
-        assert_eq!(body["status"], "warning");
-        assert_eq!(body["readiness"]["advisories"][0]["status"], "degraded");
-        let checks = body["checks"].as_array().expect("checks");
-        assert_eq!(checks[0]["status"], "unknown");
-        assert_eq!(checks[1]["status"], "ok");
-        assert_eq!(checks[2]["status"], "unknown");
-        assert_eq!(checks[3]["status"], "unknown");
-        assert_eq!(checks[4]["status"], "warning");
-        assert_eq!(checks[5]["message"], "backup");
-    }
-
-    #[test]
-    fn an_unreadable_scheduler_is_unknown() {
-        let stores = [StoreQuota {
-            name: "default".into(),
-            quota_bytes: Some(10),
-            blob_count: None,
-            used_bytes: None,
-        }];
-        let frozen = open();
-        let body = document(facts(
-            &stores,
-            SchedulerView {
-                known: false,
-                enabled: 0,
-                running: 0,
-                failed: 0,
-            },
-            &frozen,
-            true,
-        ));
-        assert_eq!(body["status"], "unknown");
-        assert_eq!(body["readiness"]["status"], "not_ready");
-        assert_eq!(body["readiness"]["checks"][0]["status"], "unknown");
-        assert_eq!(body["checks"][3]["status"], "unknown");
-        assert_eq!(body["checks"][4]["status"], "unknown");
-    }
-
-    #[test]
-    fn a_catalog_over_the_warning_line_does_not_become_an_error() {
-        let stores = [StoreQuota {
-            name: "default".into(),
-            quota_bytes: None,
-            blob_count: None,
-            used_bytes: None,
-        }];
-        let frozen = open();
-        let mut body_facts = facts(&stores, idle(), &frozen, true);
-        body_facts.usage = UsageView {
-            known: true,
-            components: 40,
-            component_peak_30d: 41,
-            requests_today: 9,
-            request_peak_30d: 12,
-            component_warn_at: Some(10),
-            request_warn_at: Some(100),
-        };
-        let body = document(body_facts);
-        assert_eq!(body["status"], "warning");
-        let checks = body["checks"].as_array().expect("checks");
-        assert!(checks.iter().all(|check| check["status"] != "error"));
-        let catalog = checks
-            .iter()
-            .find(|check| check["id"] == "catalog_size")
-            .expect("catalog");
-        assert_eq!(catalog["status"], "warning");
-        assert_eq!(
-            catalog["message"].as_str().expect("message"),
-            "40 components. 30-day peak 41."
-        );
-        let requests = checks
-            .iter()
-            .find(|check| check["id"] == "requests_per_day")
-            .expect("requests");
-        assert_eq!(requests["status"], "ok");
-    }
-
-    #[test]
-    fn catalogued_bytes_over_the_store_quota_warn_and_do_not_stop_reads() {
-        let stores = [StoreQuota {
-            name: "default".into(),
-            quota_bytes: Some(10),
-            blob_count: Some(2),
-            used_bytes: Some(25),
-        }];
-        let frozen = open();
-        let body = document(facts(&stores, idle(), &frozen, true));
-        assert_eq!(body["status"], "warning");
-        let quota = body["checks"]
-            .as_array()
-            .expect("checks")
-            .iter()
-            .find(|check| check["id"] == "blob_store_quota")
-            .expect("quota");
-        assert_eq!(quota["status"], "warning");
-        assert_eq!(
-            quota["message"].as_str().expect("message"),
-            "default: 2 blobs, 25 bytes used, 0 bytes free of 10."
-        );
-        assert!(quota["status"] != "error");
-    }
 }

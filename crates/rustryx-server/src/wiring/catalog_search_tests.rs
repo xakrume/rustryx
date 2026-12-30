@@ -22,6 +22,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use super::catalog::{CatalogDeps, CatalogModule};
+use super::store_health::doubles::healthy;
 
 pub(super) struct Gate;
 
@@ -96,6 +97,7 @@ pub(super) fn deps(store: &MemStore, audit: Arc<dyn AuditSink>) -> CatalogDeps {
         routing_rules: Arc::new(store.clone()),
         config: Arc::new(store.clone()),
         blob_stores: Arc::new(store.clone()),
+        store_health: healthy(Arc::new(SystemClock)),
         // No database answers here. Only the system status asks the pool, and it must not
         // wait out the default timeout for each of its questions.
         pool: sqlx::postgres::PgPoolOptions::new()
