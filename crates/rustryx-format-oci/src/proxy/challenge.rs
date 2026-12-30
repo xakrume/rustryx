@@ -9,6 +9,7 @@
 //! it is requested through the executor, so the SSRF policy decides whether the host may be
 //! reached at all.
 
+use http::{HeaderMap, header};
 use url::Url;
 
 /// Longest challenge header value read.
@@ -23,6 +24,39 @@ pub(crate) struct BearerChallenge {
     pub(crate) realm: Url,
     /// The `service` to put in the token request, if the upstream named one.
     pub(crate) service: Option<String>,
+}
+
+/// How an upstream registry asks for credentials in the `401` of its version check (`/v2/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamChallenge {
+    /// A bearer challenge the proxy can follow: tokens are issued at its realm, and that is
+    /// where the credentials of the repository go.
+    Bearer,
+    /// Basic credentials are wanted on the request itself.
+    Basic,
+}
+
+/// Reads the `WWW-Authenticate` headers of a `401` as the proxy does: a bearer challenge it can
+/// use wins over a Basic one. `None` when neither is there, and then the upstream is no registry
+/// this node can sign in to.
+///
+/// For a caller outside this crate that judges the answer of a registry without a repository:
+/// the check of a candidate upstream.
+#[must_use]
+pub fn upstream_challenge(headers: &HeaderMap) -> Option<UpstreamChallenge> {
+    let values: Vec<&str> = headers
+        .get_all(header::WWW_AUTHENTICATE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    if find_bearer(values.iter().copied()).is_some() {
+        return Some(UpstreamChallenge::Bearer);
+    }
+    let basic = |value: &&str| {
+        let scheme = value.split_ascii_whitespace().next();
+        value.len() <= MAX_CHALLENGE_LEN && scheme.is_some_and(|s| s.eq_ignore_ascii_case("basic"))
+    };
+    values.iter().any(basic).then_some(UpstreamChallenge::Basic)
 }
 
 /// The first bearer challenge among the values of the `WWW-Authenticate` headers.

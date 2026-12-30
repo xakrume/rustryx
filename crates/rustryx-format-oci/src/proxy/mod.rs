@@ -19,6 +19,7 @@ mod passthrough;
 
 pub(crate) use auth::{UpstreamAuth, UpstreamTokens};
 pub(crate) use blob::read as read_blob;
+pub use challenge::{UpstreamChallenge, upstream_challenge};
 pub(crate) use lists::{referrers, tags};
 pub(crate) use manifest::read as read_manifest;
 

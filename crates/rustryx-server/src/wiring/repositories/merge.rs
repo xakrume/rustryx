@@ -250,7 +250,7 @@ fn proxy(stored: Option<&ProxyConfig>, value: &Value, faults: &mut Faults) -> Op
                     .parse("/proxy/remote_url", value, "a URL")
                     .unwrap_or(next.remote_url);
             }
-            "auth" => next.auth = auth_of(value, stored.auth.as_ref(), faults),
+            "auth" => next.auth = auth_of("/proxy/auth", value, stored.auth.as_ref(), faults),
             _ => faults.unknown(format!("/proxy/{key}")),
         }
     }

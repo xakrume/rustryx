@@ -100,3 +100,38 @@ proptest! {
         let _ = parse_bearer(&format!("Bearer {text}"));
     }
 }
+
+fn asked(values: &[&str]) -> Option<UpstreamChallenge> {
+    let mut headers = HeaderMap::new();
+    for value in values {
+        headers.append(header::WWW_AUTHENTICATE, value.parse().unwrap());
+    }
+    upstream_challenge(&headers)
+}
+
+#[test]
+fn a_usable_bearer_challenge_wins_over_basic_and_a_useless_one_does_not_count() {
+    let bearer = "Bearer realm=\"https://auth.example/token\",service=\"registry\"";
+    assert_eq!(asked(&[bearer]), Some(UpstreamChallenge::Bearer));
+    let both = ["Basic realm=\"registry\"", bearer];
+    assert_eq!(asked(&both), Some(UpstreamChallenge::Bearer));
+    for basic in ["Basic realm=\"registry\"", "basic", "  BASIC realm=x"] {
+        assert_eq!(asked(&[basic]), Some(UpstreamChallenge::Basic), "{basic}");
+    }
+    let unusable = "Bearer realm=\"ftp://auth.example/token\"";
+    assert_eq!(
+        asked(&[unusable, "Basic realm=x"]),
+        Some(UpstreamChallenge::Basic)
+    );
+    for nothing in [
+        &[][..],
+        &[unusable],
+        &["Negotiate"],
+        &["Basically realm=x"],
+        &["Bearer"],
+    ] {
+        assert_eq!(asked(nothing), None, "{nothing:?}");
+    }
+    let long = format!("Basic realm=\"{}\"", "a".repeat(5000));
+    assert_eq!(asked(&[&long]), None, "an oversized header is not read");
+}

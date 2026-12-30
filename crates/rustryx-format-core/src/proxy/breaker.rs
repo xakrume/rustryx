@@ -65,6 +65,19 @@ impl BreakerState {
     }
 }
 
+/// What a breaker knows at one moment, for display. Nothing here is a guess: a breaker that was
+/// told no outcome yet says so with `last: None`, it does not claim the host is well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BreakerView {
+    /// `Open` only while requests are refused. Once the pause is over the next request is the
+    /// probe, and that is reported as `HalfOpen` although no request has come to take it yet.
+    pub state: BreakerState,
+    /// How long requests are refused still. `None` unless open.
+    pub open_for: Option<Duration>,
+    /// The last outcome the breaker was told: how long ago, and whether it was a success.
+    pub last: Option<(Duration, bool)>,
+}
+
 enum Phase {
     Closed,
     Open { until: Instant },
@@ -74,6 +87,8 @@ enum Phase {
 struct Inner {
     phase: Phase,
     window: VecDeque<(Instant, bool)>,
+    /// The last outcome of any request, kept in every phase (the window is not).
+    last: Option<(Instant, bool)>,
     /// Repositories that call this host. The breaker is per host (one failing host is one
     /// fact), but the gauge is per repository, because that is the label the dashboard and
     /// the operator read. Every repository that shares the host gets the same value.
@@ -99,6 +114,7 @@ impl CircuitBreaker {
             inner: Mutex::new(Inner {
                 phase: Phase::Closed,
                 window: VecDeque::new(),
+                last: None,
                 labels: vec![label],
             }),
         })
@@ -127,6 +143,26 @@ impl CircuitBreaker {
     #[must_use]
     pub fn state(&self) -> BreakerState {
         Self::state_of(&self.lock().phase)
+    }
+
+    /// What the breaker knows at `now`. Read only: it admits nothing and changes no state.
+    #[must_use]
+    pub fn view(&self, now: Instant) -> BreakerView {
+        let inner = self.lock();
+        let (state, open_for) = match inner.phase {
+            Phase::Closed => (BreakerState::Closed, None),
+            Phase::HalfOpen { .. } => (BreakerState::HalfOpen, None),
+            Phase::Open { until } if now >= until => (BreakerState::HalfOpen, None),
+            Phase::Open { until } => (BreakerState::Open, Some(until - now)),
+        };
+        let last = inner
+            .last
+            .map(|(at, ok)| (now.saturating_duration_since(at), ok));
+        BreakerView {
+            state,
+            open_for,
+            last,
+        }
     }
 
     fn state_of(phase: &Phase) -> BreakerState {
@@ -166,6 +202,7 @@ impl CircuitBreaker {
 
     fn record(&self, now: Instant, ok: bool, probe: bool) {
         let mut inner = self.lock();
+        inner.last = Some((now, ok));
         if probe {
             if ok {
                 inner.phase = Phase::Closed;
@@ -255,6 +292,52 @@ impl Drop for BreakerPermit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_view_tells_what_is_known_and_no_more() {
+        let tuning = BreakerConfig {
+            min_requests: 2,
+            open_for: Duration::from_secs(30),
+            ..BreakerConfig::default()
+        };
+        let breaker = CircuitBreaker::new(tuning, "repo");
+        let fresh = breaker.view(Instant::now());
+        assert_eq!(fresh.state, BreakerState::Closed);
+        assert_eq!(fresh.last, None, "no outcome yet is not a healthy host");
+
+        breaker
+            .admit(Instant::now())
+            .unwrap()
+            .record(Instant::now(), true);
+        tokio::time::advance(Duration::from_secs(3)).await;
+        let well = breaker.view(Instant::now());
+        assert_eq!(well.last, Some((Duration::from_secs(3), true)));
+
+        for _ in 0..2 {
+            breaker
+                .admit(Instant::now())
+                .unwrap()
+                .record(Instant::now(), false);
+        }
+        let open = breaker.view(Instant::now());
+        assert_eq!(open.state, BreakerState::Open);
+        assert_eq!(open.open_for, Some(Duration::from_secs(30)));
+        assert_eq!(open.last, Some((Duration::ZERO, false)));
+
+        tokio::time::advance(Duration::from_secs(30)).await;
+        let waiting = breaker.view(Instant::now());
+        assert_eq!(
+            waiting.state,
+            BreakerState::HalfOpen,
+            "the next request probes"
+        );
+        assert_eq!(waiting.open_for, None);
+        assert_eq!(
+            breaker.state(),
+            BreakerState::Open,
+            "the view changed nothing"
+        );
+    }
 
     fn config() -> BreakerConfig {
         BreakerConfig {

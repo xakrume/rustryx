@@ -1,5 +1,6 @@
 import { useMutation } from '@tanstack/react-query'
 import { Plug } from 'lucide-react'
+import { useState } from 'react'
 import { useFormContext } from 'react-hook-form'
 import { CheckboxField, TextField } from '@/components/form/form'
 import { StatusBadge } from '@/components/status-badge'
@@ -61,6 +62,9 @@ export function ProxySection({
 }) {
   const { watch, getValues } = useFormContext<Values>()
   const probe = useMutation({ meta: { silent: true }, mutationFn: checkUpstream })
+  // The server tests with what is typed and never with a stored password, so a user name
+  // without a password cannot be tested: it is said here instead of sent and refused.
+  const [needsPassword, setNeedsPassword] = useState(false)
   const [content, metadata, negative] = watch([
     'content_max_age_secs',
     'metadata_max_age_secs',
@@ -70,13 +74,17 @@ export function ProxySection({
 
   function test(): void {
     const v = getValues()
+    const username = v.auth_username.trim()
+    const missing = username !== '' && v.auth_password === ''
+    setNeedsPassword(missing)
+    if (missing) {
+      probe.reset()
+      return
+    }
     probe.mutate({
       format: v.format as RepoFormat,
       remote_url: v.remote_url.trim(),
-      auth:
-        v.auth_username.trim() === ''
-          ? null
-          : { username: v.auth_username.trim(), password: v.auth_password || undefined },
+      auth: username === '' ? null : { username, password: v.auth_password },
     })
   }
 
@@ -102,6 +110,9 @@ export function ProxySection({
           <span className="text-xs text-muted-foreground">{t('repoForm.proxy.testNote')}</span>
         </div>
         <div aria-live="polite">
+          {needsPassword ? (
+            <Alert variant="warning">{t('repoForm.proxy.probeNeedsPassword')}</Alert>
+          ) : null}
           {probe.data ? <ProbeResult result={probe.data} /> : null}
           {probe.error ? (
             <Alert variant="warning">{t('repoForm.proxy.probeUnavailable')}</Alert>

@@ -212,6 +212,10 @@ impl NpmHandler {
         package: &PackageName,
         version: &Version,
     ) -> Result<Response<Body>, FormatError> {
+        // While the upstream is blocked the index is not needed to serve a file that is cached.
+        if let Some(response) = cx.proxy().cached_while_blocked(req).await? {
+            return Ok(response);
+        }
         let document = self
             .upstream_document(cx, req, package, Variant::Abbreviated)
             .await?;

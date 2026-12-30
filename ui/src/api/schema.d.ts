@@ -940,7 +940,7 @@ export interface paths {
         put?: never;
         /**
          * Invalidate a proxy cache
-         * @description Marks every cached item of a proxy repository stale so the next request revalidates against the upstream. Content is kept until replaced. Idempotent in effect. A repository that is not a proxy answers 409 `conflict`.
+         * @description Marks every cached item of a proxy repository stale so the next request revalidates against the upstream. Content is kept until replaced, and is still served when the upstream cannot be reached. A copy that was written or confirmed at or before `invalidated_at` is not fresh, whatever its age, and a remembered 404 from before is forgotten. A Maven release is read again once and is permanent again afterwards. OCI manifests by digest and blobs are content addressed and are not read again. While the upstream is blocked manually, the block wins and cached content is served without a request. No `If-Match`. The version of the repository moves, so the answer carries its new `ETag`. Idempotent in effect. A repository that is not a proxy answers 409 `conflict`, and so does a request that lost against concurrent changes several times in a row.
          */
         post: operations["invalidateRepositoryCache"];
         delete?: never;
@@ -960,7 +960,7 @@ export interface paths {
         put?: never;
         /**
          * Block or unblock a proxy upstream
-         * @description Manual block: the repository serves cached content only and sends nothing upstream. Independent of the automatic circuit breaker.
+         * @description Manual block: the repository serves cached content only and sends nothing upstream. Independent of the automatic circuit breaker. While blocked, a cached copy of any age is served, and a path that is not cached answers 503 `unavailable` (a 404 the proxy still remembers stays 404). In a group, a blocked member is skipped like one whose upstream is down. No `If-Match`: a change that another request saved meanwhile is kept. Setting the state the repository already has changes nothing: no new version and no audit record. A repository that is not a proxy answers 409 `conflict`, and so does a request that lost against concurrent changes several times in a row.
          */
         post: operations["setRepositoryBlocked"];
         delete?: never;
@@ -1944,7 +1944,7 @@ export interface paths {
         put?: never;
         /**
          * Probe a proxy upstream
-         * @description Sends one bounded request (HEAD or GET of the format's index path) to the candidate upstream through the same SSRF filter, resolver, timeouts and redirect rules as real proxy traffic, and returns the outcome without the body. Not stored. Rate limited per client. A failed probe does not block saving.
+         * @description Sends one bounded request (GET of the format's index path) to the candidate upstream through the same SSRF filter, resolver, timeouts and redirect rules as real proxy traffic, and returns the outcome without the body. Nothing is retried, and the circuit breaker of the host neither refuses the request nor learns from it. Credentials are taken from the request only, never from a stored repository or registry, and are sent only to the origin of `remote_url`. Not stored. Rate limited per caller (429). A failed probe does not block saving, and is answered 200 with `ok` false. 400 is for a request that is no `UpstreamCheckRequest`, and 503 `overloaded` for a node whose probe slots are all taken. The audit record names the origin of `remote_url` (scheme, host, port) and the outcome.
          */
         post: operations["checkProxyUpstream"];
         delete?: never;
@@ -6254,7 +6254,7 @@ export interface components {
             as_of: string;
         };
         /**
-         * @description Runtime status of the upstream of a proxy repository, as seen by the answering node.
+         * @description Runtime status of the upstream of a proxy repository, as seen by the answering node. The manual block is stored with the repository and reads the same on every node. Everything else is what the circuit breaker of the upstream host on this node learned from the requests it sent, so another node may answer differently and a restart forgets it.
          * @example {
          *       "state": "ok",
          *       "blocked_until": null,
@@ -6265,17 +6265,26 @@ export interface components {
          */
         UpstreamStatus: {
             /**
-             * @description `blocked` is the manual block, `auto_blocked` the circuit breaker.
+             * @description `blocked` is the manual block, and wins over the rest. `auto_blocked`: the circuit breaker is open. `degraded`: the breaker is half open, or the last request failed. `ok`: the last request succeeded. `unknown`: this node sent no request to the host yet.
              * @enum {string}
              */
             state: "ok" | "degraded" | "blocked" | "auto_blocked" | "unknown";
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description When the circuit breaker lets the next request through. `null` unless the state is `auto_blocked`; a manual block has no end.
+             */
             blocked_until: string | null;
-            /** @description Stable error code, never raw upstream text. */
+            /** @description Stable error code, never raw upstream text. The node keeps no code of a failed request yet, so this is `null`. */
             last_error_code: string | null;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description When this node last got an outcome of a request to the host. `null` when it has none.
+             */
             last_checked_at: string | null;
-            /** @enum {string} */
+            /**
+             * @description The circuit breaker of the upstream host, also while the manual block holds.
+             * @enum {string}
+             */
             circuit: "closed" | "half_open" | "open";
         };
         /**
@@ -11946,9 +11955,14 @@ export interface components {
          *     }
          */
         UpstreamCheckRequest: {
+            /** @description Decides which path is asked. A format the node has no proxy for is a field error. */
             format: components["schemas"]["RepoFormat"];
-            /** Format: uri */
+            /**
+             * Format: uri
+             * @description Must parse as an absolute URL. Whether it may be reached is an outcome of the probe (`upstream_url_rejected`), not a field error. Its query and fragment are not sent.
+             */
             remote_url: string;
+            /** @description Credentials to probe with. The `password` is required here, because a probe never reads a stored password, so there is none to keep. */
             auth?: components["schemas"]["UpstreamAuthInput"] | null;
         };
         /**
@@ -11962,15 +11976,19 @@ export interface components {
          *     }
          */
         UpstreamCheckResult: {
+            /** @description True for a 2xx answer, for a 404 where the format is a plain tree of files (`maven2`, `raw`, `rpm`, `apt`, `apk`), and for the 401 of a registry (`docker`, `oci`) that carries a challenge, unless Basic credentials were sent and Basic was asked for again. */
             ok: boolean;
             /**
              * Format: int64
-             * @description Status of the probe request, for information.
+             * @description Status of the probe request after redirects, for information. `null` when no answer came.
              */
             http_status: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description How long the probe took. `null` when the address was refused.
+             */
             latency_ms: number | null;
-            /** @description `upstream_url_rejected`, `upstream_timeout`, `upstream_error` or `invalid_credentials`. Raw upstream text is never returned. */
+            /** @description `upstream_url_rejected` (the SSRF filter refused the URL, a redirect target, or the address a host name resolved to), `upstream_timeout`, `invalid_credentials` (401 or 403) or `upstream_error` (anything else). Raw upstream text is never returned. */
             error_code: string | null;
             /** @description SSRF rule behind `upstream_url_rejected`. */
             rule: string | null;
@@ -14818,6 +14836,8 @@ export interface operations {
             /** @description Cache invalidated. */
             200: {
                 headers: {
+                    ETag: components["headers"]["ETagHeader"];
+                    "X-Request-Id": components["headers"]["RequestIdHeader"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -14849,9 +14869,11 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Upstream state changed. */
+            /** @description The repository with the state that was asked for. */
             200: {
                 headers: {
+                    ETag: components["headers"]["ETagHeader"];
+                    "X-Request-Id": components["headers"]["RequestIdHeader"];
                     [name: string]: unknown;
                 };
                 content: {

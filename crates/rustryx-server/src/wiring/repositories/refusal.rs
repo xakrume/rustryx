@@ -102,6 +102,6 @@ pub(in crate::wiring) fn of_deletion(error: RepositoryDeleteError) -> ApiError {
     }
 }
 
-fn conflict(message: &str) -> ApiError {
+pub(super) fn conflict(message: &str) -> ApiError {
     ApiError::new(StatusCode::CONFLICT, "conflict", message)
 }

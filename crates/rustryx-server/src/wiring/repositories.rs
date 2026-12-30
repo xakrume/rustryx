@@ -1,9 +1,10 @@
-//! `/api/v1/repositories` and `GET /api/v1/blob-stores`.
+//! `/api/v1/repositories`, `GET /api/v1/blob-stores` and `POST /api/v1/upstream-checks`.
 //!
 //! The list omits a repository of which the caller may browse nothing. Creating, changing and
-//! deleting one needs `nx-admin`. The routes that change one are open to every caller and check
-//! that themselves, because a caller who cannot see the repository gets the 404 of an unknown
-//! name and not 403.
+//! deleting one needs `nx-admin`, and so do the two actions on the upstream of a proxy (the
+//! manual block and the cache reset, `actions.rs`). The routes that change one are open to every
+//! caller and check that themselves, because a caller who cannot see the repository gets the 404
+//! of an unknown name and not 403.
 
 use std::sync::Arc;
 
@@ -13,7 +14,9 @@ use axum::http::header::ETAG;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use http::{HeaderMap, HeaderValue, StatusCode};
-use rustryx_api::{ApiError, ApiPath, ApiQuery, RequestPrincipal, Requires, RouteModule, RouteSet};
+use rustryx_api::{
+    ApiError, ApiPath, ApiQuery, RateLimiter, RequestPrincipal, Requires, RouteModule, RouteSet,
+};
 use rustryx_core::identity::Principal;
 use rustryx_core::model::{RepoFormat, RepoType, Repository};
 use rustryx_core::names::RepoName;
@@ -29,6 +32,7 @@ use super::if_match;
 use super::store_health::StoreHealth;
 use super::visibility::{Sight, require_admin, sight};
 
+mod actions;
 pub(super) mod changes;
 mod create;
 mod fields;
@@ -36,16 +40,19 @@ mod listing;
 mod merge;
 mod numbers;
 mod patch;
+mod probe;
 pub(super) mod refusal;
 mod remove;
 mod stores;
+mod upstreams;
 mod view;
 
 use fields::References;
 use numbers::Counted;
+pub use upstreams::Upstreams;
 pub(super) use view::{RepositoryView, RepositoryViews};
 
-/// Why the route table does not refuse the callers of PATCH and DELETE itself.
+/// Why the route table does not refuse the callers of PATCH, DELETE and the actions itself.
 const CHANGE_REASON: &str =
     "needs nx-admin; the handler asks, so a caller who cannot see the repository gets 404";
 
@@ -84,6 +91,7 @@ impl RepositoriesModule {
             base_url: http.base_url,
             fallback_scheme: super::public_url::fallback_scheme(http.require_https),
             anonymous_enabled: http.anonymous_enabled,
+            upstreams: None,
         };
         Self {
             state: RepoApi {
@@ -98,8 +106,20 @@ impl RepositoriesModule {
                 blobs: None,
                 components: None,
                 store_health: None,
+                upstreams: None,
+                probes: probe::limiter(),
             },
         }
+    }
+
+    /// The proxy side of the node: what it knows of the upstreams, and the request of an
+    /// upstream check. Without it the upstream of a proxy reads `unknown` and a check is
+    /// answered 503, so the composition root always passes the format engine.
+    #[must_use]
+    pub fn with_upstreams(mut self, upstreams: Arc<dyn Upstreams>) -> Self {
+        self.state.views.upstreams = Some(Arc::clone(&upstreams));
+        self.state.upstreams = Some(upstreams);
+        self
     }
 
     /// Fills blob store usage from blob rows and, for a local store, the file system.
@@ -182,6 +202,21 @@ impl RouteModule for RepositoriesModule {
                 axum::routing::patch(patch::patch)
                     .delete(remove::remove)
                     .with_state(state.clone()),
+            )
+            .route(
+                "/api/v1/repositories/{name}/actions/set-blocked",
+                Requires::Delegated(CHANGE_REASON),
+                post(actions::set_blocked).with_state(state.clone()),
+            )
+            .route(
+                "/api/v1/repositories/{name}/actions/invalidate-cache",
+                Requires::Delegated(CHANGE_REASON),
+                post(actions::invalidate_cache).with_state(state.clone()),
+            )
+            .route(
+                "/api/v1/upstream-checks",
+                Requires::Admin,
+                post(probe::check).with_state(state.clone()),
             );
         stores::mount(routes, state)
     }
@@ -200,6 +235,9 @@ struct RepoApi {
     blobs: Option<Arc<dyn BlobRepo>>,
     components: Option<Arc<dyn ComponentRepo>>,
     store_health: Option<Arc<StoreHealth>>,
+    upstreams: Option<Arc<dyn Upstreams>>,
+    /// The limit of upstream checks by caller.
+    probes: Arc<RateLimiter>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -351,6 +389,8 @@ async fn load_for_change(
 }
 
 #[cfg(test)]
+mod actions_tests;
+#[cfg(test)]
 mod address_tests;
 #[cfg(test)]
 mod audit_tests;
@@ -358,6 +398,8 @@ mod audit_tests;
 mod edit_tests;
 #[cfg(test)]
 mod if_match_tests;
+#[cfg(test)]
+mod probe_tests;
 #[cfg(test)]
 mod remove_tests;
 #[cfg(test)]
@@ -389,7 +431,7 @@ pub(super) mod tests {
 
     use super::RepositoriesModule;
 
-    pub(super) struct Gate;
+    pub(in crate::wiring) struct Gate;
 
     #[async_trait]
     impl RbacChecker for Gate {

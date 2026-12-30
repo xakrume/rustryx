@@ -449,6 +449,7 @@ fn repository_module(
     base_url: Option<url::Url>,
     pool: &sqlx::PgPool,
     store_health: &Arc<store_health::StoreHealth>,
+    engine: &rustryx_format_core::FormatEngine,
 ) -> anyhow::Result<Arc<dyn RouteModule>> {
     Ok(Arc::new(
         repositories::RepositoriesModule::new(
@@ -470,7 +471,8 @@ fn repository_module(
         )
         .with_blobs(Arc::clone(&repos.blobs))
         .with_store_health(Arc::clone(store_health))
-        .with_components(Arc::clone(&repos.components)),
+        .with_components(Arc::clone(&repos.components))
+        .with_upstreams(Arc::new(engine.clone())),
     ))
 }
 
@@ -509,8 +511,17 @@ fn management_modules(
     engine: rustryx_format_core::FormatEngine,
     store_health: &Arc<store_health::StoreHealth>,
 ) -> anyhow::Result<Vec<Arc<dyn RouteModule>>> {
+    let upstreams: Arc<dyn repositories::Upstreams> = Arc::new(engine.clone());
     Ok(vec![
-        repository_module(config, repos, rbac, base_url.clone(), &pool, store_health)?,
+        repository_module(
+            config,
+            repos,
+            rbac,
+            base_url.clone(),
+            &pool,
+            store_health,
+            &engine,
+        )?,
         compat_module(config, repos, rbac, base_url.clone())?,
         Arc::new(browse::BrowseModule::new(
             Arc::clone(&repos.repositories),
@@ -570,6 +581,7 @@ fn management_modules(
                 base_url,
                 fallback_scheme: public_url::fallback_scheme(config.server.require_https),
                 anonymous_enabled: config.auth.anonymous_enabled,
+                upstreams: Some(upstreams),
             },
             quotas: Arc::new(PgQuotaRepo::new(pool.clone())),
             rbac: Arc::clone(rbac) as Arc<dyn RbacChecker>,

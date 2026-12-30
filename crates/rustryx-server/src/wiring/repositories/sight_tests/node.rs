@@ -391,6 +391,7 @@ fn projects(store: &MemStore, rbac: &Arc<dyn RbacChecker>) -> ProjectsModule {
             base_url: None,
             fallback_scheme: "http",
             anonymous_enabled: true,
+            upstreams: None,
         },
         quotas: shared(),
         rbac: Arc::clone(rbac),

@@ -129,12 +129,6 @@ deferred:
   - updateLdapProvider
   - verifyLdapProvider
   - updateOidcProvider
-# API-02: cache and upstream of a proxy (3)
-- issue: 59
-  operations:
-  - invalidateRepositoryCache
-  - setRepositoryBlocked
-  - checkProxyUpstream
 # API-03: users, roles and privileges (16)
 - issue: 60
   operations:

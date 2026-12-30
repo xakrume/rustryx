@@ -489,31 +489,54 @@ export const handlers: HttpHandler[] = [
     return new HttpResponse(null, { status: 204 })
   }),
 
+  // As the node answers (crates/rustryx-server/src/wiring/repositories/probe.rs): a request that
+  // is no check is 400, a check that failed is 200 with `ok: false`.
   http.post(`${API}/upstream-checks`, async ({ request }) => {
     await delay(LATENCY_MS)
     const guard = requireSession(request)
     if (guard instanceof Response) return guard
     if (sessionUser()?.admin !== true) return forbidden()
-    const body = await readBody<{ remote_url: string }>(request)
+    const body = await readBody<{
+      format?: unknown
+      remote_url?: unknown
+      auth?: { username?: unknown; password?: unknown } | null
+    }>(request)
+    const fields: Field[] = []
+    if (typeof body?.format !== 'string') {
+      fields.push({ field: '/format', code: 'required', message: 'Expected a repository format' })
+    }
     let host = ''
     try {
-      host = new URL(body?.remote_url ?? '').hostname
+      host = new URL(typeof body?.remote_url === 'string' ? body.remote_url : '').hostname
     } catch {
-      return invalid([{ field: '/remote_url', code: 'invalid_url', message: 'Not a valid URL' }])
+      fields.push({
+        field: '/remote_url',
+        code: 'invalid_url',
+        message: 'Expected an absolute URL',
+      })
     }
+    // A check never reads a stored password, so there is none to keep.
+    if (body?.auth && typeof body.auth.password !== 'string') {
+      fields.push({
+        field: '/auth/password',
+        code: 'required',
+        message: 'There is no stored password to keep',
+      })
+    }
+    if (fields.length > 0) return invalid(fields)
     const result = PRIVATE_HOST.test(host)
       ? {
           ok: false,
           http_status: null,
           latency_ms: null,
           error_code: 'upstream_url_rejected',
-          rule: 'private_address',
+          rule: 'forbidden_address',
         }
       : host.includes('down')
         ? {
             ok: false,
             http_status: null,
-            latency_ms: null,
+            latency_ms: 10_000,
             error_code: 'upstream_timeout',
             rule: null,
           }
@@ -521,35 +544,57 @@ export const handlers: HttpHandler[] = [
     return json(result)
   }),
 
+  // Both actions take no `If-Match` and move the version of the repository when they change it
+  // (crates/rustryx-server/src/wiring/repositories/actions.rs).
   http.post(`${API}/repositories/:name/actions/invalidate-cache`, async ({ request, params }) => {
     await delay(LATENCY_MS)
     const guard = requireSession(request)
     if (guard instanceof Response) return guard
-    if (sessionUser()?.admin !== true) return forbidden()
     const repo = findVisible(String(params.name))
     if (repo === undefined) return problem(404, 'repository_not_found', 'Repository not found')
+    if (sessionUser()?.admin !== true) return forbidden()
     if (repo.repo_type !== 'proxy')
       return problem(409, 'conflict', 'Only proxy repositories have a cache')
-    return json({ invalidated_at: nowIso() })
+    bumpVersion(repo)
+    return json({ invalidated_at: nowIso() }, { headers: { ETag: etagOf(repo) } })
   }),
 
   http.post(`${API}/repositories/:name/actions/set-blocked`, async ({ request, params }) => {
     await delay(LATENCY_MS)
     const guard = requireSession(request)
     if (guard instanceof Response) return guard
-    if (sessionUser()?.admin !== true) return forbidden()
     const repo = findVisible(String(params.name))
     if (repo === undefined) return problem(404, 'repository_not_found', 'Repository not found')
+    if (sessionUser()?.admin !== true) return forbidden()
+    const body = await readBody<Record<string, unknown>>(request)
+    const unknown = Object.keys(body ?? {}).filter((key) => key !== 'blocked')
+    if (typeof body?.blocked !== 'boolean' || unknown.length > 0) {
+      return invalid(
+        unknown.length > 0
+          ? unknown.map((key) => ({
+              field: `/${key}`,
+              code: 'unknown_field',
+              message: 'There is no such field',
+            }))
+          : [{ field: '/blocked', code: 'required', message: 'Expected true or false' }],
+      )
+    }
     if (repo.repo_type !== 'proxy' || repo.upstream === null) {
       return problem(409, 'conflict', 'Only proxy repositories have an upstream')
     }
-    const body = await readBody<{ blocked: boolean }>(request)
+    // Asking for the state the repository has changes nothing: the same version, the same tag.
+    if ((repo.upstream.state === 'blocked') === body.blocked) {
+      return json(present(repo), { headers: { ETag: etagOf(repo) } })
+    }
+    // Without the block the state is what the node learned from its requests: `unknown` when it
+    // has no outcome of one. A manual block has no end.
+    const lifted = repo.upstream.last_checked_at === null ? 'unknown' : 'ok'
     const next: RepositoryWithSettings = {
       ...repo,
       upstream: {
         ...repo.upstream,
-        state: body?.blocked ? 'blocked' : 'ok',
-        last_checked_at: nowIso(),
+        state: body.blocked ? 'blocked' : lifted,
+        blocked_until: null,
       },
     }
     replaceRepository(next)

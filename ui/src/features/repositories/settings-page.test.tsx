@@ -5,10 +5,9 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { REPOSITORY_SETTINGS } from '@/api/repository-settings'
 import { resetContent } from '@/features/components/mock-content'
 import { repositories } from '@/mocks/store'
-import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import type { RepositoryView } from './api'
-import { bumpVersion, resetRepositories } from './mock-state'
+import { bumpVersion, etagOf, resetRepositories } from './mock-state'
 
 // The first renders of a file are slow when many test files run at once.
 configure({ asyncUtilTimeout: 10_000 })
@@ -16,7 +15,6 @@ configure({ asyncUtilTimeout: 10_000 })
 beforeEach(() => {
   resetRepositories()
   resetContent()
-  serveDeferred('invalidateRepositoryCache', 'setRepositoryBlocked')
 })
 
 const stored = (name: string) => repositories.find((r) => r.name === name)!
@@ -266,6 +264,29 @@ describe('repository settings', () => {
     expect(stored('npm-proxy').upstream?.state).toBe('blocked')
     await user.click(await screen.findByRole('button', { name: 'Unblock upstream' }))
     expect(await screen.findByText('The upstream of npm-proxy is unblocked.')).toBeInTheDocument()
+  })
+
+  it('saves after a cache reset and a block with the version they moved', async () => {
+    const user = userEvent.setup()
+    const bodies: unknown[] = []
+    await open('/repositories/npm-proxy/settings', { user: 'admin', overrides: [spy(bodies)] })
+    const read = etagOf(stored('npm-proxy'))
+    await user.click(screen.getByRole('button', { name: 'Invalidate cache' }))
+    expect(await screen.findByText('The cache of npm-proxy is stale now.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Block upstream' }))
+    expect(await screen.findByText('The upstream of npm-proxy is blocked.')).toBeInTheDocument()
+    // Both actions moved the version on the server, as an edit does. The page read it again:
+    // the button says what the repository is now.
+    expect(etagOf(stored('npm-proxy'))).not.toBe(read)
+    await screen.findByRole('button', { name: 'Unblock upstream' })
+    await user.clear(screen.getByLabelText('Concurrent upstream requests'))
+    await user.type(screen.getByLabelText('Concurrent upstream requests'), '7')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Settings of npm-proxy saved.')).toBeInTheDocument()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(bodies).toEqual([{ proxy: { max_concurrent_upstream: 7 } }])
+    // The save is no word about the upstream: the block stays.
+    expect(stored('npm-proxy').upstream?.state).toBe('blocked')
   })
 
   it('warns before leaving with unsaved edits', async () => {

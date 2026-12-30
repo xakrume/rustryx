@@ -108,6 +108,26 @@ pub(in crate::wiring) fn deleted(repository: &Repository, outcome: DeletedReposi
     }))
 }
 
+/// `repository.set_blocked`: the manual block of the upstream was set or lifted.
+pub(super) fn blocked(repository: &Repository, blocked: bool) -> Change {
+    let change = Change::new(
+        AuditKind::ConfigChange,
+        "repository.set_blocked",
+        repository.name.as_str(),
+    );
+    in_its_project(change, repository).with_detail(json!({ "blocked": blocked }))
+}
+
+/// `repository.invalidate_cache`. `answer` is what the caller was told: the time of the reset.
+pub(super) fn cache_invalidated(repository: &Repository, answer: Option<Value>) -> Change {
+    let change = Change::new(
+        AuditKind::ConfigChange,
+        "repository.invalidate_cache",
+        repository.name.as_str(),
+    );
+    in_its_project(change, repository).with_detail(answer.unwrap_or_else(|| json!({})))
+}
+
 fn in_its_project(change: Change, repository: &Repository) -> Change {
     match &repository.project {
         Some(project) => change.in_project(project.id),

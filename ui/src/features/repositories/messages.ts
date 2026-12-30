@@ -307,6 +307,8 @@ export const repositoriesMessages = {
       probeFailedBody: 'You can still save this repository. Reason:',
       probeRule: 'Refused by rule',
       probeUnavailable: 'The test could not be run right now. You can still save.',
+      probeNeedsPassword:
+        'Type the password to test with this user name. A stored password is never used for a test.',
       credentials: 'Credentials',
       credentialsBody:
         'Only if the upstream needs a sign in. The password is stored sealed and never shown again.',

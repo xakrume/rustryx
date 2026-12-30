@@ -172,29 +172,17 @@ async fn live_get(
         HeaderValue::from_str(accept)
             .map_err(|_| FormatError::internal("a constant accept value is not a header"))?,
     );
+    let url = upstream_url(op.cx, upstream, tail, query)?;
+    let call = UpstreamCall::new(repository, config, Method::GET, url, CallClass::Metadata);
     // A token and Basic credentials never travel together: the token replaces them.
-    let credentials = match auth {
+    let call = match auth {
         UpstreamAuth::Bearer(bearer) => {
             headers.insert(header::AUTHORIZATION, bearer.clone());
-            None
+            call.without_credentials()
         }
-        UpstreamAuth::Direct => config.auth.clone(),
+        UpstreamAuth::Direct => call,
     };
-    let result = op
-        .cx
-        .upstream()
-        .execute(UpstreamCall {
-            repository: repository.id,
-            repo_name: repository.name.to_string(),
-            method: Method::GET,
-            url: upstream_url(op.cx, upstream, tail, query)?,
-            headers,
-            credentials,
-            max_concurrent: config.max_concurrent_upstream,
-            class: CallClass::Metadata,
-        })
-        .await
-        .map_err(|error| FormatError::upstream(error.kind(), error.to_string()))?;
+    let result = op.cx.upstream().execute(call.with_headers(headers)).await?;
     match result.status.as_u16() {
         200 => {}
         404 | 410 => return Err(FormatError::NotFound),

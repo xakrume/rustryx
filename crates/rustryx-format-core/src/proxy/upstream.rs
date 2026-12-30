@@ -68,7 +68,15 @@ pub enum UpstreamError {
     /// The per-repository concurrency cap did not free up in time.
     #[error("upstream concurrency limit reached")]
     Overloaded,
+    /// An administrator blocked the upstream of the repository, so nothing was sent. Not
+    /// [`UpstreamError::Blocked`]: that one is the URL policy, and is audited as an attack.
+    #[error("the upstream of the repository is blocked manually")]
+    ManualBlock,
 }
+
+/// What a client reads when the upstream is blocked manually and no cached copy can answer.
+pub(crate) const MANUAL_BLOCK_REASON: &str =
+    "the upstream of this repository is blocked by an administrator";
 
 impl UpstreamError {
     /// Coarse failure class for responses and metrics.
@@ -78,6 +86,8 @@ impl UpstreamError {
             // Our own concurrency cap says nothing about the upstream, but the client sees
             // the same thing: nothing answered. The proxy turns it into a 503 before this.
             Self::Overloaded => UpstreamFailureKind::Unreachable,
+            // No class of its own: what a request answers is decided by `FormatError::from`,
+            // which every caller of the executor uses and which makes this a 503.
             other => UpstreamFailureKind::of(&other.to_core()),
         }
     }
@@ -85,8 +95,9 @@ impl UpstreamError {
     /// The projection onto the core contract. Lossy on purpose: the core error is a label,
     /// the detail (timeout phase, rejected host, text) stays in this type and in the log.
     ///
-    /// `Overloaded` is the local concurrency cap, not an upstream fault; it has no core
-    /// counterpart and maps to `CircuitOpen`, the closest "we are not calling it now".
+    /// `Overloaded` is the local concurrency cap and `ManualBlock` the decision of an
+    /// administrator, not upstream faults; they have no core counterpart and map to
+    /// `CircuitOpen`, the closest "we are not calling it now".
     #[must_use]
     pub fn to_core(&self) -> CoreUpstreamError {
         match self {
@@ -94,7 +105,9 @@ impl UpstreamError {
             Self::Timeout(_) => CoreUpstreamError::Timeout,
             Self::Blocked(rejection) => CoreUpstreamError::Blocked(rejection.label()),
             Self::Protocol(_) | Self::TooManyRedirects => CoreUpstreamError::Protocol,
-            Self::CircuitOpen | Self::Overloaded => CoreUpstreamError::CircuitOpen,
+            Self::CircuitOpen | Self::Overloaded | Self::ManualBlock => {
+                CoreUpstreamError::CircuitOpen
+            }
         }
     }
 
@@ -111,6 +124,7 @@ impl UpstreamError {
             Self::Body(_) => "body",
             Self::CircuitOpen => "circuit_open",
             Self::Overloaded => "overloaded",
+            Self::ManualBlock => "manual_block",
         }
     }
 
@@ -121,6 +135,21 @@ impl UpstreamError {
             self,
             Self::Connect(_) | Self::Timeout(TimeoutPhase::Connect | TimeoutPhase::Headers)
         )
+    }
+}
+
+/// How a failed upstream call reads to the client of a repository: the one mapping for every
+/// caller of the executor. A manual block is a 503, so that a client does not remember an
+/// absence, and everything else the 502 or 504 of its class.
+impl From<UpstreamError> for crate::error::FormatError {
+    fn from(error: UpstreamError) -> Self {
+        match error {
+            UpstreamError::ManualBlock => Self::Unavailable {
+                reason: MANUAL_BLOCK_REASON,
+                retry_after: None,
+            },
+            other => Self::upstream(other.kind(), other.to_string()),
+        }
     }
 }
 
@@ -347,6 +376,20 @@ mod tests {
         assert!(!UpstreamError::Timeout(TimeoutPhase::Total).is_retryable());
         assert!(!UpstreamError::Blocked(UrlRejection::NoHost).is_retryable());
         assert!(!UpstreamError::CircuitOpen.is_retryable());
+        assert!(!UpstreamError::ManualBlock.is_retryable());
+    }
+
+    #[test]
+    fn a_manual_block_reads_as_503_and_everything_else_as_its_class() {
+        use crate::error::FormatError;
+        let blocked = FormatError::from(UpstreamError::ManualBlock);
+        assert_eq!(blocked.status(), http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(blocked.retry_after(), None);
+        let refused = FormatError::from(UpstreamError::Blocked(UrlRejection::NoHost));
+        assert_eq!(refused.status(), http::StatusCode::BAD_GATEWAY);
+        assert_eq!(refused.code(), "upstream_blocked");
+        let late = FormatError::from(UpstreamError::Timeout(TimeoutPhase::Total));
+        assert_eq!(late.status(), http::StatusCode::GATEWAY_TIMEOUT);
     }
 
     #[test]
@@ -399,6 +442,7 @@ mod tests {
             (UpstreamError::Body("x".into()), "body"),
             (UpstreamError::CircuitOpen, "circuit_open"),
             (UpstreamError::Overloaded, "overloaded"),
+            (UpstreamError::ManualBlock, "manual_block"),
         ] {
             assert_eq!(error.metric_kind(), kind, "{error}");
         }

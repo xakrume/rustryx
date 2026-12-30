@@ -15,6 +15,12 @@
 //! version there: an edit can point the repository at another upstream, and neither a token
 //! of the old one nor the realm it named may be used after that.
 //!
+//! A repository whose upstream is **blocked manually** is never probed and gets no token:
+//! [`UpstreamTokens::authorization`] answers `Direct` at once, without a request and without
+//! remembering that answer, so a cached tag is served by the pipeline with nothing sent, and
+//! whatever is not cached is refused by the executor (503). Both a block and a cache reset move
+//! the version of the repository, so what is cached here is looked up afresh after either.
+//!
 //! Where credentials go, and where they must never go: the Basic credentials are sent to the
 //! probe URL and the realm only, by the executor, which sends credentials to the origin of
 //! the call and strips them on a redirect to another origin. A token is a [`HeaderValue`] marked
@@ -152,6 +158,11 @@ impl UpstreamTokens {
     ) -> Result<UpstreamAuth, FormatError> {
         let settings = SettingsKey::of(cx.repository());
         let config = proxy_config(cx)?;
+        if config.blocked {
+            // Nothing may be sent, so there is nothing to authorize. Not cached: the answer
+            // says nothing about the upstream.
+            return Ok(UpstreamAuth::Direct);
+        }
         let probe = match self.probes.get(&settings).await {
             Some(probe) if !refresh => probe,
             _ => {
@@ -205,7 +216,7 @@ impl UpstreamTokens {
         }
         let mut headers = HeaderMap::new();
         headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
-        let result = run(cx, config, url, headers, config.auth.clone(), Method::GET).await?;
+        let result = run(cx, config, url, headers).await?;
         match result.status.as_u16() {
             200 => {}
             401 | 403 => {
@@ -294,15 +305,7 @@ async fn probe(cx: &FormatContext, config: &ProxyConfig) -> Result<Probe, Format
         })?;
         segments.pop_if_empty().push("v2").push("");
     }
-    let result = run(
-        cx,
-        config,
-        url,
-        HeaderMap::new(),
-        config.auth.clone(),
-        Method::GET,
-    )
-    .await?;
+    let result = run(cx, config, url, HeaderMap::new()).await?;
     let status = result.status.as_u16();
     match status {
         // Open, or accepting the Basic credentials of the repository directly; and an
@@ -335,30 +338,23 @@ async fn probe(cx: &FormatContext, config: &ProxyConfig) -> Result<Probe, Format
     }
 }
 
-/// One call through the executor: SSRF policy, breaker, concurrency cap, timeouts, retries.
+/// One `GET` through the executor, with the stored credentials of the repository: SSRF policy,
+/// breaker, concurrency cap, timeouts, retries.
 async fn run(
     cx: &FormatContext,
     config: &ProxyConfig,
     url: Url,
     headers: HeaderMap,
-    credentials: Option<rustryx_core::model::UpstreamAuth>,
-    method: Method,
 ) -> Result<rustryx_format_core::proxy::executor::UpstreamResult, FormatError> {
-    let repository = cx.repository();
-    let call = UpstreamCall {
-        repository: repository.id,
-        repo_name: repository.name.to_string(),
-        method,
+    let call = UpstreamCall::new(
+        cx.repository(),
+        config,
+        Method::GET,
         url,
-        headers,
-        credentials,
-        max_concurrent: config.max_concurrent_upstream,
-        class: CallClass::Metadata,
-    };
-    cx.upstream()
-        .execute(call)
-        .await
-        .map_err(|error| FormatError::upstream(error.kind(), error.to_string()))
+        CallClass::Metadata,
+    )
+    .with_headers(headers);
+    Ok(cx.upstream().execute(call).await?)
 }
 
 #[cfg(test)]

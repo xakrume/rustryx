@@ -42,6 +42,7 @@ pub use catalog::{CatalogPage, CatalogService, catalog_response};
 pub use config::{OciConfig, RepositoryOptions};
 pub use error::{OciError, OciErrorCode};
 pub use handler::OciHandler;
+pub use proxy::{UpstreamChallenge, upstream_challenge};
 pub use token::{
     AccessGrant, Action, GrantResource, HmacTokenCodec, IssuedToken, OciTokenService,
     RegistryTokenClaims, TokenError, TokenIssuer, TokenRequest, TokenRequestError,

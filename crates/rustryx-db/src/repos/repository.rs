@@ -120,6 +120,16 @@ struct StoredProxy {
     namespace_allowlist: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bandwidth_limit_kbps: Option<u32>,
+    /// The manual block and the cache reset follow the same rule as the fields above: absent
+    /// until an administrator uses them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    blocked: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "rustryx_core::rfc3339::option"
+    )]
+    cache_invalidated_at: Option<OffsetDateTime>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -166,6 +176,8 @@ fn seal_proxy(
             .collect(),
         namespace_allowlist: proxy.namespace_allowlist.clone(),
         bandwidth_limit_kbps: proxy.bandwidth_limit_kbps,
+        blocked: proxy.blocked,
+        cache_invalidated_at: proxy.cache_invalidated_at,
     };
     serde_json::to_value(stored).map_err(|_| corrupt("serialize proxy config"))
 }
@@ -203,6 +215,8 @@ fn open_proxy(
         .collect();
     proxy.namespace_allowlist = stored.namespace_allowlist;
     proxy.bandwidth_limit_kbps = stored.bandwidth_limit_kbps;
+    proxy.blocked = stored.blocked;
+    proxy.cache_invalidated_at = stored.cache_invalidated_at;
     Ok(proxy)
 }
 
@@ -549,5 +563,43 @@ impl RepositoryRepo for PgRepositoryRepo {
         request: &RepositoryDelete,
     ) -> Result<DeletedRepository, RepositoryDeleteError> {
         self.delete_with_checks(id, request).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use time::macros::datetime;
+
+    use super::*;
+    use crate::sealer::{AeadSealer, KeyEntry};
+
+    fn sealer() -> AeadSealer {
+        let key = KeyEntry::from_bytes("test", [7; 32]).expect("key");
+        AeadSealer::new(key, Vec::new()).expect("sealer")
+    }
+
+    #[test]
+    fn the_manual_block_and_the_cache_reset_survive_the_stored_form() {
+        let id = RepositoryId::generate();
+        let mut proxy = ProxyConfig::new("https://repo.example.org/maven2");
+        proxy.blocked = true;
+        proxy.cache_invalidated_at = Some(datetime!(2026-10-24 09:15:30.123456 UTC));
+        let stored = seal_proxy(&sealer(), id, &proxy).expect("seal");
+        let back = open_proxy(&sealer(), id, stored).expect("open");
+        assert!(back.blocked);
+        assert_eq!(back.cache_invalidated_at, proxy.cache_invalidated_at);
+    }
+
+    #[test]
+    fn a_proxy_that_uses_neither_keeps_the_shape_older_rows_have() {
+        let id = RepositoryId::generate();
+        let proxy = ProxyConfig::new("https://repo.example.org/maven2");
+        let stored = seal_proxy(&sealer(), id, &proxy).expect("seal");
+        let object = stored.as_object().expect("an object");
+        assert!(!object.contains_key("blocked"));
+        assert!(!object.contains_key("cache_invalidated_at"));
+        let back = open_proxy(&sealer(), id, stored).expect("open");
+        assert!(!back.blocked);
+        assert_eq!(back.cache_invalidated_at, None);
     }
 }

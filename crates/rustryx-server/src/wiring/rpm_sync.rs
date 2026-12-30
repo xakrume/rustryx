@@ -25,6 +25,7 @@ use rustryx_format_raw::rpm_index::{self, IndexError};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+mod block;
 mod exclusion;
 
 pub(super) use exclusion::remember_sync_exclusions;
@@ -368,6 +369,7 @@ async fn run_sync(
     repository: Arc<rustryx_core::model::Repository>,
     principal: Principal,
 ) -> Result<(), String> {
+    block::refuse_blocked(api.repositories.as_ref(), repository.id).await?;
     record_sync(
         api,
         &principal,
@@ -405,6 +407,7 @@ async fn run_sync(
         if stopping(api, name) {
             return Ok(());
         }
+        block::refuse_blocked(api.repositories.as_ref(), repository.id).await?;
         let mut work = Vec::new();
         for path in chunk {
             if api
