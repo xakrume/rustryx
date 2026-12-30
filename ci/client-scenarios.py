@@ -51,6 +51,22 @@ def require_tools(names: list[str] | tuple[str, ...] = REQUIRED) -> None:
         raise MissingTool("missing tools: " + ", ".join(missing))
 
 
+def ensure_skopeo_policy(
+    system: Path = Path("/etc/containers/policy.json"),
+    user: Path | None = None,
+) -> None:
+    """skopeo refuses to copy when neither policy file exists. The CI image has neither."""
+    if user is None:
+        user = Path.home() / ".config" / "containers" / "policy.json"
+    if system.is_file() or user.is_file():
+        return
+    user.parent.mkdir(parents=True, exist_ok=True)
+    user.write_text(
+        '{\n  "default": [{"type": "insecureAcceptAnything"}]\n}\n',
+        encoding="utf-8",
+    )
+
+
 def run(args: list[str], cwd: Path | None = None, env: dict[str, str] | None = None, timeout: int = 300) -> subprocess.CompletedProcess[str]:
     merged = os.environ.copy()
     if env:
@@ -757,6 +773,7 @@ def main() -> int:
     except MissingTool as err:
         print(err, file=sys.stderr)
         return 1
+    ensure_skopeo_policy()
 
     prefix = Path(os.environ.get("RUSTRYX_CLIENT_PREFIX", ROOT / ".client-tools"))
     os.environ["RUSTRYX_CLIENT_PREFIX"] = str(prefix)

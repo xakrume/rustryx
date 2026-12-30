@@ -2,6 +2,7 @@
 
 import importlib.util
 import pathlib
+import tempfile
 import unittest
 
 CI = pathlib.Path(__file__).resolve().parent.parent
@@ -22,6 +23,24 @@ class MissingToolTests(unittest.TestCase):
         with self.assertRaises(module.MissingTool) as raised:
             module.require_tools(["mvn", "definitely-not-a-client-tool"])
         self.assertIn("definitely-not-a-client-tool", str(raised.exception))
+
+    def test_missing_skopeo_policy_is_written_for_the_job(self):
+        module = load()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            user = root / "policy.json"
+            module.ensure_skopeo_policy(system=root / "missing.json", user=user)
+            self.assertIn("insecureAcceptAnything", user.read_text(encoding="utf-8"))
+
+    def test_existing_skopeo_policy_is_left_alone(self):
+        module = load()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            system = root / "system.json"
+            system.write_text("{}\n", encoding="utf-8")
+            user = root / "user.json"
+            module.ensure_skopeo_policy(system=system, user=user)
+            self.assertFalse(user.exists())
 
     def test_lock_pins_every_client(self):
         text = (CI / "tools.lock").read_text(encoding="utf-8")
