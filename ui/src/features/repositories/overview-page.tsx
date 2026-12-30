@@ -153,7 +153,7 @@ function Upstream({ repo }: { repo: RepositoryView }) {
               {upstream.last_error_code}
             </Fact>
           ) : null}
-          {upstream ? (
+          {upstream?.last_checked_at ? (
             <Fact label={t('repoForm.upstream.checked')}>
               <RelativeTime value={upstream.last_checked_at} />
             </Fact>

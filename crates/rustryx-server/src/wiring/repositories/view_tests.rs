@@ -58,6 +58,7 @@ async fn view_without_a_store(principal: &Principal) -> Result<Value, ApiError> 
         base_url: None,
         fallback_scheme: "http",
         anonymous_enabled: false,
+        upstreams: None,
     };
     let proxy = repository("raw-proxy", RepoFormat::Raw, RepoType::Proxy);
     let view = views
@@ -89,4 +90,24 @@ async fn a_missing_blob_store_is_reported_to_an_administrator() {
         .await
         .expect_err("the store is missing");
     assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// The status of the upstream is for everyone who sees the proxy. It tells how the upstream is
+/// and not where it is: the address is a setting, and settings are for administrators.
+#[tokio::test]
+async fn a_caller_without_the_settings_reads_the_state_of_the_upstream_and_not_its_address() {
+    let view = view_without_a_store(&principal_with_roles(&[]))
+        .await
+        .expect("view");
+    let expected = serde_json::json!({
+        "state": "unknown",
+        "blocked_until": null,
+        "last_error_code": null,
+        "last_checked_at": null,
+        "circuit": "closed",
+    });
+    assert_eq!(view["upstream"], expected);
+    let host = url::Url::parse(rustryx_testkit::fixtures::PROXY_REMOTE_URL).expect("url");
+    let host = host.host_str().expect("host").to_owned();
+    assert!(!view.to_string().contains(&host), "{view}");
 }

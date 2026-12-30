@@ -12,26 +12,41 @@
 //! Everything that makes this safe lives in the submodules: [`ssrf`] (what may be
 //! requested), [`executor`] (timeouts, retries, breaker, concurrency cap),
 //! [`flight`] (exactly one upstream request per key), [`negative`] (404 memory).
+//!
+//! Two settings of the repository change the flow, both set by an administrator and both read
+//! from the repository of the request, so they act on every node at once:
+//!
+//! * the **manual block** ([`blocked`]): nothing is sent to the upstream. A cached copy is
+//!   served whatever its age, a remembered 404 stays a 404, and anything else is a 503;
+//! * the **cache reset** ([`freshness`]): a copy written at or before the reset is not fresh
+//!   and a 404 remembered at or before it is forgotten, so the next read asks the upstream.
+//!   Nothing is deleted. While the block is on, the block wins.
+//!
 //! The upstream's 401 and 403 are never forwarded: they become 502 (the client
 //! cannot fix our credentials), or 404 for upstreams that answer 403 for a missing
 //! object when the format says so ([`ProxyFetch::forbidden_is_miss`]).
 
+mod blocked;
 pub mod breaker;
 pub mod executor;
+mod fetch;
 mod fill;
 pub mod flight;
+pub mod freshness;
 pub mod negative;
+pub mod probe;
+mod redirect;
+mod replacement;
 pub mod ssrf;
 mod target;
 pub mod upstream;
 pub(crate) mod validators;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum_core::body::Body;
 use bytes::Bytes;
-use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, header};
+use http::{HeaderMap, HeaderValue, Method, Response, StatusCode, header};
 use rustryx_core::error::UpstreamError as CoreUpstreamError;
 use rustryx_core::model::{Asset, BlobRecord, Component, ProxyConfig, RepoType};
 use rustryx_core::ports::BlobKey;
@@ -39,6 +54,7 @@ use time::OffsetDateTime;
 use tokio::sync::oneshot;
 use url::Url;
 
+pub use fetch::ProxyFetch;
 pub use fill::{FillFailure, FillOutcome};
 pub use target::UpstreamPath;
 
@@ -46,143 +62,19 @@ use self::executor::{CallClass, UpstreamCall};
 use self::fill::{ExistingCopy, FillJob, FillPlan, TeeHead, tee_body, tee_headers};
 use self::flight::{FlightKey, Join, WaitError};
 use self::target::build_upstream_url;
-use crate::checksum::{ChecksumSource, ExpectedChecksum};
 use crate::conditional::{etag_from_checksums, format_http_date};
 use crate::context::FormatContext;
 use crate::error::{FormatError, UpstreamFailureKind};
 use crate::hosted::{
-    CacheStatus, ComponentSpec, ServeOptions, X_RUSTRYX_CACHE, remove_asset, remove_component,
-    serve_asset,
+    CacheStatus, ServeOptions, X_RUSTRYX_CACHE, remove_asset, remove_component, serve_asset,
 };
 use crate::metrics;
 use crate::path::NormalizedPath;
-use crate::request::ArtifactRequest;
 use crate::stream::collect_bounded;
 
 /// Attempts at becoming (or following) a leader before giving up. A second one is
 /// only needed when the first leader vanished without a result (shutdown).
 const JOIN_ATTEMPTS: usize = 2;
-
-/// What a format asks of the proxy pipeline for one request.
-#[derive(Clone)]
-pub struct ProxyFetch<'a> {
-    request: &'a ArtifactRequest,
-    upstream_path: Option<UpstreamPath>,
-    upstream_query: Option<String>,
-    accept: Option<HeaderValue>,
-    extra_headers: HeaderMap,
-    cache_path: Option<String>,
-    content_type: Option<String>,
-    expected: Option<ExpectedChecksum>,
-    checksum_source: Option<Arc<dyn ChecksumSource>>,
-    component: Option<ComponentSpec>,
-    forbidden_is_miss: bool,
-}
-
-impl<'a> ProxyFetch<'a> {
-    /// Fetch of the request's own path from the upstream, cached under the same path.
-    #[must_use]
-    pub fn new(request: &'a ArtifactRequest) -> Self {
-        Self {
-            request,
-            upstream_path: None,
-            upstream_query: None,
-            accept: None,
-            extra_headers: HeaderMap::new(),
-            cache_path: None,
-            content_type: None,
-            expected: None,
-            checksum_source: None,
-            component: None,
-            forbidden_is_miss: false,
-        }
-    }
-
-    /// Requests a different upstream path than the request path (default: the same).
-    #[must_use]
-    pub fn upstream_path(mut self, path: UpstreamPath) -> Self {
-        self.upstream_path = Some(path);
-        self
-    }
-
-    /// Query string for the upstream, already percent-encoded. Nothing from the
-    /// client's query is forwarded unless the format passes it here.
-    #[must_use]
-    pub fn upstream_query(mut self, query: impl Into<String>) -> Self {
-        self.upstream_query = Some(query.into());
-        self
-    }
-
-    /// `Accept` header for the upstream (pub `application/vnd.pub.v2+json`, PEP 691).
-    #[must_use]
-    pub fn accept(mut self, accept: HeaderValue) -> Self {
-        self.accept = Some(accept);
-        self
-    }
-
-    /// Adds a header for the upstream. Only what the format passes is sent: client
-    /// headers are never forwarded wholesale.
-    #[must_use]
-    pub fn header(mut self, name: HeaderName, value: HeaderValue) -> Self {
-        let mut value = value;
-        // Anything that carries credentials must not show up in a `Debug` dump of the request.
-        if name == header::AUTHORIZATION
-            || name == header::COOKIE
-            || name == header::PROXY_AUTHORIZATION
-        {
-            value.set_sensitive(true);
-        }
-        self.extra_headers.insert(name, value);
-        self
-    }
-
-    /// Storage path of the cached copy (default: the request path). It must be
-    /// derived deterministically from the request, never from upstream data, and
-    /// must differ for variants of one URL that have different content (for
-    /// example the same path with two `Accept` types).
-    #[must_use]
-    pub fn cache_path(mut self, path: impl Into<String>) -> Self {
-        self.cache_path = Some(path.into());
-        self
-    }
-
-    /// Content type to store when the upstream sends none.
-    #[must_use]
-    pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
-        self.content_type = Some(content_type.into());
-        self
-    }
-
-    /// A checksum known before the fetch (pub `archive_sha256`, npm integrity). The
-    /// body is then verified before any byte reaches the client.
-    #[must_use]
-    pub fn expect(mut self, checksum: ExpectedChecksum) -> Self {
-        self.expected = Some(checksum);
-        self
-    }
-
-    /// Reads a checksum from the upstream's response headers; same verification rule.
-    #[must_use]
-    pub fn checksum_source(mut self, source: Arc<dyn ChecksumSource>) -> Self {
-        self.checksum_source = Some(source);
-        self
-    }
-
-    /// Component to create or reuse together with the cached asset.
-    #[must_use]
-    pub fn component(mut self, component: ComponentSpec) -> Self {
-        self.component = Some(component);
-        self
-    }
-
-    /// Treat an upstream 403 as "not found" (object stores answer 403 for missing keys).
-    /// A 401 is never a miss.
-    #[must_use]
-    pub fn forbidden_is_miss(mut self) -> Self {
-        self.forbidden_is_miss = true;
-        self
-    }
-}
 
 /// A cached index document, read into memory within the document size limit.
 #[derive(Debug, Clone)]
@@ -246,6 +138,13 @@ struct Prepared {
     url: Url,
     headers: HeaderMap,
     ttl: Duration,
+}
+
+impl Prepared {
+    /// The last cache reset of the repository.
+    fn reset(&self) -> Option<OffsetDateTime> {
+        self.config.cache_invalidated_at
+    }
 }
 
 impl<'a> ProxyPipeline<'a> {
@@ -427,7 +326,7 @@ impl<'a> ProxyPipeline<'a> {
             .assets
             .get_by_path(repository_id, &prepared.cache_path)
             .await?
-            && self.is_fresh(&asset, prepared.ttl)
+            && self.is_fresh(&asset, prepared)
         {
             return Ok(Some(FillOutcome::Cached));
         }
@@ -435,7 +334,7 @@ impl<'a> ProxyPipeline<'a> {
             .cx
             .shared
             .negative
-            .contains(repository_id, &prepared.cache_path)
+            .contains(repository_id, &prepared.cache_path, prepared.reset())
             .await
         {
             return Ok(Some(FillOutcome::NotFound));
@@ -443,12 +342,12 @@ impl<'a> ProxyPipeline<'a> {
         Ok(None)
     }
 
-    fn is_fresh(&self, asset: &Asset, ttl: Duration) -> bool {
-        age(self.cx.now(), asset) < ttl
+    fn is_fresh(&self, asset: &Asset, prepared: &Prepared) -> bool {
+        freshness::is_fresh(self.cx.now(), asset, prepared.ttl, prepared.reset())
     }
 
     fn is_servable_stale(&self, asset: &Asset) -> bool {
-        age(self.cx.now(), asset) <= self.cx.limits().stale_max_age
+        freshness::age(self.cx.now(), asset) <= self.cx.limits().stale_max_age
     }
 
     async fn resolve(
@@ -466,20 +365,12 @@ impl<'a> ProxyPipeline<'a> {
             .assets
             .get_by_path(repository.id, &prepared.cache_path)
             .await?;
-        if let Some(asset) = &existing
-            && self.is_fresh(asset, prepared.ttl)
-        {
-            metrics::cache_result(format, "hit");
-            return Ok(Resolved::Asset(Box::new(asset.clone()), CacheStatus::Hit));
-        }
-        if cx
-            .shared
-            .negative
-            .contains(repository.id, &prepared.cache_path)
-            .await
-        {
-            metrics::cache_result(format, "negative");
-            return Err(FormatError::NotFound);
+        let fresh = existing
+            .as_ref()
+            .is_some_and(|asset| self.is_fresh(asset, prepared));
+        let cached = self.before_flight(existing.as_ref(), fresh, prepared);
+        if let Some((asset, status)) = cached.await? {
+            return Ok(Resolved::Asset(Box::new(asset), status));
         }
 
         let key = FlightKey {
@@ -508,7 +399,7 @@ impl<'a> ProxyPipeline<'a> {
                         } else {
                             (None, None)
                         };
-                        let plan = Self::plan(fetch, prepared, class, existing.as_ref());
+                        let plan = self.plan(fetch, prepared, class, existing.as_ref());
                         let job = FillJob {
                             cx: cx.clone(),
                             guard,
@@ -609,7 +500,14 @@ impl<'a> ProxyPipeline<'a> {
         }
     }
 
+    fn call(&self, prepared: &Prepared, method: Method, class: CallClass) -> UpstreamCall {
+        let url = prepared.url.clone();
+        UpstreamCall::new(self.cx.repository(), &prepared.config, method, url, class)
+            .with_headers(prepared.headers.clone())
+    }
+
     fn plan(
+        &self,
         fetch: &ProxyFetch<'_>,
         prepared: &Prepared,
         class: CallClass,
@@ -617,11 +515,7 @@ impl<'a> ProxyPipeline<'a> {
     ) -> FillPlan {
         FillPlan {
             cache_path: prepared.cache_path.clone(),
-            url: prepared.url.clone(),
-            headers: prepared.headers.clone(),
-            class,
-            max_concurrent: prepared.config.max_concurrent_upstream,
-            credentials: prepared.config.auth.clone(),
+            call: self.call(prepared, Method::GET, class),
             content_type_fallback: fetch.content_type.clone(),
             expected: fetch.expected.clone(),
             checksum_source: fetch.checksum_source.clone(),
@@ -629,6 +523,8 @@ impl<'a> ProxyPipeline<'a> {
             forbidden_is_miss: fetch.forbidden_is_miss,
             existing: existing.map(ExistingCopy::of),
             negative_ttl: Duration::from_secs(prepared.config.negative_cache_ttl_secs),
+            reset: prepared.reset(),
+            audit_replacement: fetch.audit_replacement,
         }
     }
 
@@ -670,7 +566,9 @@ impl<'a> ProxyPipeline<'a> {
         })
     }
 
-    /// Answers `HEAD` on a miss from an upstream `HEAD`, without touching the cache.
+    /// Answers `HEAD` on a miss from an upstream `HEAD`, without touching the cache. A cached
+    /// copy answers whatever its age, so a blocked repository is covered by the executor: it
+    /// refuses the call of a miss, which reads as 503.
     async fn head_response(
         &self,
         fetch: &ProxyFetch<'_>,
@@ -684,7 +582,7 @@ impl<'a> ProxyPipeline<'a> {
             .get_by_path(repository.id, &prepared.cache_path)
             .await?
         {
-            let status = if self.is_fresh(&asset, prepared.ttl) {
+            let status = if self.is_fresh(&asset, prepared) {
                 CacheStatus::Hit
             } else {
                 CacheStatus::Stale
@@ -704,27 +602,13 @@ impl<'a> ProxyPipeline<'a> {
         if cx
             .shared
             .negative
-            .contains(repository.id, &prepared.cache_path)
+            .contains(repository.id, &prepared.cache_path, prepared.reset())
             .await
         {
             return Err(FormatError::NotFound);
         }
-        let call = UpstreamCall {
-            repository: repository.id,
-            repo_name: repository.name.to_string(),
-            method: Method::HEAD,
-            url: prepared.url.clone(),
-            headers: prepared.headers.clone(),
-            credentials: prepared.config.auth.clone(),
-            max_concurrent: prepared.config.max_concurrent_upstream,
-            class: CallClass::Metadata,
-        };
-        let result = cx
-            .shared
-            .upstream
-            .execute(call)
-            .await
-            .map_err(|error| FormatError::upstream(error.kind(), error.to_string()))?;
+        let call = self.call(prepared, Method::HEAD, CallClass::Metadata);
+        let result = cx.shared.upstream.execute(call).await?;
         match result.status.as_u16() {
             200 => {
                 let mut response = Response::new(Body::empty());
@@ -754,11 +638,6 @@ impl<'a> ProxyPipeline<'a> {
             )),
         }
     }
-}
-
-fn age(now: OffsetDateTime, asset: &Asset) -> Duration {
-    // A copy "from the future" (clock skew between nodes) counts as brand new, not as expired.
-    Duration::try_from(now - asset.updated_at).unwrap_or(Duration::ZERO)
 }
 
 fn tee_response(tee: TeeHead) -> Response<Body> {

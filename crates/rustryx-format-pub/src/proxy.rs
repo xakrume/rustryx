@@ -81,6 +81,10 @@ pub(crate) async fn archive(
     name: &PackageName,
     version: &PubVersion,
 ) -> Result<Response<Body>, FormatError> {
+    // While the upstream is blocked the listing is not needed to serve an archive that is cached.
+    if let Some(response) = cx.proxy().cached_while_blocked(req).await? {
+        return Ok(response);
+    }
     // Only a version the upstream lists is fetched, and the listing says what its bytes hash to.
     let (doc, _) = upstream_listing(cx, cfg, pool, req, name).await?;
     let entry = doc.find(version).ok_or(FormatError::NotFound)?;

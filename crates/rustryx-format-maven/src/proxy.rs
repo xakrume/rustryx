@@ -1,5 +1,14 @@
 //! Proxy repositories: metadata revalidated by TTL, immutable files cached for good, snapshot
 //! pointers resolved through the version metadata, files verified against their `.sha1`.
+//!
+//! "For good" has one exception, and it is an administrator's: a **cache reset** of the
+//! repository. A release cached before the reset is read from the upstream once more on its next
+//! `GET` and is permanent again afterwards. If that read brings other bytes, the copy is replaced
+//! and the replacement is written to the audit log with both digests (`proxy.content_replaced`),
+//! so a release that changed at the upstream is never taken silently. If the upstream cannot
+//! confirm the copy (it is down, or no longer has the file), the copy is served as it is: a reset
+//! never loses a release. While the upstream is **blocked manually**, nothing is asked at all and
+//! what is cached is served.
 
 use std::sync::Arc;
 
@@ -186,6 +195,10 @@ async fn proxy_metadata(
 /// Once cached it is served without asking the upstream again, whatever its age
 /// (`content_max_age_secs` is not consulted): re-releasing a version is not something the
 /// Maven Central policy allows and a mirror must not turn it into a silent change.
+///
+/// The exception is a copy cached at or before the last cache reset of the repository: a `GET`
+/// reads it again through the pipeline, which stamps it past the reset, so this happens once. A
+/// read that fails, for whatever reason, is answered with the copy there is.
 async fn immutable(
     cx: &FormatContext,
     req: &ArtifactRequest,
@@ -196,16 +209,53 @@ async fn immutable(
         .ports()
         .assets
         .get_by_path(cx.repository().id, req.path.as_str())
-        .await?
-        .is_some();
-    if cached {
-        let mut response = cx.hosted().download(req).await?;
-        response
-            .headers_mut()
-            .insert(X_RUSTRYX_CACHE, HeaderValue::from_static("HIT"));
-        return Ok(response);
+        .await?;
+    let Some(copy) = cached else {
+        return fetch_immutable(cx, req, file, checksum).await;
+    };
+    let pipeline = cx.proxy();
+    // A `HEAD` never fills the cache, and a blocked repository asks nothing.
+    let settled =
+        req.head.method == Method::HEAD || pipeline.is_blocked() || !pipeline.reset_since(&copy);
+    if settled {
+        return serve_cached(cx, req, "HIT").await;
     }
-    let mut fetch = ProxyFetch::new(req);
+    match fetch_immutable(cx, req, file, checksum).await {
+        Ok(response) => Ok(response),
+        Err(error) => {
+            tracing::warn!(
+                repository = %cx.repository().name,
+                path = %req.path,
+                code = error.code(),
+                "a cached file could not be read again after the cache reset; serving the copy"
+            );
+            serve_cached(cx, req, "STALE").await
+        }
+    }
+}
+
+/// The cached copy, with the cache marker `state`.
+async fn serve_cached(
+    cx: &FormatContext,
+    req: &ArtifactRequest,
+    state: &'static str,
+) -> Result<Response<Body>, FormatError> {
+    let mut response = cx.hosted().download(req).await?;
+    response
+        .headers_mut()
+        .insert(X_RUSTRYX_CACHE, HeaderValue::from_static(state));
+    Ok(response)
+}
+
+/// Reads an immutable file from the upstream into the cache: the first time, or again after a
+/// cache reset. Other bytes than a copy had are audited by the pipeline.
+async fn fetch_immutable(
+    cx: &FormatContext,
+    req: &ArtifactRequest,
+    file: &ArtifactPath,
+    checksum: Option<ChecksumAlgo>,
+) -> Result<Response<Body>, FormatError> {
+    let mut fetch = ProxyFetch::new(req).audit_replacement();
     if checksum.is_none() {
         fetch = fetch.component(ComponentSpec {
             group: Some(file.group_id.clone()),
@@ -235,6 +285,9 @@ async fn immutable(
 /// legitimate). A sidecar that is there and wrong is not ignored: it is the expectation the
 /// pipeline checks the file against. The probe treats a 403 as a miss, because object stores
 /// answer 403 for a missing key; a 401 is still a failure.
+///
+/// The sidecar is cached as it is read, so after a cache reset it is read again here, before the
+/// file it describes: the file is then verified against what the upstream says now.
 async fn sidecar_checksum(
     cx: &FormatContext,
     req: &ArtifactRequest,
@@ -243,7 +296,11 @@ async fn sidecar_checksum(
         let sidecar = with_path(req, &format!("{}.{}", req.path, algo.suffix()))?;
         let document = match cx
             .proxy()
-            .fetch_document(ProxyFetch::new(&sidecar).forbidden_is_miss())
+            .fetch_document(
+                ProxyFetch::new(&sidecar)
+                    .forbidden_is_miss()
+                    .audit_replacement(),
+            )
             .await
         {
             Ok(document) => document,

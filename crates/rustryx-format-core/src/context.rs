@@ -316,6 +316,7 @@ pub(crate) struct Shared {
     pub(crate) registry: FormatRegistry,
     pub(crate) limits: Limits,
     pub(crate) upstream: UpstreamExecutor,
+    pub(crate) prober: crate::proxy::probe::Prober,
     pub(crate) flights: Flights<FillOutcome>,
     pub(crate) negative: NegativeCache,
     pub(crate) validators: ValidatorCache,

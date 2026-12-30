@@ -30,12 +30,13 @@ use rustryx_core::model::{
     BlobRecord, NewAsset, NewComponent, PublishMode, PublishOutcome, WriteOptions,
 };
 use rustryx_core::ports::BlobKey;
+use time::OffsetDateTime;
 use tokio::sync::{mpsc, oneshot};
-use url::Url;
 
 use super::executor::{CallClass, UpstreamCall};
 use super::flight::LeaderGuard;
-use super::upstream::UpstreamError;
+use super::freshness;
+use super::upstream::{MANUAL_BLOCK_REASON, UpstreamError};
 use super::validators::Validators;
 use crate::blobio::{BlobSink, SinkError, discard_committed};
 use crate::checksum::{ChecksumSource, ExpectedChecksum};
@@ -63,6 +64,8 @@ pub enum FillFailure {
     },
     /// The per-repository concurrency cap did not free up in time.
     Overloaded,
+    /// An administrator blocked the upstream of the repository: nothing was sent.
+    ManualBlock,
     /// The content is larger than the allowed size.
     TooLarge {
         /// The limit that was crossed.
@@ -91,6 +94,10 @@ impl FillFailure {
             Self::Overloaded => FormatError::Unavailable {
                 reason: "too many concurrent requests to the upstream repository",
                 retry_after: Some(Duration::from_secs(5)),
+            },
+            Self::ManualBlock => FormatError::Unavailable {
+                reason: MANUAL_BLOCK_REASON,
+                retry_after: None,
             },
             Self::TooLarge { limit } => FormatError::upstream(
                 UpstreamFailureKind::BadStatus,
@@ -148,11 +155,8 @@ impl ExistingCopy {
 /// Everything the fill needs, decided before the task is spawned.
 pub(crate) struct FillPlan {
     pub(crate) cache_path: String,
-    pub(crate) url: Url,
-    pub(crate) headers: HeaderMap,
-    pub(crate) class: CallClass,
-    pub(crate) max_concurrent: u32,
-    pub(crate) credentials: Option<rustryx_core::model::UpstreamAuth>,
+    /// The request to the upstream, before the validators of the copy are added.
+    pub(crate) call: UpstreamCall,
     pub(crate) content_type_fallback: Option<String>,
     pub(crate) expected: Option<ExpectedChecksum>,
     pub(crate) checksum_source: Option<Arc<dyn ChecksumSource>>,
@@ -160,6 +164,10 @@ pub(crate) struct FillPlan {
     pub(crate) forbidden_is_miss: bool,
     pub(crate) existing: Option<ExistingCopy>,
     pub(crate) negative_ttl: Duration,
+    /// The last cache reset of the repository: what the fill writes is stamped past it.
+    pub(crate) reset: Option<OffsetDateTime>,
+    /// Other bytes than the copy had are written to the audit log.
+    pub(crate) audit_replacement: bool,
 }
 
 /// Message on the tee channel.
@@ -201,9 +209,15 @@ impl FillJob {
                     .await;
             }
             FillOutcome::NotFound => {
+                let made = freshness::past_reset(cx.now(), plan.reset);
                 cx.shared
                     .negative
-                    .insert(cx.repository().id, &plan.cache_path, plan.negative_ttl)
+                    .insert(
+                        cx.repository().id,
+                        &plan.cache_path,
+                        plan.negative_ttl,
+                        made,
+                    )
                     .await;
             }
             FillOutcome::Failed(failure) => {
@@ -238,6 +252,7 @@ impl Client {
 fn failure_from_upstream(error: &UpstreamError) -> FillFailure {
     match error {
         UpstreamError::Overloaded => FillFailure::Overloaded,
+        UpstreamError::ManualBlock => FillFailure::ManualBlock,
         other => FillFailure::Upstream {
             kind: other.kind(),
             detail: other.to_string(),
@@ -278,7 +293,7 @@ fn stored_content_type(plan: &FillPlan, headers: &HeaderMap) -> String {
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
     let fallback = plan.content_type_fallback.as_deref();
-    match plan.class {
+    match plan.call.class {
         // Index documents are served with a type the format chooses; keep what the
         // upstream said, as long as it is syntactically sound.
         CallClass::Metadata => upstream
@@ -301,38 +316,27 @@ async fn fill(
     tee: Option<oneshot::Sender<TeeHead>>,
 ) -> FillOutcome {
     let shutdown = cx.shutdown_token();
-    let repository = cx.repository();
 
     let replaced_size = plan.existing.as_ref().map_or(0, |copy| copy.size_bytes);
     let budget = match quota::budget(cx, replaced_size).await {
         Ok(budget) => budget,
         Err(error) => return FillOutcome::Failed(FillFailure::Storage(error.to_string())),
     };
-    let limit = match plan.class {
+    let limit = match plan.call.class {
         CallClass::Metadata => budget.bytes.min(cx.limits().max_document_bytes),
         CallClass::Data => budget.bytes,
     };
 
     // Revalidation: ask with the validators the upstream gave us for exactly this copy. A copy
     // without a known validator is fetched unconditionally (see `validators`).
-    let mut headers = plan.headers.clone();
+    let mut call = plan.call.clone();
     let mut conditional = false;
     if let Some(copy) = &plan.existing
         && let Some(validators) = cx.shared.validators.get(copy.asset_id, copy.blob_id).await
     {
-        validators.apply(&mut headers);
+        validators.apply(&mut call.headers);
         conditional = true;
     }
-    let call = UpstreamCall {
-        repository: repository.id,
-        repo_name: repository.name.to_string(),
-        method: http::Method::GET,
-        url: plan.url.clone(),
-        headers,
-        credentials: plan.credentials.clone(),
-        max_concurrent: plan.max_concurrent,
-        class: plan.class,
-    };
     let response = tokio::select! {
         biased;
         () = shutdown.cancelled() => return FillOutcome::Failed(FillFailure::Shutdown),
@@ -354,7 +358,7 @@ async fn fill(
         // Only a request that carried a condition may be answered with 304: an upstream that
         // sends one unasked is broken and falls through to the status classification below.
         drop(response);
-        return revalidated(cx, copy).await;
+        return revalidated(cx, plan, copy).await;
     }
     match classify_status(response.status, plan.forbidden_is_miss) {
         StatusClass::Success => {}
@@ -506,10 +510,11 @@ fn open_client(
     })
 }
 
-/// Resets the age of an expired copy that the upstream confirmed. A copy that vanished meanwhile
-/// (deleted by cleanup) is not an error here: the request that waits for it answers "retry".
-async fn revalidated(cx: &FormatContext, copy: &ExistingCopy) -> FillOutcome {
-    match cx.ports().assets.touch_fresh(copy.asset_id, cx.now()).await {
+/// Resets the age of an expired copy that the upstream confirmed, to a time past the last cache
+/// reset. A copy that vanished meanwhile (deleted by cleanup) is not an error here: the request
+/// that waits for it answers "retry".
+async fn revalidated(cx: &FormatContext, plan: &FillPlan, copy: &ExistingCopy) -> FillOutcome {
+    match freshness::confirm(cx, copy.asset_id, plan.reset).await {
         Ok(()) | Err(StoreError::NotFound(_)) => FillOutcome::Revalidated,
         Err(error) => FillOutcome::Failed(FillFailure::Storage(error.to_string())),
     }
@@ -560,7 +565,7 @@ async fn finish(
                 .put(copy.asset_id, copy.blob_id, validators)
                 .await;
         }
-        return revalidated(cx, copy).await;
+        return revalidated(cx, plan, copy).await;
     }
 
     match publish(cx, plan, &commit, &key, content_type).await {
@@ -571,6 +576,7 @@ async fn finish(
                     .put(outcome.asset.id, outcome.asset.blob_id, validators)
                     .await;
             }
+            super::replacement::after_publish(cx, plan, &outcome.asset, &commit).await;
             let replaced = !outcome.created;
             cx.ports().events.emit(ContentEvent::AssetPublished {
                 repository: repository.id,
@@ -688,6 +694,11 @@ fn uuid_from_key(key: &BlobKey) -> Option<uuid::Uuid> {
     uuid::Uuid::parse_str(key.as_str()).ok()
 }
 
+/// Not a path: the throttle of the audit record below. A cache reset does not concern it, so it
+/// is looked up without one.
+const SSRF_AUDIT_KEY: &str = "\u{0}ssrf-audit";
+const SSRF_AUDIT_EVERY: Duration = Duration::from_secs(60);
+
 async fn audit_blocked(cx: &FormatContext, plan: &FillPlan, error: &UpstreamError) {
     // One record per minute and repository: a misconfigured remote_url is hit by
     // every request, and an audit flood would hide real events.
@@ -695,14 +706,14 @@ async fn audit_blocked(cx: &FormatContext, plan: &FillPlan, error: &UpstreamErro
     if cx
         .shared
         .negative
-        .contains(repository.id, "\u{0}ssrf-audit")
+        .contains(repository.id, SSRF_AUDIT_KEY, None)
         .await
     {
         return;
     }
     cx.shared
         .negative
-        .insert(repository.id, "\u{0}ssrf-audit", Duration::from_secs(60))
+        .insert(repository.id, SSRF_AUDIT_KEY, SSRF_AUDIT_EVERY, cx.now())
         .await;
     tracing::warn!(repository = %repository.name, %error, "upstream request refused by the url policy");
     cx.audit_content(
@@ -742,175 +753,4 @@ pub(crate) fn tee_headers(head: &TeeHead) -> HeaderMap {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn status_classification() {
-        assert!(matches!(
-            classify_status(StatusCode::OK, false),
-            StatusClass::Success
-        ));
-        for code in [404u16, 410] {
-            assert!(matches!(
-                classify_status(StatusCode::from_u16(code).unwrap(), false),
-                StatusClass::Missing
-            ));
-        }
-        assert!(matches!(
-            classify_status(StatusCode::FORBIDDEN, true),
-            StatusClass::Missing
-        ));
-        for (code, kind) in [
-            (401u16, UpstreamFailureKind::Rejected),
-            (403, UpstreamFailureKind::Rejected),
-            (500, UpstreamFailureKind::BadStatus),
-            (503, UpstreamFailureKind::BadStatus),
-            (206, UpstreamFailureKind::BadStatus),
-            (304, UpstreamFailureKind::BadStatus),
-            (400, UpstreamFailureKind::BadStatus),
-            (204, UpstreamFailureKind::BadStatus),
-        ] {
-            match classify_status(StatusCode::from_u16(code).unwrap(), false) {
-                StatusClass::Failure(FillFailure::Upstream { kind: got, .. }) => {
-                    assert_eq!(got, kind, "{code}");
-                }
-                _ => panic!("{code} must be a failure"),
-            }
-        }
-        // 401 stays a failure even when 403 is configured as a miss.
-        assert!(matches!(
-            classify_status(StatusCode::UNAUTHORIZED, true),
-            StatusClass::Failure(_)
-        ));
-    }
-
-    #[test]
-    fn must_not_turn_upstream_auth_failures_into_client_auth_errors() {
-        let error = FillFailure::Upstream {
-            kind: UpstreamFailureKind::Rejected,
-            detail: "401".into(),
-        }
-        .into_error();
-        assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
-    }
-
-    #[test]
-    fn failures_map_to_errors() {
-        assert_eq!(
-            FillFailure::Overloaded.into_error().status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        assert!(FillFailure::Overloaded.into_error().retry_after().is_some());
-        assert_eq!(
-            FillFailure::TooLarge { limit: 1 }.into_error().status(),
-            StatusCode::BAD_GATEWAY
-        );
-        assert_eq!(
-            FillFailure::Quota.into_error().status(),
-            StatusCode::INSUFFICIENT_STORAGE
-        );
-        assert_eq!(
-            FillFailure::Storage("x".into()).into_error().status(),
-            StatusCode::INTERNAL_SERVER_ERROR
-        );
-        assert_eq!(
-            FillFailure::Shutdown.into_error().status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        assert_eq!(
-            FillFailure::NotCached.into_error().status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-    }
-
-    #[test]
-    fn a_policy_refusal_of_a_fill_reaches_the_client_as_its_own_error() {
-        use rustryx_core::error::PolicyViolation;
-        let error = FillFailure::Policy(PolicyViolation::ReadOnly).into_error();
-        assert!(matches!(
-            error,
-            FormatError::Policy(PolicyViolation::ReadOnly)
-        ));
-        assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
-    }
-
-    #[test]
-    fn the_existing_copy_remembers_what_a_comparison_needs() {
-        let asset = rustryx_core::model::Asset::new(
-            AssetId::generate(),
-            rustryx_core::ids::RepositoryId::generate(),
-            "a/b",
-            BlobId::generate(),
-            "text/plain",
-            7,
-            rustryx_core::model::Checksums {
-                sha1: "1".into(),
-                sha256: "abc".into(),
-                md5: "2".into(),
-            },
-            time::OffsetDateTime::UNIX_EPOCH,
-        );
-        let copy = ExistingCopy::of(&asset);
-        assert_eq!(
-            (
-                copy.asset_id,
-                copy.blob_id,
-                copy.size_bytes,
-                copy.sha256.as_str()
-            ),
-            (asset.id, asset.blob_id, 7, "abc")
-        );
-    }
-
-    #[test]
-    fn declared_length_parsing() {
-        let mut h = HeaderMap::new();
-        assert_eq!(declared_length(&h), None);
-        h.insert(header::CONTENT_LENGTH, HeaderValue::from_static("123"));
-        assert_eq!(declared_length(&h), Some(123));
-        h.insert(header::CONTENT_LENGTH, HeaderValue::from_static("x"));
-        assert_eq!(declared_length(&h), None);
-    }
-
-    #[test]
-    fn upstream_errors_map_to_failures() {
-        assert!(matches!(
-            failure_from_upstream(&UpstreamError::Overloaded),
-            FillFailure::Overloaded
-        ));
-        assert!(matches!(
-            failure_from_upstream(&UpstreamError::CircuitOpen),
-            FillFailure::Upstream {
-                kind: UpstreamFailureKind::CircuitOpen,
-                ..
-            }
-        ));
-    }
-
-    #[tokio::test]
-    async fn tee_body_ends_cleanly_only_after_eof() {
-        use crate::stream::read_bounded;
-        let (tx, rx) = mpsc::channel(4);
-        tx.send(TeeMsg::Data(Bytes::from_static(b"ab")))
-            .await
-            .unwrap();
-        tx.send(TeeMsg::Data(Bytes::from_static(b"cd")))
-            .await
-            .unwrap();
-        tx.send(TeeMsg::Eof).await.unwrap();
-        let bytes = read_bounded(tee_body(rx), 100).await.unwrap();
-        assert_eq!(&bytes[..], b"abcd");
-    }
-
-    #[tokio::test]
-    async fn must_not_end_a_tee_stream_cleanly_when_the_fill_aborts() {
-        use crate::stream::read_bounded;
-        let (tx, rx) = mpsc::channel(4);
-        tx.send(TeeMsg::Data(Bytes::from_static(b"ab")))
-            .await
-            .unwrap();
-        drop(tx); // the fill died without Eof
-        assert!(read_bounded(tee_body(rx), 100).await.is_err());
-    }
-}
+mod tests;

@@ -178,7 +178,7 @@ fn settings_of(
 
 fn proxy_of(body: ProxyBody, faults: &mut Faults) -> ProxyConfig {
     let mut proxy = ProxyConfig::new(body.remote_url);
-    proxy.auth = auth_of(&body.auth, None, faults);
+    proxy.auth = auth_of("/proxy/auth", &body.auth, None, faults);
     let mut number = |kind: ProxyNumber, given: Option<u64>, default: u64| match given {
         None => default,
         given => kind.checked(given, faults).unwrap_or(default),

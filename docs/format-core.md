@@ -398,6 +398,65 @@ body, not held while backing off, 503 + `Retry-After` when none frees up), conne
 total ceiling for data, redirects followed at most 3 times with each hop re-validated and
 credentials dropped across origins. `HEAD` on a miss is an upstream `HEAD` and caches nothing.
 
+### Manual block and cache reset
+
+Two settings of a proxy are stored with it (`ProxyConfig::blocked`, `cache_invalidated_at`) and
+set only through the native API (`setRepositoryBlocked`, `invalidateRepositoryCache`). Every
+node reads them with the repository, so they need no message between nodes.
+
+**Manual block.** A blocked proxy sends nothing upstream.
+
+* `UpstreamCall` is built only by `UpstreamCall::new(repository, config, ...)`, which reads the
+  block, and `UpstreamExecutor::execute` refuses a blocked call first: before the URL filter,
+  the circuit breaker and the concurrency permit. A format that calls the executor itself
+  (OCI) cannot forget the block. The refusal is `UpstreamError::ManualBlock`. It is not
+  retried, is no failure of the breaker, writes no `proxy.ssrf_blocked` and enters no
+  negative cache.
+* The pipeline does not get that far. A cached copy **of any age** is served (`HIT` while it
+  is fresh, `STALE` otherwise: the limit `stale_max_age` does not apply, because nothing newer
+  can be had). A path without a copy answers 503 `unavailable`, for `HEAD` too, and a 404 the
+  negative cache still remembers stays 404.
+* A handler that reads the upstream before it looks into the cache asks
+  `ProxyPipeline::cached_while_blocked` first (npm tarballs, PyPI files, pub archives). OCI
+  answers the question for a token with "none needed" while blocked, so a cached tag is
+  served without the version check. What is never cached (OCI tag lists and referrers, the
+  pass through of an upstream that wants a bearer and Basic at once) is 503.
+* In a group, a blocked member behaves like a member whose upstream is down: its cached
+  content takes part, a path it does not hold is 503 for that member, the member is skipped
+  (`X-Rustryx-Group-Skipped`) and the next one is asked. If no member has the path, the group
+  answers with that first failure, 503.
+
+**Cache reset.** `cache_invalidated_at` is the mark. A copy whose `updated_at` is **at or
+before** the mark is not fresh, whatever its age (`proxy::freshness`). Nothing is deleted:
+
+* the next request revalidates the copy (conditional request, or a fetch and a digest
+  comparison), and both a 304 and identical bytes move `updated_at` past the mark, so the
+  second request is a hit again;
+* when the upstream fails, the old copy is served as `STALE` under the usual `stale_max_age`;
+* a 404 that was remembered at or before the mark is forgotten, and asked again;
+* times are compared in whole microseconds, the precision of the store: a mark is rounded
+  down, and a refresh in the microsecond of the mark is stamped one microsecond later;
+* a format whose copies never expire by age decides by itself what a reset means. Maven reads
+  a release again once (`docs/format-maven.md`). OCI manifests by digest and blobs are named
+  by their content and are not read again (`docs/format-oci.md`);
+* while the proxy is blocked, the block wins: nothing is asked, the copy is served.
+
+Limits: the mark is taken from the clock of the node that serves the action and compared with
+times other nodes and the database wrote, so clocks that disagree by more than the time
+between a write and a reset misjudge that one copy. A fetch that is under way when the reset
+is stored counts as made after it.
+
+**Upstream check.** `FormatEngine::probe_upstream` sends one request to a candidate upstream
+for `checkProxyUpstream` (`proxy::probe`). It shares the URL filter, the guarded resolver, the
+connect timeout and the redirect code (`proxy::redirect`: every hop is checked, credentials
+stay on their origin) with proxy traffic. It does not go through the executor: nothing is
+retried, no repository is counted, the breaker of the host neither refuses it nor learns from
+it. A cap for the node (`ProbeConfig::max_concurrent`, default 4) and one time budget for the
+wait and the request (`total`, default 10 s) bound it. The body of the answer is not read.
+
+`FormatEngine::upstream_health` tells what the breaker of a host knows (`BreakerView`), for
+`UpstreamStatus` of the API. A host this node sent nothing to has no view.
+
 ### SSRF guard
 
 `UpstreamUrlPolicy` (`Default` denies every host):
@@ -540,6 +599,10 @@ Every row is a `must_not_*` test (or a test whose name states the property).
 
 | Requirement | Test |
 |---|---|
+| A blocked proxy sends nothing: a copy of any age is served, a miss is 503, and the block is no SSRF event, no breaker failure and no remembered 404 | `upstream_control::a_blocked_proxy_serves_a_copy_of_any_age_and_asks_nothing`, `upstream_control::a_blocked_proxy_answers_503_for_what_it_has_not_cached`, `executor::tests::must_not_send_or_count_anything_for_a_manually_blocked_repository` |
+| After a cache reset a copy is asked about once and is fresh again, also on a 304 and on identical bytes | `upstream_control::after_a_reset_a_fresh_copy_is_checked_once_with_its_validators`, `upstream_control::after_a_reset_a_copy_without_validators_is_fetched_once_and_kept_when_identical` |
+| A reset keeps the content: it is served stale when the upstream is down | `upstream_control::after_a_reset_the_old_copy_still_covers_an_upstream_that_is_down` |
+| An upstream check is one request, follows no redirect to a refused address, sends credentials to no other origin and does not touch the breaker | `proxy::probe::tests::*` |
 | One upstream request for N concurrent misses | `proxy::must_not_fetch_upstream_n_times_for_n_concurrent_misses`, `real_http::thirty_concurrent_clients_cause_one_real_request` |
 | Singleflight key removed on success, error, cancel, panic | `flight::must_remove_key_*`, `proxy::followers_get_the_failure_and_the_key_is_removed_on_error`, `proxy::a_panicking_fill_releases_the_key_and_the_request_recovers` |
 | Client disconnect does not cancel the fill, nor replace a published artifact | `proxy::must_not_cancel_the_fill_*`, `proxy::must_not_replace_an_artifact_that_was_published_while_the_fill_ran` |

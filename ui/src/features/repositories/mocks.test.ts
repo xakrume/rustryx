@@ -6,7 +6,6 @@ import { handlers } from '@/mocks/handlers'
 import { startSession } from '@/mocks/session'
 import { repositories } from '@/mocks/store'
 import { emptyJson, nth, parseJson, type ApiJson } from '@/test/api-json'
-import { serveDeferred } from '@/test/deferred'
 import { server } from '@/test/server'
 import { MOCK_FORMATS, mockUploadSchema } from './mock-formats'
 import { paginate } from './mock-page'
@@ -60,7 +59,6 @@ beforeEach(() => {
   server.use(...handlers)
   resetRepositories()
   resetContent()
-  serveDeferred('invalidateRepositoryCache', 'setRepositoryBlocked', 'checkProxyUpstream')
 })
 
 describe('repository list and detail', () => {
@@ -534,7 +532,12 @@ describe('upstream actions and formats', () => {
       ok: false,
       error_code: 'upstream_timeout',
     })
-    expect(await probe('http://localhost')).toMatchObject({ ok: false, rule: 'private_address' })
+    expect(await probe('http://localhost')).toMatchObject({
+      ok: false,
+      error_code: 'upstream_url_rejected',
+      rule: 'forbidden_address',
+      latency_ms: null,
+    })
     expect(
       (await call('POST', '/api/v1/upstream-checks', { format: 'npm', remote_url: 'nope' })).status,
     ).toBe(400)
@@ -548,6 +551,60 @@ describe('upstream actions and formats', () => {
         )
       ).status,
     ).toBe(403)
+  })
+
+  it('refuses a check that names no format, or a user name without the password to test', async () => {
+    const refused = async (body: Record<string, unknown>) => {
+      const answer = await call('POST', '/api/v1/upstream-checks', body)
+      expect(answer.status).toBe(400)
+      return (answer.body.error.details.fields as { field: string; code: string }[]).map(
+        (f) => `${f.field} ${f.code}`,
+      )
+    }
+    expect(await refused({ remote_url: 'https://registry.example.org' })).toEqual([
+      '/format required',
+    ])
+    // A check never uses a stored password, so "keep the stored one" has no meaning here.
+    expect(
+      await refused({
+        format: 'npm',
+        remote_url: 'https://registry.example.org',
+        auth: { username: 'reader' },
+      }),
+    ).toEqual(['/auth/password required'])
+    const typed = await call('POST', '/api/v1/upstream-checks', {
+      format: 'npm',
+      remote_url: 'https://registry.example.org',
+      auth: { username: 'reader', password: 'typed for the test' },
+    })
+    expect(typed.body).toMatchObject({ ok: true })
+    expect(JSON.stringify(typed.body)).not.toContain('typed for the test')
+  })
+
+  it('moves the version of a proxy with a block and with a cache reset, and not with a repeat', async () => {
+    const path = '/api/v1/repositories/npm-proxy'
+    const tag = async () => (await call('GET', path)).headers.get('ETag')
+    const before = await tag()
+    const reset = await call('POST', `${path}/actions/invalidate-cache`)
+    expect(reset.headers.get('ETag')).not.toBe(before)
+    expect(reset.headers.get('ETag')).toBe(await tag())
+
+    const blocked = await call('POST', `${path}/actions/set-blocked`, { blocked: true })
+    expect(blocked.body.upstream).toMatchObject({ state: 'blocked', blocked_until: null })
+    expect(blocked.headers.get('ETag')).not.toBe(reset.headers.get('ETag'))
+    const again = await call('POST', `${path}/actions/set-blocked`, { blocked: true })
+    expect(again.status).toBe(200)
+    expect(again.headers.get('ETag')).toBe(blocked.headers.get('ETag'))
+
+    // An edit made with the tag from before the action is refused, as any stale edit is.
+    const stale = await call('PATCH', path, { description: 'late' }, 'admin', {
+      'If-Match': before ?? '',
+    })
+    expect(stale.status).toBe(412)
+
+    for (const body of [{}, { blocked: 'yes' }, { blocked: true, until: 'tomorrow' }]) {
+      expect((await call('POST', `${path}/actions/set-blocked`, body)).status).toBe(400)
+    }
   })
 
   it('invalidates a proxy cache and blocks and unblocks its upstream, and refuses both elsewhere', async () => {

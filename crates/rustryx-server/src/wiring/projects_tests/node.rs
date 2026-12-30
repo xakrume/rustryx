@@ -198,6 +198,7 @@ async fn node_of(anonymous: bool, extra: Option<(&'static str, Principal)>) -> N
         OciConfig::default(),
     );
     let login = Arc::new(RegistryLogin::in_memory(&registry_tokens, &store));
+    let upstreams: Arc<dyn repositories::Upstreams> = Arc::new(engine.clone());
     let artifacts = ArtifactModule::new(
         engine,
         Arc::new(store.clone()),
@@ -218,7 +219,8 @@ async fn node_of(anonymous: bool, extra: Option<(&'static str, Principal)>) -> N
             anonymous_enabled: anonymous,
             upstream: UpstreamUrlPolicy::any_public(),
         },
-    );
+    )
+    .with_upstreams(upstreams);
     let projects = projects::ProjectsModule::new(projects::ProjectsDeps {
         projects: Arc::new(store.clone()),
         repositories: Arc::new(store.clone()),
@@ -229,6 +231,7 @@ async fn node_of(anonymous: bool, extra: Option<(&'static str, Principal)>) -> N
             base_url: None,
             fallback_scheme: "http",
             anonymous_enabled: anonymous,
+            upstreams: None,
         },
         quotas: Arc::new(store.clone()),
         rbac: Arc::clone(&checker),

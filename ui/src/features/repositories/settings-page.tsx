@@ -129,9 +129,11 @@ function UpstreamActions({ repo }: { repo: RepositoryView }) {
               <code className="font-mono">{upstream.last_error_code}</code>
             </span>
           ) : null}
-          <span className="text-muted-foreground">
-            {t('repoForm.upstream.checked')} <RelativeTime value={upstream.last_checked_at} />
-          </span>
+          {upstream.last_checked_at ? (
+            <span className="text-muted-foreground">
+              {t('repoForm.upstream.checked')} <RelativeTime value={upstream.last_checked_at} />
+            </span>
+          ) : null}
         </p>
       ) : null}
       <p className="text-sm text-muted-foreground">{t('repoForm.upstream.body')}</p>

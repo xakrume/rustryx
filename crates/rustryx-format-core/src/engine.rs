@@ -36,9 +36,11 @@ use crate::error::FormatError;
 use crate::handler::{ErrorInfo, FormatHandler};
 use crate::hosted::{CacheStatus, UploadReservations, X_RUSTRYX_CACHE};
 use crate::metrics::{CacheLabel, RequestClass, RequestLabels};
+use crate::proxy::breaker::BreakerView;
 use crate::proxy::executor::{ExecutorConfig, UpstreamExecutor};
 use crate::proxy::flight::Flights;
 use crate::proxy::negative::NegativeCache;
+use crate::proxy::probe::{ProbeAnswer, ProbeConfig, Prober, UpstreamProbe};
 use crate::proxy::ssrf::UpstreamUrlPolicy;
 use crate::proxy::upstream::{
     ReqwestClientConfig, ReqwestUpstreamClient, UpstreamClient, UpstreamError,
@@ -57,10 +59,18 @@ pub struct FormatEngineBuilder {
     client: Option<Arc<dyn UpstreamClient>>,
     client_config: ReqwestClientConfig,
     executor: ExecutorConfig,
+    probe: ProbeConfig,
     shutdown: CancellationToken,
 }
 
 impl FormatEngineBuilder {
+    /// Overrides the limits of the probes of candidate upstreams.
+    #[must_use]
+    pub fn probe_config(mut self, config: ProbeConfig) -> Self {
+        self.probe = config;
+        self
+    }
+
     /// Overrides the limits.
     #[must_use]
     pub fn limits(mut self, limits: Limits) -> Self {
@@ -121,6 +131,7 @@ impl FormatEngineBuilder {
         };
         let shared = Shared {
             upstream: UpstreamExecutor::new(client, policy, self.executor),
+            prober: Prober::new(self.probe),
             flights: Flights::new(),
             negative: NegativeCache::new(self.limits.negative_cache_capacity),
             validators: ValidatorCache::new(
@@ -159,8 +170,37 @@ impl FormatEngine {
             client: None,
             client_config: ReqwestClientConfig::default(),
             executor: ExecutorConfig::default(),
+            probe: ProbeConfig::default(),
             shutdown: CancellationToken::new(),
         }
+    }
+
+    /// Sends one request to a candidate upstream, for an administrator who checks an address
+    /// before saving it: see [`crate::proxy::probe`]. The URL policy, the guarded resolver, the
+    /// connect timeout and the redirect rules are those of proxy traffic; there is no retry,
+    /// the circuit breaker is neither asked nor told, and the body is not read.
+    ///
+    /// Cancel safe.
+    ///
+    /// # Errors
+    /// `Blocked` for an address the policy refuses (the first one, a redirect, or what a name
+    /// resolved to), `Timeout`, `Overloaded` when too many probes run, and what the client
+    /// reports otherwise. An HTTP error status is an answer.
+    pub async fn probe_upstream(
+        &self,
+        probe: &UpstreamProbe,
+    ) -> Result<ProbeAnswer, UpstreamError> {
+        let shared = &self.shared;
+        shared.prober.run(&shared.upstream, probe).await
+    }
+
+    /// What this node knows about the host of an upstream from the requests it sent there:
+    /// the state of its circuit breaker and the last outcome. `None` when it sent none, or
+    /// `remote_url` is no URL.
+    #[must_use]
+    pub fn upstream_health(&self, remote_url: &str) -> Option<BreakerView> {
+        let url = url::Url::parse(remote_url).ok()?;
+        self.shared.upstream.health_of(&url)
     }
 
     /// The registered handlers.

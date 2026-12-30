@@ -591,15 +591,10 @@ async fn formats_can_run_custom_upstream_calls_through_the_resilient_executor() 
         "/token",
         vec![Reply::ok(&b"{\"token\":\"t\"}"[..]).header("content-type", "application/json")],
     );
-    let call = |url: &str| UpstreamCall {
-        repository: repo.id,
-        repo_name: repo.name.to_string(),
-        method: Method::GET,
-        url: url::Url::parse(url).unwrap(),
-        headers: http::HeaderMap::new(),
-        credentials: None,
-        max_concurrent: 4,
-        class: CallClass::Metadata,
+    let config = repo.proxy.clone().expect("a proxy has settings");
+    let call = |url: &str| {
+        let url = url::Url::parse(url).unwrap();
+        UpstreamCall::new(&repo, &config, Method::GET, url, CallClass::Metadata)
     };
     let result = cx
         .upstream()

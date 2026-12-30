@@ -3,11 +3,13 @@
 
 use http::StatusCode;
 use rustryx_core::identity::Principal;
+use rustryx_core::ids::ProjectId;
 use rustryx_core::names::RepoName;
 use rustryx_core::ports::{ProjectRepo, RepositoryRepo};
+use rustryx_core::project::ProjectRole;
 use serde_json::{Value, json};
 
-use super::node::{Node, Reply, call, get, node, patch, setup};
+use super::node::{Node, Reply, call, get, grant, node, patch, post, principal_named, setup};
 
 const OPEN: &str = "/api/v1/repositories/open-raw";
 const SECRET: &str = "/api/v1/repositories/secret-raw";
@@ -61,12 +63,84 @@ async fn only_an_administrator_changes_or_deletes_and_a_hidden_repository_stays_
             let patched = call(&node, "PATCH", uri, who, tag, b"{".to_vec()).await;
             assert_eq!(&refusal(&patched), expected, "PATCH {uri} {who:?} {tag:?}");
         }
+        for action in ["set-blocked", "invalidate-cache"] {
+            let uri = format!("{uri}/actions/{action}");
+            let acted = call(&node, "POST", &uri, who, &[], b"{".to_vec()).await;
+            assert_eq!(&refusal(&acted), expected, "POST {uri} {who:?}");
+        }
     }
     let actions: Vec<_> = node.audit.events().into_iter().map(|e| e.action).collect();
-    assert!(
-        !actions.iter().any(|a| a.starts_with("repository.")),
-        "{actions:?}"
-    );
+    let silent = !actions.iter().any(|a| a.starts_with("repository."));
+    assert!(silent, "{actions:?}");
+}
+
+/// The proxy `mirror-raw` of the private project `mirror`: its project admin sees it and is no
+/// administrator of the node, and the others do not learn that it exists.
+#[tokio::test]
+async fn only_an_administrator_blocks_an_upstream_resets_a_cache_or_checks_an_upstream() {
+    let node = node(true).await;
+    let projects = setup(&node).await;
+    let mirror = ProjectId::from_uuid(uuid::Uuid::parse_str(&projects.mirror).expect("uuid"));
+    let padmin = principal_named(&node, "padmin").await;
+    grant(&node.store, &padmin, mirror, ProjectRole::ProjectAdmin).await;
+
+    let block = "/api/v1/repositories/mirror-raw/actions/set-blocked";
+    let reset = "/api/v1/repositories/mirror-raw/actions/invalidate-cache";
+    let switch = json!({ "blocked": true });
+    for (who, expected) in [
+        (Some("padmin"), StatusCode::FORBIDDEN),
+        (Some("nobody"), StatusCode::NOT_FOUND),
+        (None, StatusCode::NOT_FOUND),
+    ] {
+        let blocked = post(&node, block, who, &switch).await;
+        assert_eq!(blocked.status, expected, "{who:?}: {}", blocked.text());
+        let emptied = post(&node, reset, who, &switch).await;
+        assert_eq!(emptied.status, expected, "{who:?}: {}", emptied.text());
+    }
+    let check = json!({ "format": "raw", "remote_url": "https://10.0.0.8/" });
+    for (who, expected) in [
+        (Some("padmin"), StatusCode::FORBIDDEN),
+        (Some("nobody"), StatusCode::FORBIDDEN),
+        (None, StatusCode::UNAUTHORIZED),
+    ] {
+        let checked = post(&node, "/api/v1/upstream-checks", who, &check).await;
+        assert_eq!(checked.status, expected, "{who:?}: {}", checked.text());
+    }
+    let name = RepoName::parse("mirror-raw").expect("name");
+    let stored = RepositoryRepo::get_by_name(&node.store, &name).await;
+    let stored = stored.expect("read").expect("repository");
+    assert!(!stored.proxy.as_ref().expect("proxy").blocked);
+    assert_eq!(stored.proxy.expect("proxy").cache_invalidated_at, None);
+    let actions: Vec<_> = node.audit.events().into_iter().map(|e| e.action).collect();
+    let silent = !actions.iter().any(|a| a.starts_with("repository."));
+    assert!(silent, "{actions:?}");
+
+    // The administrator may, and the record goes into the log of the project.
+    let blocked = post(&node, block, Some("admin"), &switch).await;
+    assert_eq!(blocked.status, StatusCode::OK, "{}", blocked.text());
+    assert_eq!(blocked.json()["upstream"]["state"], "blocked");
+    let events = node.audit.events();
+    let record = events.iter().find(|e| e.action == "repository.set_blocked");
+    assert_eq!(record.expect("record").project_id, Some(mirror));
+    // A refused address is an answer of the check, and nothing was sent for it.
+    let checked = post(&node, "/api/v1/upstream-checks", Some("admin"), &check).await;
+    assert_eq!(checked.status, StatusCode::OK, "{}", checked.text());
+    assert_eq!(checked.json()["error_code"], "upstream_url_rejected");
+}
+
+/// The stored block reaches the engine: the next request for a file that is not cached is
+/// answered 503 without a request to the upstream, and the cache of the engine needs no restart.
+#[tokio::test]
+async fn a_block_counts_for_the_next_request() {
+    let node = node(true).await;
+    let block = "/api/v1/repositories/mirror-raw/actions/set-blocked";
+    let blocked = post(&node, block, Some("admin"), &json!({ "blocked": true })).await;
+    assert_eq!(blocked.status, StatusCode::OK, "{}", blocked.text());
+    let file = "/repository/mirror-raw/pkg/x.bin";
+    for method in ["GET", "HEAD"] {
+        let refused = call(&node, method, file, Some("admin"), &[], Vec::new()).await;
+        assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE, "{method}");
+    }
 }
 
 /// With anonymous access off, an anonymous caller is asked to sign in for every name alike.

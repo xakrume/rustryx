@@ -105,7 +105,18 @@ coordinate (a proxy forwards it); in a group it is a 404.
   bytes served. The upstream's own `.sha1` is never asked for.
 * Immutable files (a release, a timestamped snapshot build, and the checksum or signature files of
   either) are cached for good: once present they are served without asking the upstream,
-  whatever `content_max_age_secs` says.
+  whatever `content_max_age_secs` says. The one exception is a cache reset of the repository
+  (`invalidateRepositoryCache`): a copy written before it is read again **once**, by the next `GET`,
+  and is permanent again afterwards. The sidecars are read again first, so the file is verified
+  against the checksum the upstream publishes now. If that read fails for any reason (upstream
+  down, 404, a checksum that does not match), the cached copy is served, marked `STALE`, and the
+  next request tries again. `HEAD` never starts the read. If the bytes differ from the cached
+  ones, the copy is replaced and the audit log gets `proxy.content_replaced` with the path and
+  both SHA-256 digests: a release that changed upstream is worth a look. Between a sidecar that was
+  refreshed and a file whose read failed, the two can disagree until the next successful read;
+  a client that checks the sidecar then refuses the file, which is the safe side.
+* While the upstream is blocked manually (`setRepositoryBlocked`) every cached file is served and
+  nothing is asked, a reset or not. What is not cached answers 503.
 * A miss is verified before the first byte is served: the `.sha1` next to the file (then `.sha256`)
   is fetched as a document, parsed, and passed as the expectation of the fill. A mismatch answers 502,
   is audited by format-core and leaves nothing in the cache. No sidecar means unverified (a
@@ -238,7 +249,10 @@ Upload, proxy cache, singleflight and download series are format-core's.
 6. **Proxy releases are cached for good, snapshot pointers by the metadata TTL.** `ProxyFetch` has no per
    fetch lifetime, so the handler decides before calling the pipeline: a cached immutable file is served
    through the hosted download (it only reads the asset row and the blob), and a snapshot pointer is
-   resolved through the version metadata to an immutable timestamped file.
+   resolved through the version metadata to an immutable timestamped file. An administrator who resets
+   the cache asks for every copy to be checked, and "for good" would make the reset do nothing for the
+   files a Maven proxy mostly holds. So a release from before the reset goes through the pipeline once
+   more, which revalidates it and moves its time past the reset.
 7. **Proxy metadata is served verbatim and its checksums are derived.** A rewrite would invalidate the
    upstream's digests and signatures, and fetching the upstream sidecar separately races with a change in
    between.

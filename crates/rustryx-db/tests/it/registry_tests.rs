@@ -7,6 +7,7 @@ use rustryx_core::ports::{RegistryRepo, RepositoryRepo};
 use rustryx_core::registry::{Registry, RegistryAuth, RegistryProvider, RegistryTest};
 use rustryx_core::secret::Secret;
 use time::OffsetDateTime;
+use time::macros::datetime;
 
 use crate::fixtures::{hosted_repository, seed_repository, unique};
 use crate::support::{TestDb, test_sealer};
@@ -129,4 +130,45 @@ async fn a_registry_seals_its_password_and_rewrites_bound_proxies() {
     .unwrap();
     repos.delete(first.id).await.unwrap();
     assert!(repos.get(first.id).await.unwrap().is_none());
+}
+
+/// The two settings an administrator changes with an action, not with an edit. The checked update
+/// stores them, and an edit of the registry, which rewrites the stored proxy settings in place,
+/// must not lift a block or undo a cache reset.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registry_edit_keeps_the_manual_block_and_the_cache_reset_of_a_proxy() {
+    let db = TestDb::new().await;
+    let store = db.store().await;
+    let repos = rustryx_db::repos::PgRegistryRepo::new(store.pool().clone(), test_sealer());
+    let origin = registry("origin");
+    repos.create(&origin).await.unwrap();
+    let (blob_store, _) = seed_repository(&store).await;
+    let mut repo = hosted_repository(&unique("proxy"), blob_store.id);
+    repo.repo_type = RepoType::Proxy;
+    let mut proxy = ProxyConfig::new("https://old.example");
+    proxy.registry_id = Some(origin.id);
+    repo.proxy = Some(proxy);
+    let created = store.repositories.create_checked(&repo).await.unwrap();
+
+    let mark = datetime!(2026-10-24 09:15:30.123456 UTC);
+    let mut acted = created.clone();
+    let proxy = acted.proxy.as_mut().unwrap();
+    proxy.blocked = true;
+    proxy.cache_invalidated_at = Some(mark);
+    let saved = store
+        .repositories
+        .update_checked(&acted, created.version)
+        .await
+        .unwrap();
+    assert!(saved.version > created.version);
+
+    let mut edited = repos.get(origin.id).await.unwrap().unwrap();
+    edited.url = "https://new.example".to_owned();
+    repos.update(&edited, edited.version).await.unwrap();
+
+    let read = store.repositories.get(repo.id).await.unwrap().unwrap();
+    let proxy = read.proxy.unwrap();
+    assert_eq!(proxy.remote_url, "https://new.example");
+    assert!(proxy.blocked);
+    assert_eq!(proxy.cache_invalidated_at, Some(mark));
 }

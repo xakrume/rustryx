@@ -6727,6 +6727,16 @@
    "path": "/api/v1/repositories/{name}"
   },
   {
+   "operationId": "invalidateRepositoryCache",
+   "method": "post",
+   "path": "/api/v1/repositories/{name}/actions/invalidate-cache"
+  },
+  {
+   "operationId": "setRepositoryBlocked",
+   "method": "post",
+   "path": "/api/v1/repositories/{name}/actions/set-blocked"
+  },
+  {
    "operationId": "getRepositorySync",
    "method": "get",
    "path": "/api/v1/repositories/{name}/actions/sync"
@@ -6972,6 +6982,11 @@
    "path": "/api/v1/settings/{section}"
   },
   {
+   "operationId": "checkProxyUpstream",
+   "method": "post",
+   "path": "/api/v1/upstream-checks"
+  },
+  {
    "operationId": "listProjects",
    "method": "get",
    "path": "/api/v1/projects"
@@ -7186,18 +7201,6 @@
    "issue": 63
   },
   {
-   "operationId": "invalidateRepositoryCache",
-   "method": "post",
-   "path": "/api/v1/repositories/{name}/actions/invalidate-cache",
-   "issue": 59
-  },
-  {
-   "operationId": "setRepositoryBlocked",
-   "method": "post",
-   "path": "/api/v1/repositories/{name}/actions/set-blocked",
-   "issue": 59
-  },
-  {
    "operationId": "createRoutingRule",
    "method": "post",
    "path": "/api/v1/routing-rules",
@@ -7280,12 +7283,6 @@
    "method": "get",
    "path": "/api/v1/openapi.json",
    "issue": 95
-  },
-  {
-   "operationId": "checkProxyUpstream",
-   "method": "post",
-   "path": "/api/v1/upstream-checks",
-   "issue": 59
   },
   {
    "operationId": "deleteProject",

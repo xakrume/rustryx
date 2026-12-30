@@ -4,7 +4,6 @@ import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { resetContent } from '@/features/components/mock-content'
 import { repositories } from '@/mocks/store'
-import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import { MOCK_FORMATS } from './mock-formats'
 import { resetRepositories } from './mock-state'
@@ -15,7 +14,6 @@ configure({ asyncUtilTimeout: 10_000 })
 beforeEach(() => {
   resetRepositories()
   resetContent()
-  serveDeferred('checkProxyUpstream')
 })
 
 type User = ReturnType<typeof userEvent.setup>
@@ -184,6 +182,34 @@ describe('create repository wizard', () => {
     await user.type(screen.getByLabelText(/^Remote URL/), 'https://registry.example.org')
     await user.click(screen.getByRole('button', { name: 'Test connection' }))
     expect(await screen.findByText(/answered 200 in 143 ms/)).toBeInTheDocument()
+  })
+
+  it('asks for the password before it tests an upstream with a user name', async () => {
+    const user = userEvent.setup()
+    const checks: unknown[] = []
+    // A handler that returns nothing lets the mock answer.
+    const spy = http.post('/api/v1/upstream-checks', async ({ request }) => {
+      checks.push(await request.clone().json())
+    })
+    renderApp('/repositories/new', { user: 'admin', overrides: [spy] })
+    await step1(user, 'probe-auth', /npm/, 'Proxy')
+    await next(user)
+    await user.type(await screen.findByLabelText(/^Remote URL/), 'https://registry.example.org')
+    await user.type(screen.getByLabelText('User name'), 'mirror-reader')
+    await user.click(screen.getByRole('button', { name: 'Test connection' }))
+    expect(await screen.findByText(/Type the password to test with this user name/)).toBeVisible()
+    expect(checks).toEqual([])
+    await user.type(screen.getByLabelText('Password'), 'an upstream password')
+    await user.click(screen.getByRole('button', { name: 'Test connection' }))
+    expect(await screen.findByText(/answered 200 in 143 ms/)).toBeInTheDocument()
+    expect(screen.queryByText(/Type the password to test/)).not.toBeInTheDocument()
+    expect(checks).toEqual([
+      {
+        format: 'npm',
+        remote_url: 'https://registry.example.org',
+        auth: { username: 'mirror-reader', password: 'an upstream password' },
+      },
+    ])
   })
 
   it('creates a group with its members in the order chosen', async () => {

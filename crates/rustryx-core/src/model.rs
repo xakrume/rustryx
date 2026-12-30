@@ -197,6 +197,15 @@ pub struct ProxyConfig {
     /// Pull speed limit towards the upstream, kilobytes per second; `None` is unlimited.
     #[serde(default)]
     pub bandwidth_limit_kbps: Option<u32>,
+    /// The manual block: nothing is sent to the upstream and cached copies are served whatever
+    /// their age. Independent of the circuit breaker, which is the node's own doing.
+    #[serde(default)]
+    pub blocked: bool,
+    /// When the cache was last reset. A copy written at or before this instant is not fresh, and
+    /// a remembered 404 made at or before it is forgotten. Whole microseconds, so it compares
+    /// the same on every node and against what the database stores.
+    #[serde(default, with = "crate::rfc3339::option")]
+    pub cache_invalidated_at: Option<OffsetDateTime>,
 }
 
 /// Default freshness of cached artifacts, in seconds (one hour).
@@ -209,9 +218,9 @@ pub const DEFAULT_NEGATIVE_CACHE_TTL_SECS: u64 = 60;
 pub const DEFAULT_MAX_CONCURRENT_UPSTREAM: u32 = 8;
 
 impl ProxyConfig {
-    /// A proxy of `remote_url` without credentials, registry, extra CA, namespace allowlist or
-    /// bandwidth limit, and with the default freshness: artifacts 3600 s, metadata 300 s, a
-    /// remembered 404 60 s, 8 concurrent upstream requests.
+    /// A proxy of `remote_url` without credentials, registry, extra CA, namespace allowlist,
+    /// bandwidth limit, manual block or cache reset, and with the default freshness: artifacts
+    /// 3600 s, metadata 300 s, a remembered 404 60 s, 8 concurrent upstream requests.
     #[must_use]
     pub fn new(remote_url: impl Into<String>) -> Self {
         Self {
@@ -225,6 +234,8 @@ impl ProxyConfig {
             ca_certificate_ids: Vec::new(),
             namespace_allowlist: Vec::new(),
             bandwidth_limit_kbps: None,
+            blocked: false,
+            cache_invalidated_at: None,
         }
     }
 }

@@ -277,6 +277,10 @@ impl PypiHandler {
         name: &ProjectName,
         file: &DistFilename,
     ) -> Result<Response<Body>, FormatError> {
+        // While the upstream is blocked the index is not needed to serve a file that is cached.
+        if let Some(response) = cx.proxy().cached_while_blocked(req).await? {
+            return Ok(response);
+        }
         let entry = self.listed_file(cx, req, name, file).await?;
         let (target, query, expected) = Self::fetch_plan(cx, &entry, false)?;
         if let Some(expected) = &expected {
@@ -303,6 +307,10 @@ impl PypiHandler {
         name: &ProjectName,
         file: &DistFilename,
     ) -> Result<Response<Body>, FormatError> {
+        // While the upstream is blocked the index is not needed to serve a file that is cached.
+        if let Some(response) = cx.proxy().cached_while_blocked(req).await? {
+            return Ok(response);
+        }
         let entry = self.listed_file(cx, req, name, file).await?;
         let Some(reference) = entry.core_metadata.clone() else {
             // The upstream does not offer a metadata file for it: there is none to serve.

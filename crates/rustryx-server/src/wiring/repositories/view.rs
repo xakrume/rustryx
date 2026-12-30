@@ -27,6 +27,7 @@ use serde::Serialize;
 use time::OffsetDateTime;
 use url::Url;
 
+use super::upstreams::{UpstreamStatus, Upstreams, status_of};
 use crate::wiring::public_url;
 use crate::wiring::visibility::Sight;
 
@@ -45,6 +46,9 @@ pub struct RepositoryViews {
     pub fallback_scheme: &'static str,
     /// Global anonymous switch. A repository is anonymously readable only when this is on too.
     pub anonymous_enabled: bool,
+    /// What the node knows of the upstreams. Without it only the manual block of a proxy is
+    /// known, so the composition root always passes it.
+    pub upstreams: Option<Arc<dyn Upstreams>>,
 }
 
 impl RepositoryViews {
@@ -94,9 +98,20 @@ impl RepositoryViews {
             }),
             health: numbers.as_ref().map(|shown| health_view(&shown.health)),
             permissions,
-            upstream: None,
+            upstream: self.upstream_of(repository),
             anonymous_effective: repository.allow_anonymous && self.anonymous_enabled,
         })
+    }
+
+    /// The status of the upstream of a proxy, and nothing for any other repository.
+    fn upstream_of(&self, repository: &Repository) -> Option<UpstreamStatus> {
+        let proxy = repository.proxy.as_ref()?;
+        if repository.repo_type != RepoType::Proxy {
+            return None;
+        }
+        let known = self.upstreams.as_ref();
+        let health = known.and_then(|upstreams| upstreams.health(&proxy.remote_url));
+        Some(status_of(proxy, health, self.clock.now()))
     }
 
     /// The configuration of the repository. The caller has checked that the principal is an
@@ -199,7 +214,8 @@ pub(in crate::wiring) struct RepositoryView {
     /// Present together with `stats`.
     health: Option<HealthView>,
     permissions: Permissions,
-    upstream: Option<Quiet>,
+    /// The upstream of a proxy as this node knows it. `null` for a hosted or group repository.
+    upstream: Option<UpstreamStatus>,
     anonymous_effective: bool,
 }
 
@@ -287,10 +303,6 @@ struct Permissions {
     delete: bool,
     admin: bool,
 }
-
-/// Placeholder so `upstream` serializes as `null` until proxy health exists.
-#[derive(Serialize)]
-struct Quiet;
 
 fn health_view(health: &RepositoryHealth) -> HealthView {
     HealthView {

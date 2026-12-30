@@ -148,21 +148,11 @@ async fn call(
     let mut bearer = bearer.clone();
     bearer.set_sensitive(true);
     headers.insert(header::AUTHORIZATION, bearer);
-    let result = op
-        .cx
-        .upstream()
-        .execute(UpstreamCall {
-            repository: repository.id,
-            repo_name: repository.name.to_string(),
-            method,
-            url: upstream_url(op.cx, upstream, tail, &[])?,
-            headers,
-            credentials: None,
-            max_concurrent: config.max_concurrent_upstream,
-            class,
-        })
-        .await
-        .map_err(|error| FormatError::upstream(error.kind(), error.to_string()))?;
+    let url = upstream_url(op.cx, upstream, tail, &[])?;
+    let call = UpstreamCall::new(repository, config, method, url, class)
+        .without_credentials()
+        .with_headers(headers);
+    let result = op.cx.upstream().execute(call).await?;
     match result.status.as_u16() {
         200 => Ok(result),
         404 | 410 => Err(FormatError::NotFound),

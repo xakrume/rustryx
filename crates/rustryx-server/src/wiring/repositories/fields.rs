@@ -16,7 +16,7 @@ use url::Url;
 const MAX_AGE_SECS: u64 = 31_536_000;
 const MAX_NEGATIVE_TTL_SECS: u64 = 86_400;
 const MAX_CONCURRENT_UPSTREAM: u64 = 256;
-const MAX_URL_LEN: usize = 2048;
+pub(super) const MAX_URL_LEN: usize = 2048;
 const MAX_USERNAME_LEN: usize = 256;
 const MAX_PASSWORD_LEN: usize = 4096;
 const MAX_CLEANUP_POLICIES: usize = 16;
@@ -143,11 +143,13 @@ fn rejected(rule: &str) -> ApiError {
         .with_details(ErrorDetails::new().with_rule(rule))
 }
 
-/// The credentials a body asks for. `null` means none. Without a password the stored one stays.
+/// The credentials a body asks for at the pointer `at`. `null` means none. Without a password
+/// the stored one stays, and where nothing is stored (`stored` is `None`) that is a fault.
 ///
 /// The body is read by hand and not by a deserializer: its error message repeats a value of the
 /// wrong type, and that value can be the password.
 pub(super) fn auth_of(
+    at: &str,
     body: &Value,
     stored: Option<&UpstreamAuth>,
     faults: &mut Faults,
@@ -156,25 +158,25 @@ pub(super) fn auth_of(
         return None;
     }
     let Some(object) = body.as_object() else {
-        faults.wrong_type("/proxy/auth", "an object or null");
+        faults.wrong_type(at, "an object or null");
         return None;
     };
     for key in object.keys() {
         if key != "username" && key != "password" {
-            faults.unknown("/proxy/auth");
+            faults.unknown(at);
         }
     }
     let username = text(object.get("username"), MAX_USERNAME_LEN);
     if username.is_none() {
         let message = "Expected 1 to 256 characters";
-        faults.add("/proxy/auth/username", "required", message);
+        faults.add(format!("{at}/username"), "required", message);
     }
     let password = match object.get("password") {
         None => {
             let kept = stored.map(|auth| auth.password.clone());
             if kept.is_none() {
                 let message = "There is no stored password to keep";
-                faults.add("/proxy/auth/password", "required", message);
+                faults.add(format!("{at}/password"), "required", message);
             }
             kept
         }
@@ -182,7 +184,7 @@ pub(super) fn auth_of(
             let given = text(given, MAX_PASSWORD_LEN).map(Secret::new);
             if given.is_none() {
                 let message = "Expected 1 to 4096 characters";
-                faults.add("/proxy/auth/password", "invalid_password", message);
+                faults.add(format!("{at}/password"), "invalid_password", message);
             }
             given
         }
