@@ -66,7 +66,7 @@ const SEEDS: readonly TaskSeed[] = [
     description: 'Creates next month audit partitions and drops those past retention.',
     enabled: true,
     schedule: { type: 'monthly', cron: null, at: null },
-    latest: 'aborted',
+    latest: 'abandoned',
     latestError: null,
     seconds: 12,
     agoMinutes: 60 * 24 * 3,

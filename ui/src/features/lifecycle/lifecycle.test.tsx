@@ -46,6 +46,21 @@ describe('lifecycle run history', () => {
     expect(within(table).getAllByText('Real run').length).toBeGreaterThan(0)
   })
 
+  it('offers the statuses of the chosen run kind as a filter', async () => {
+    const user = userEvent.setup()
+    renderApp('/admin/tasks?view=lifecycle', { user: 'admin' })
+    const names = () =>
+      within(screen.getByLabelText('Status'))
+        .getAllByRole('option')
+        .slice(1)
+        .map((option) => option.textContent)
+    const kind = await screen.findByLabelText('Run kind')
+    const shared = ['Queued', 'Running', 'Succeeded', 'Failed']
+    expect(names()).toEqual([...shared, 'Cancelled', 'Skipped', 'Abandoned'])
+    await user.selectOptions(kind, 'gc')
+    expect(names()).toEqual([...shared, 'Stopped'])
+  })
+
   it('shows garbage collection runs and their report per blob store', async () => {
     const user = userEvent.setup()
     renderApp('/admin/tasks?view=lifecycle', { user: 'admin' })

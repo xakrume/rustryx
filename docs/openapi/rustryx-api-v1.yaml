@@ -4047,7 +4047,9 @@ paths:
         description: Status.
         schema:
           type: string
-          enum: [queued, running, succeeded, failed, cancelled]
+          enum: [queued, running, succeeded, failed, cancelled, skipped, abandoned]
+          description: '`skipped`: not run, for example because read only mode is on. `abandoned`: the lease expired (the
+            node died or lost the lock) and the kind cannot resume.'
       security:
       - {sessionCookie: []}
       - {apiToken: []}
@@ -4605,8 +4607,9 @@ paths:
         description: Status.
         schema:
           type: string
-          enum: [queued, running, succeeded, failed, cancelled, aborted]
-          description: '`aborted`: the run lost its lock or its node died.'
+          enum: [queued, running, succeeded, failed, cancelled, skipped, abandoned]
+          description: '`skipped`: not run, for example because read only mode is on. `abandoned`: the lease expired (the
+            node died or lost the lock) and the kind cannot resume.'
       - name: from
         in: query
         description: Started at or after.
@@ -15054,7 +15057,9 @@ components:
           type: boolean
         status:
           type: string
-          enum: [queued, running, succeeded, failed, cancelled]
+          enum: [queued, running, succeeded, failed, cancelled, skipped, abandoned]
+          description: '`skipped`: not run, for example because read only mode is on. `abandoned`: the lease expired (the
+            node died or lost the lock) and the kind cannot resume.'
         finished_at:
           type: [string, 'null']
           format: date-time
@@ -15198,7 +15203,9 @@ components:
           description: A dry run stores the plan and deletes nothing.
         status:
           type: string
-          enum: [queued, running, succeeded, failed, cancelled]
+          enum: [queued, running, succeeded, failed, cancelled, skipped, abandoned]
+          description: '`skipped`: not run, for example because read only mode is on. `abandoned`: the lease expired (the
+            node died or lost the lock) and the kind cannot resume.'
         trigger:
           type: string
           enum: [manual, schedule, api]
@@ -15654,8 +15661,9 @@ components:
           format: uuid
         status:
           type: string
-          enum: [queued, running, succeeded, failed, cancelled, aborted]
-          description: '`aborted`: the run lost its lock or its node died.'
+          enum: [queued, running, succeeded, failed, cancelled, skipped, abandoned]
+          description: '`skipped`: not run, for example because read only mode is on. `abandoned`: the lease expired (the
+            node died or lost the lock) and the kind cannot resume.'
         dry_run:
           type: boolean
         trigger:

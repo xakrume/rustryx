@@ -7894,8 +7894,11 @@ export interface components {
             /** Format: uuid */
             id: string;
             dry_run: boolean;
-            /** @enum {string} */
-            status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+            /**
+             * @description `skipped`: not run, for example because read only mode is on. `abandoned`: the lease expired (the node died or lost the lock) and the kind cannot resume.
+             * @enum {string}
+             */
+            status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped" | "abandoned";
             /** Format: date-time */
             finished_at: string | null;
             /** Format: int64 */
@@ -8050,8 +8053,11 @@ export interface components {
             policy_name: string | null;
             /** @description A dry run stores the plan and deletes nothing. */
             dry_run: boolean;
-            /** @enum {string} */
-            status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+            /**
+             * @description `skipped`: not run, for example because read only mode is on. `abandoned`: the lease expired (the node died or lost the lock) and the kind cannot resume.
+             * @enum {string}
+             */
+            status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped" | "abandoned";
             /** @enum {string} */
             trigger: "manual" | "schedule" | "api";
             triggered_by: components["schemas"]["UserRef"] | null;
@@ -8418,10 +8424,10 @@ export interface components {
             /** Format: uuid */
             task_id: string;
             /**
-             * @description `aborted`: the run lost its lock or its node died.
+             * @description `skipped`: not run, for example because read only mode is on. `abandoned`: the lease expired (the node died or lost the lock) and the kind cannot resume.
              * @enum {string}
              */
-            status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "aborted";
+            status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped" | "abandoned";
             dry_run: boolean;
             /** @enum {string} */
             trigger: "schedule" | "manual" | "api" | "startup";
@@ -16120,7 +16126,7 @@ export interface operations {
                 /** @description Only dry runs or only real runs. */
                 dry_run?: boolean;
                 /** @description Status. */
-                status?: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+                status?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped" | "abandoned";
             };
             header?: never;
             path?: never;
@@ -16700,7 +16706,7 @@ export interface operations {
                 /** @description Opaque page token: the `next` of the previous page. Valid only with the same filters and sort. */
                 after?: components["parameters"]["After"];
                 /** @description Status. */
-                status?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "aborted";
+                status?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped" | "abandoned";
                 /** @description Started at or after. */
                 from?: string;
                 /** @description Started before. */
