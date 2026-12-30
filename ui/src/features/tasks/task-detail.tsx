@@ -16,7 +16,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { RunStatusBadge } from '@/features/system/run-status'
+import { RunStatusBadge, TASK_RUN_STATUSES } from '@/features/system/run-status'
 import { useSearchPatch } from '@/features/system/search-params'
 import { t } from '@/i18n'
 import { formatDateTime, formatDuration, parseDate } from '@/lib/format'
@@ -29,10 +29,7 @@ const STATUS_FILTER: readonly FilterDef[] = [
     id: 'status',
     type: 'select',
     label: t('tasks.detail.runFilters'),
-    options: ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'aborted'].map((value) => ({
-      value,
-      label: t(`runStatus.${value as 'queued'}`),
-    })),
+    options: TASK_RUN_STATUSES.map((value) => ({ value, label: t(`runStatus.${value}`) })),
   },
 ]
 

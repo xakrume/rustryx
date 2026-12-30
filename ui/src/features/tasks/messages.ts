@@ -100,9 +100,9 @@ export const tasksMessages = {
     noSummary: 'The run recorded no counters.',
     errorTitle: 'The run failed',
     errorDetail: 'Error code: {code}',
-    abortedTitle: 'The run was aborted',
-    abortedDetail:
-      'It lost its lock or its node stopped. Work done before that is kept; the next run starts clean.',
+    abandonedTitle: 'The run was abandoned',
+    abandonedDetail:
+      'Its lease expired: the node stopped or lost the lock. Work done before that is kept; the next run starts clean.',
     inProgress: 'The run is in progress. This page refreshes on its own.',
     loadFailed: 'The run could not be loaded',
   },

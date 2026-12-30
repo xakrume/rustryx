@@ -227,12 +227,14 @@ describe('job health widget', () => {
     expect(within(list).getByText('blob-gc')).toBeInTheDocument()
     expect(within(list).getByText('Stale')).toBeInTheDocument()
     expect(within(list).getByText(/Never/)).toBeInTheDocument()
-    // Failed and aborted tasks link to their run.
+    // Failed and abandoned tasks link to their run.
     expect(await screen.findByRole('link', { name: 'Cleanup policies' })).toHaveAttribute(
       'href',
       expect.stringContaining('/admin/tasks/'),
     )
     expect(screen.getByText('blob_store_unavailable')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Audit partition maintenance' })).toBeInTheDocument()
+    expect(screen.getByText('Abandoned')).toBeInTheDocument()
     await expectNoA11yViolations(container)
   })
 

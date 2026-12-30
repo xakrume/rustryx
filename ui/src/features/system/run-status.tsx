@@ -1,19 +1,27 @@
+import type { components } from '@/api/schema'
 import { StatusBadge, type StatusKind } from '@/components/status-badge'
 import { t } from '@/i18n'
 
-/** Every status a run can have: lifecycle runs, task runs, GC runs (docs/api-conventions.md, 14). */
-export type RunStatus =
-  'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'aborted' | 'stopped'
+type TaskRunStatus = components['schemas']['TaskRun']['status']
 
-const KINDS: Record<RunStatus, StatusKind> = {
+/** Every status a run can have: lifecycle runs, task runs, GC runs (docs/api-conventions.md, 14). */
+export type RunStatus = TaskRunStatus | components['schemas']['GcRun']['status']
+
+/** The words come from the contract: one that is missing or unknown here does not compile. */
+const TASK_RUN_KINDS: Record<TaskRunStatus, StatusKind> = {
   queued: 'neutral',
   running: 'info',
   succeeded: 'ok',
   failed: 'error',
   cancelled: 'neutral',
-  aborted: 'warning',
-  stopped: 'neutral',
+  skipped: 'neutral',
+  abandoned: 'warning',
 }
+
+/** The statuses of task runs and of lifecycle runs, in the order a filter offers them. */
+export const TASK_RUN_STATUSES = Object.keys(TASK_RUN_KINDS) as readonly TaskRunStatus[]
+
+const KINDS: Record<RunStatus, StatusKind> = { ...TASK_RUN_KINDS, stopped: 'neutral' }
 
 const isKnown = (status: string): status is RunStatus => status in KINDS
 
