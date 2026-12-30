@@ -293,13 +293,14 @@ fn addressed_image(image_path: &str) -> Option<String> {
 }
 
 /// The `from` of a mount request, when both `mount` and `from` are present.
+/// The first value of each name, the same one `RequestHead::query_param` gives the engine.
 fn mount_source(query: &str) -> Option<String> {
     let mut mount = false;
     let mut from = None;
     for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-        if key == "mount" {
+        if key == "mount" && !mount {
             mount = true;
-        } else if key == "from" {
+        } else if key == "from" && from.is_none() {
             from = Some(value.into_owned());
         }
     }

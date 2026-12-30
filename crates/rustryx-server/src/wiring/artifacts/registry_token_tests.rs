@@ -411,22 +411,38 @@ async fn must_not_let_a_registry_bearer_exceed_its_grants() {
         "{}",
         vault_only.body
     );
-    let refused = node
-        .send(
-            "POST",
-            &format!("/v2/images/app/blobs/uploads/?mount={other_digest}&from=vault/app"),
-            Some(&narrow),
-            "",
-        )
-        .await;
-    assert_eq!(refused.status, StatusCode::ACCEPTED, "{}", refused.body);
-    let hidden = node
-        .send(
-            "GET",
-            &format!("/v2/images/app/blobs/{other_digest}"),
-            Some(&narrow),
-            "",
-        )
-        .await;
-    assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{}", hidden.body);
+    for query in [
+        format!("mount={other_digest}&from=vault/app"),
+        format!("mount={other_digest}&from=vault/app&from=images/app"),
+        format!("mount={other_digest}&from=images/app&from=vault/app"),
+    ] {
+        let refused = node
+            .send(
+                "POST",
+                &format!("/v2/images/app/blobs/uploads/?{query}"),
+                Some(&narrow),
+                "",
+            )
+            .await;
+        assert_eq!(
+            refused.status,
+            StatusCode::ACCEPTED,
+            "{query} {}",
+            refused.body
+        );
+        let hidden = node
+            .send(
+                "GET",
+                &format!("/v2/images/app/blobs/{other_digest}"),
+                Some(&narrow),
+                "",
+            )
+            .await;
+        assert_eq!(
+            hidden.status,
+            StatusCode::NOT_FOUND,
+            "{query} {}",
+            hidden.body
+        );
+    }
 }
