@@ -509,6 +509,15 @@ release before 0036 edits without moving the version, so during a rolling update
 invalidate a tag. Soft quota and group settings, which have no column yet, are refused with
 `Invalid` instead of being dropped silently.
 
+**ADR-DB-17: the version of a repository row is moved by a trigger.** The row has many writers
+(settings, project membership and visibility, quota, cleanup policies, format settings, the binary
+of the release before), so `repositories_version_bump` (migration 0037) moves
+`repositories.version` and no statement does. It runs after `repositories_project_sync`, ignores a
+version a writer supplies, and leaves a row alone of which only `updated_at` changed. Whoever writes
+the members of a group or deletes a repository holds one advisory lock
+(`rustryx.repository_members`) for the transaction and takes it before the row: two edits cannot
+close a cycle together, and no group takes in a repository that is being deleted.
+
 ## 12. Tests
 
 `cargo test -p rustryx-db` needs Docker (testcontainers 0.28, image `postgres:16-alpine`). One
