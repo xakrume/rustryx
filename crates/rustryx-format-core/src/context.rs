@@ -15,6 +15,7 @@ use rustryx_core::ports::{
     AssetRepo, AuditSink, BlobCommit, BlobRepo, BlobStore, BlobStoreRepo, Clock, ComponentRepo,
     IdGen, RbacChecker, RepositoryRepo, UuidV7IdGen,
 };
+use rustryx_core::repository_edit::MAX_GROUP_DEPTH;
 use time::OffsetDateTime;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -255,7 +256,8 @@ pub struct Limits {
     pub max_document_bytes: u64,
     /// Total memory a group merge may hold across all member documents (64 MiB).
     pub group_merge_cap_bytes: u64,
-    /// Deepest nesting of group-in-group resolution.
+    /// Deepest nesting of group-in-group resolution. The default is the depth up to which the
+    /// store accepts groups.
     pub max_group_depth: usize,
     /// Most members a group resolves.
     pub max_group_members: usize,
@@ -292,7 +294,7 @@ impl Default for Limits {
             max_blob_bytes: 5 * 1024 * 1024 * 1024,
             max_document_bytes: 64 * 1024 * 1024,
             group_merge_cap_bytes: 64 * 1024 * 1024,
-            max_group_depth: 4,
+            max_group_depth: MAX_GROUP_DEPTH,
             max_group_members: 64,
             group_fanout: 8,
             body_idle_timeout: Duration::from_secs(60),

@@ -166,11 +166,11 @@ impl BlobStoreMemberRepo for MemStore {
             position: 0,
             state: MemberState::Active,
         });
-        for repository in state.repositories.values_mut() {
+        state.edit_repositories(|repository| {
             if repository.blob_store_id == existing {
                 repository.blob_store_id = group.id;
             }
-        }
+        });
         drop(state);
         self.notify(InvalidationEvent::Reset);
         Ok(())

@@ -85,7 +85,7 @@ impl State {
     /// Rewrites the project copy of every attached repository, and its anonymous flag, to the
     /// project's current state (the `projects_visibility_sync` trigger).
     fn resync_repositories(&mut self, project: &Project) {
-        for repository in self.repositories.values_mut() {
+        self.edit_repositories(|repository| {
             if repository
                 .project
                 .as_ref()
@@ -94,7 +94,7 @@ impl State {
                 repository.project = Some(Self::project_ref(project));
                 repository.allow_anonymous = project.visibility == ProjectVisibility::Public;
             }
-        }
+        });
     }
 }
 
@@ -299,10 +299,10 @@ impl ProjectRepo for MemStore {
         {
             return Err(conflict("repository is attached to another project"));
         }
-        if let Some(stored) = state.repositories.get_mut(&repository) {
-            stored.project = Some(State::project_ref(&target));
-            stored.allow_anonymous = target.visibility == ProjectVisibility::Public;
-        }
+        let mut attached = existing.clone();
+        attached.project = Some(State::project_ref(&target));
+        attached.allow_anonymous = target.visibility == ProjectVisibility::Public;
+        state.write_repository(attached);
         // A project label may only sit on components of its own project, so links to labels
         // of any other project are dropped with the move.
         let components: HashSet<_> = state
@@ -327,13 +327,15 @@ impl ProjectRepo for MemStore {
 
     async fn detach_repository(&self, repository: RepositoryId) -> Result<(), StoreError> {
         let mut state = self.tables()?;
-        let stored = state
+        let mut stored = state
             .repositories
-            .get_mut(&repository)
+            .get(&repository)
+            .cloned()
             .ok_or_else(|| not_found("repository", repository))?;
         stored.project = None;
         // Fail safe: a repository that leaves its project is never public by accident.
         stored.allow_anonymous = false;
+        state.write_repository(stored);
         drop(state);
         self.notify(InvalidationEvent::Projects);
         Ok(())
