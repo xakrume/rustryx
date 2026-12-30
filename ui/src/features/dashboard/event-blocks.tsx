@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { RelativeTime } from '@/components/relative-time'
 import { StatusBadge } from '@/components/status-badge'
+import { RunStatusBadge } from '@/features/system/run-status'
 import { t } from '@/i18n'
 import type { DashboardSummary } from './api'
 import { HomeSection, RuledList, RuledRow } from './home-section'
@@ -8,7 +9,7 @@ import { HomeSection, RuledList, RuledRow } from './home-section'
 type Run = NonNullable<DashboardSummary['failed_tasks']>[number]
 type Event = NonNullable<DashboardSummary['recent_activity']>[number]
 
-/** Task runs that failed: only shown when there are some, with the code and a link to the tasks. */
+/** Runs that failed or were abandoned, with status and code: only shown when there are some. */
 export function FailedRunsBlock({ runs }: { runs: readonly Run[] }) {
   return (
     <HomeSection
@@ -22,7 +23,7 @@ export function FailedRunsBlock({ runs }: { runs: readonly Run[] }) {
       <RuledList>
         {runs.map((run) => (
           <RuledRow key={run.id}>
-            <StatusBadge status="error" label={t('home.failed')} />
+            <RunStatusBadge status={run.status} />
             {run.error_code ? <span className="font-mono">{run.error_code}</span> : null}
             <RelativeTime
               value={run.finished_at ?? run.queued_at}

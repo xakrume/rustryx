@@ -130,6 +130,17 @@ pub enum TaskRunStatus {
 }
 
 impl TaskRunStatus {
+    /// Every status, in the order of the declaration.
+    pub const ALL: [Self; 7] = [
+        Self::Queued,
+        Self::Running,
+        Self::Succeeded,
+        Self::Failed,
+        Self::Cancelled,
+        Self::Skipped,
+        Self::Abandoned,
+    ];
+
     /// True for every state a run cannot leave again. Only `Queued` and `Running` are not
     /// terminal.
     #[must_use]
@@ -301,22 +312,13 @@ mod tests {
 
     #[test]
     fn run_status_wire_names_match_the_database_check_and_terminal_states() {
-        let all = [
-            TaskRunStatus::Queued,
-            TaskRunStatus::Running,
-            TaskRunStatus::Succeeded,
-            TaskRunStatus::Failed,
-            TaskRunStatus::Cancelled,
-            TaskRunStatus::Skipped,
-            TaskRunStatus::Abandoned,
-        ];
-        for status in all {
+        for status in TaskRunStatus::ALL {
             let (name, terminal) = expected(status);
             assert_wire(&status, &format!("\"{name}\""));
             assert_eq!(status.is_terminal(), terminal, "{status:?}");
         }
         // The `task_runs.status` CHECK list of migration 0007, in the same order.
-        let names: Vec<_> = all.iter().map(|s| expected(*s).0).collect();
+        let names = TaskRunStatus::ALL.map(|s| expected(s).0);
         assert_eq!(
             names,
             [
@@ -329,6 +331,18 @@ mod tests {
                 "abandoned"
             ]
         );
+    }
+
+    /// The derived deserializer names every variant when it refuses a word, so a variant that is
+    /// missing in `ALL` is found without a second list here.
+    #[test]
+    fn all_lists_every_run_status_once_in_order() {
+        let refused = serde_json::from_str::<TaskRunStatus>("\"no such status\"")
+            .unwrap_err()
+            .to_string();
+        let (_, known) = refused.split_once("expected one of ").expect(&refused);
+        let known: Vec<_> = known.split('`').skip(1).step_by(2).collect();
+        assert_eq!(TaskRunStatus::ALL.map(|s| expected(s).0).as_slice(), known);
     }
 
     #[test]

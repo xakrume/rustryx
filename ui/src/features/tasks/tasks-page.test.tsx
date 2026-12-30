@@ -33,7 +33,7 @@ describe('task list', () => {
     expect(within(table).getAllByText('Succeeded').length).toBeGreaterThan(0)
     expect(within(table).getByText('Failed')).toBeInTheDocument()
     expect(within(table).getByText('Running')).toBeInTheDocument()
-    expect(within(table).getByText('Aborted')).toBeInTheDocument()
+    expect(within(table).getByText('Abandoned')).toBeInTheDocument()
     expect(within(table).getByText('Never run')).toBeInTheDocument()
     expect(within(table).getByText('Disabled')).toBeInTheDocument()
     expect(within(table).getByText('Held by rustryx-0')).toBeInTheDocument()
@@ -108,6 +108,20 @@ describe('task detail', () => {
     expect(within(table).getAllByText('Failed').length).toBeGreaterThan(0)
   })
 
+  it('offers every status a run can have as a filter', async () => {
+    renderApp(`/admin/tasks?task=${taskId(1)}`, { user: 'admin' })
+    const options = within(await screen.findByLabelText('Status')).getAllByRole('option')
+    expect(options.slice(1).map((option) => option.textContent)).toEqual([
+      'Queued',
+      'Running',
+      'Succeeded',
+      'Failed',
+      'Cancelled',
+      'Skipped',
+      'Abandoned',
+    ])
+  })
+
   it('shows a clear empty state for a task that never ran', async () => {
     renderApp(`/admin/tasks?task=${taskId(6)}`, { user: 'admin' })
     expect(await screen.findByText('This task has not run yet.')).toBeInTheDocument()
@@ -155,10 +169,10 @@ describe('task run page', () => {
     expect(within(log).getByText('ERROR')).toBeInTheDocument()
   })
 
-  it('explains an aborted run', async () => {
+  it('explains an abandoned run', async () => {
     renderApp(`/admin/tasks/${taskId(3)}/runs/${runId(3, 0)}`, { user: 'admin' })
-    expect(await screen.findByText('The run was aborted')).toBeInTheDocument()
-    expect(screen.getByText(/lost its lock or its node stopped/)).toBeInTheDocument()
+    expect(await screen.findByText('The run was abandoned')).toBeInTheDocument()
+    expect(screen.getByText(/the node stopped or lost the lock/)).toBeInTheDocument()
   })
 
   it('follows a running run until it ends', async () => {

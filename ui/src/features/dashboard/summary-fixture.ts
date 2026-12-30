@@ -50,6 +50,15 @@ export const FAILED_RUN: TaskRun = {
   log_expires_at: null,
 }
 
+/** A run whose lease expired: the summary lists it next to the failed ones. */
+export const ABANDONED_RUN: TaskRun = {
+  ...FAILED_RUN,
+  id: '0192f6c4-5a1e-7000-8000-00000000008e',
+  status: 'abandoned',
+  node: null,
+  error_code: 'lease_expired',
+}
+
 export const answer = (summary: Partial<Summary>) =>
   http.get('/api/v1/dashboard/summary', () => HttpResponse.json({ ...HEALTHY, ...summary }))
 

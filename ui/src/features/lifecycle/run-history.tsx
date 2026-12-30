@@ -12,7 +12,7 @@ import { RelativeTime } from '@/components/relative-time'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
-import { RunStatusBadge } from '@/features/system/run-status'
+import { RunStatusBadge, TASK_RUN_STATUSES, type RunStatus } from '@/features/system/run-status'
 import { t } from '@/i18n'
 import { formatDuration, parseDate } from '@/lib/format'
 import {
@@ -33,10 +33,8 @@ const seconds = (from: string | null, to: string | null): string => {
 
 function filtersFor(source: RunSource): readonly FilterDef[] {
   // Cleanup runs can be cancelled, garbage collection runs are stopped (contract, section 14).
-  const statuses =
-    source === 'gc'
-      ? ['queued', 'running', 'succeeded', 'failed', 'stopped']
-      : ['queued', 'running', 'succeeded', 'failed', 'cancelled']
+  const statuses: readonly RunStatus[] =
+    source === 'gc' ? ['queued', 'running', 'succeeded', 'failed', 'stopped'] : TASK_RUN_STATUSES
   return [
     {
       id: 'mode',
@@ -51,7 +49,7 @@ function filtersFor(source: RunSource): readonly FilterDef[] {
       id: 'status',
       type: 'select',
       label: t('lifecycle.filters.status'),
-      options: statuses.map((value) => ({ value, label: t(`runStatus.${value as 'queued'}`) })),
+      options: statuses.map((value) => ({ value, label: t(`runStatus.${value}`) })),
     },
   ]
 }

@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { RelativeTime } from '@/components/relative-time'
 import { StatusBadge } from '@/components/status-badge'
 import { metricsQuery } from '@/features/system/api'
+import { RunStatusBadge } from '@/features/system/run-status'
 import { fetchTaskPage } from '@/features/tasks/api'
 import { t } from '@/i18n'
 import { WidgetCard } from './widget-card'
@@ -11,7 +12,7 @@ const TASK_SCAN_LIMIT = 100
 
 /**
  * Health of the background work: each job's last success from the node's counters and the tasks
- * whose last run failed or was aborted, each linking to its run. Stale jobs and failed runs
+ * whose last run failed or was abandoned, each linking to its run. Stale jobs and failed runs
  * are words and icons, never only a color.
  */
 export function JobHealthWidget({ className }: { className?: string }) {
@@ -29,7 +30,7 @@ export function JobHealthWidget({ className }: { className?: string }) {
   })
   const jobs = metrics.data?.background_jobs ?? []
   const failed = (tasks.data?.items ?? []).filter(
-    (task) => task.last_run?.status === 'failed' || task.last_run?.status === 'aborted',
+    (task) => task.last_run?.status === 'failed' || task.last_run?.status === 'abandoned',
   )
   const error = metrics.error ?? tasks.error
   return (
@@ -82,14 +83,7 @@ export function JobHealthWidget({ className }: { className?: string }) {
             <ul className="space-y-1">
               {failed.map((task) => (
                 <li key={task.id} className="flex flex-wrap items-center gap-2">
-                  <StatusBadge
-                    status={task.last_run?.status === 'failed' ? 'error' : 'warning'}
-                    label={
-                      task.last_run?.status === 'failed'
-                        ? t('runStatus.failed')
-                        : t('runStatus.aborted')
-                    }
-                  />
+                  {task.last_run ? <RunStatusBadge status={task.last_run.status} /> : null}
                   {task.last_run ? (
                     <Link
                       to="/admin/tasks/$id/runs/$run"

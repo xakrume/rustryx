@@ -5,6 +5,7 @@ export const runStatusMessages = {
   succeeded: 'Succeeded',
   failed: 'Failed',
   cancelled: 'Cancelled',
-  aborted: 'Aborted',
+  skipped: 'Skipped',
+  abandoned: 'Abandoned',
   stopped: 'Stopped',
 } as const

@@ -5,7 +5,6 @@ export const homeMessages = {
     usageOf: 'Usage of {name}',
     usedNoQuota: 'used, no quota',
     failedTasks: 'Failed task runs',
-    failed: 'Failed',
     openTasks: 'Open the tasks',
     viewAudit: 'View audit log',
     widgetFailed: 'This part could not be loaded. The server log names the cause.',
