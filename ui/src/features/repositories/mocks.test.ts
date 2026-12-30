@@ -416,7 +416,7 @@ describe('changing and deleting', () => {
     for (const remote_url of elsewhere) {
       const bare = await patch('npm-proxy', { proxy: { remote_url } }, etag)
       expect(bare.status).toBe(400)
-      expect(bare.body.error.details.fields[0].field).toBe('/proxy/auth/password')
+      expect(nth(bare.body.error.details.fields, 0).field).toBe('/proxy/auth/password')
       const named = { proxy: { remote_url, auth: { username: 'z' } } }
       expect((await patch('npm-proxy', named, etag)).status).toBe(400)
     }

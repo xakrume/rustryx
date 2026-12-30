@@ -86,7 +86,7 @@ The upstream name is the image path, unless `namespace_allowlist` is non-empty a
 
 Manifests by digest are cached without a TTL and checked against the URL digest before they are stored. Manifests by tag use the metadata TTL. The client's `Accept` is narrowed to the four manifest types this registry stores. Tag lists and referrers are not cached; they are read live, with the client's `n` and `last`, and bounded. An upstream `401` or `403` is not forwarded.
 
-Upstream bearer tokens are cached per repository and scope. A refused bearer is forgotten and tried once more. When the repository has stored Basic credentials and the upstream wants a bearer token, the proxy pipeline cannot carry both headers, so that pull is not cached and goes through `UpstreamExecutor` with the bearer only (SSRF, breaker, timeouts, retries and redirect checks still apply). A blob in that path is checked while it streams; a mismatch fails the transfer. Ranges are not forwarded there.
+Upstream bearer tokens are cached per repository, repository version and scope, and the probe that names the token service per repository and version. Every edit of a repository moves its version, so after a change of `remote_url` neither the token nor the realm of the old upstream is used. A refused bearer is forgotten and tried once more. When the repository has stored Basic credentials and the upstream wants a bearer token, the proxy pipeline cannot carry both headers, so that pull is not cached and goes through `UpstreamExecutor` with the bearer only (SSRF, breaker, timeouts, retries and redirect checks still apply). A blob in that path is checked while it streams; a mismatch fails the transfer. Ranges are not forwarded there.
 
 ### 2.6 Groups
 
@@ -157,6 +157,7 @@ The blob size cap and the quota are `Limits` and the repository, from format-cor
 | A chunk whose `Content-Length` is over the blob cap is `413 SIZE_INVALID` and stages nothing | `negative::must_not_accept_a_chunk_that_exceeds_the_blob_limit` |
 | Anonymous pull is `401` when `allow_anonymous` is off, even if RBAC allows, and the body is not the blob. With the flag on, the same call returns the blob | `negative::must_not_serve_an_anonymous_pull_without_the_repository_flag` |
 | A proxy name outside `namespace_allowlist`, and any name when every pattern fails to compile, is `NAME_UNKNOWN` and does not call the upstream | `negative::must_not_pull_through_a_proxy_outside_the_namespace_allow_list` |
+| A proxy pointed at another upstream sends it no token of the old one, and sends the new credentials to no realm the old one named | `negative::must_not_use_the_token_or_the_realm_of_the_upstream_a_proxy_had_before` |
 | An expired, not-yet-valid, tampered, cross-signed, `none`, wrong-audience or wrong-issuer token is refused | `token::codec::tests::must_not_accept_*` |
 | Error bodies do not echo internal text | `error::tests::must_not_leak_internal_text_in_a_body` |
 | Names, digests, tags, routes, scopes, session ids, media types, manifests, link headers and bearer challenges do not panic on arbitrary input | proptests in `parse::*` and `proxy::challenge` |

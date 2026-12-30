@@ -47,7 +47,7 @@ pub(crate) async fn token_was_refused(
     if refused {
         op.shared
             .tokens
-            .forget(op.cx.repository().id, upstream_name)
+            .forget(op.cx.repository(), upstream_name)
             .await;
     }
     refused
