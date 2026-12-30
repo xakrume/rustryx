@@ -228,7 +228,7 @@ jobs:
       # PostgreSQL binaries; RUSTRYX_IT=1 for SeaweedFS, Keycloak, OpenLDAP and real
       # clients). GitLab's test job still runs the full set with RUSTRYX_IT=1.
       # This job does not set RUSTRYX_IT, so a gated test that the filter misses
-      # skips instead of starting a container. Coverage gate stays observation (DSO-17).
+      # skips instead of starting a container. The coverage gate is blocking.
       - name: Unit tests with coverage
         id: llvm_cov
         env:

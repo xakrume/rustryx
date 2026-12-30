@@ -24,13 +24,15 @@ import sys
 
 WORKSPACE_MIN = 80.0
 STRICT_MIN = 90.0
-# Measured on main c380a48, pipeline 396. Pipeline 397 measured pypi at 84.17.
-# #73 lowers a strict crate to the lowest value already measured, and the
-# regression check keeps it from falling further.
+# Floors sit below the spread of recent pipelines, not on a rounded print.
+# rustryx-format-pypi moved between 5056/6007 (84.1685) and 5064/6007.
+# rustryx-format-oci moved between 2075/4113 (50.4498) and 2076/4113.
+# npm stayed at or above 90 after c380a48, so it keeps the strict 90.
+# The GitLab coverage-gate job runs without --baseline, so the floor is the
+# only check that keeps a crate from falling further.
 STRICT_FLOOR = {
-    "rustryx-format-npm": 89.99,
-    "rustryx-format-oci": 50.44,
-    "rustryx-format-pypi": 84.17,
+    "rustryx-format-oci": 50.3,
+    "rustryx-format-pypi": 84.0,
 }
 TOLERANCE = 0.1  # percentage points
 # Parser crates are the format crates except format-core, which is the shared

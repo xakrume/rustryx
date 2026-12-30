@@ -368,7 +368,7 @@ secret-detection:
     paths: [gitleaks-*.json]
 
 # GitLab ingests a security report only from a successful job. The gate above
-# stays red when gitleaks finds something (allow_failure); this job still runs,
+# fails the pipeline when gitleaks finds something; this job still runs,
 # exits 0, and is what Secure > Security dashboard stores.
 secret-report:
   stage: code-security
@@ -609,6 +609,9 @@ publish:
     - job: test
     - job: fixtures
     - job: cargo-deny
+    - job: cargo-audit
+    - job: coverage-gate
+    - job: secret-detection
     - job: image-security
     - job: build-amd64
       artifacts: true

@@ -60,7 +60,7 @@ are never cancelled: cancelling one could leave a tag without an image.
 | `ui` | `npm ci` in `ui/`, then `npm run check` (typecheck, lint, vitest, licences) and `npm run build`; same as `make ui-check` / `make ui-build` | blocking |
 | `architecture` | `easement check` (full on `main`, `--diff origin/main` on pull requests) | blocking |
 | `test` | unit tests and in-process integration tests (nextest under llvm-cov), doc tests, JUnit, Cobertura. Docker/testcontainers tests are excluded | blocking |
-| `test`, coverage step | 80% workspace, 90% for `rustryx-auth`, `rustryx-rbac` and the format parser crates, no drop against main. `rustryx-format-npm`, `rustryx-format-oci` and `rustryx-format-pypi` use the lowest floor measured on `main` `c380a48` and on pipeline 397 | blocking |
+| `test`, coverage step | 80% workspace, 90% for `rustryx-auth`, `rustryx-rbac` and the format parser crates. `rustryx-format-oci` floor 50.3 and `rustryx-format-pypi` floor 84.0 sit below the line-count spread of recent pipelines (oci 2075–2076 of 4113, pypi 5056–5064 of 6007). GitLab runs the gate without a baseline, so the floor is the check that keeps a crate from falling further | blocking |
 | `fixtures` | `ci/verify-fixtures.sh`: realm and LDIF behave as README 8.6 needs | blocking |
 | `code-security`, `cargo-deny`, `cargo-audit`, `secret-detection` | exceptions record, `cargo deny`, deny.toml negative tests, `cargo audit` (high and above), gitleaks | blocking |
 | `code-security`, the other steps | Trivy on `Cargo.lock`, SBOM not empty | observation |

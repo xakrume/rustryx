@@ -145,20 +145,24 @@ class Coverage(Files):
     def test_must_not_pass_a_parser_crate_below_90(self):
         self.assertEqual(self.gate({**GOOD, "rustryx-format-maven": (100, 89), "rustryx-api": (100, 100)}), 1)
 
-    def test_a_lowered_floor_passes_at_the_measured_coverage(self):
-        report = {**GOOD, "rustryx-format-oci": (10000, 5045), "rustryx-api": (100000, 100000)}
+    def test_oci_passes_at_the_lowest_recent_line_count(self):
+        report = {**GOOD, "rustryx-format-oci": (4113, 2075), "rustryx-api": (100000, 100000)}
         self.assertEqual(self.gate(report), 0)
 
-    def test_must_not_pass_a_lowered_floor_that_fell_further(self):
-        report = {**GOOD, "rustryx-format-oci": (10000, 5043), "rustryx-api": (100000, 100000)}
+    def test_must_not_pass_oci_below_the_floor(self):
+        report = {**GOOD, "rustryx-format-oci": (4113, 2068), "rustryx-api": (100000, 100000)}
         self.assertEqual(self.gate(report), 1)
 
-    def test_pypi_passes_at_the_pipeline_397_measurement(self):
-        report = {**GOOD, "rustryx-format-pypi": (10000, 8417), "rustryx-api": (100000, 100000)}
+    def test_pypi_passes_at_the_pipeline_397_line_count(self):
+        report = {**GOOD, "rustryx-format-pypi": (6007, 5056), "rustryx-api": (100000, 100000)}
         self.assertEqual(self.gate(report), 0)
 
-    def test_must_not_pass_pypi_below_the_pipeline_397_measurement(self):
-        report = {**GOOD, "rustryx-format-pypi": (10000, 8416), "rustryx-api": (100000, 100000)}
+    def test_must_not_pass_pypi_below_the_floor(self):
+        report = {**GOOD, "rustryx-format-pypi": (6007, 5040), "rustryx-api": (100000, 100000)}
+        self.assertEqual(self.gate(report), 1)
+
+    def test_must_not_pass_npm_below_90(self):
+        report = {**GOOD, "rustryx-format-npm": (4004, 3603), "rustryx-api": (100000, 100000)}
         self.assertEqual(self.gate(report), 1)
 
     def test_format_core_only_needs_the_workspace_threshold(self):
