@@ -107,6 +107,7 @@ async fn must_not_split_a_proxy_from_its_registry() {
     RepositoryRepo::update(&store, &linked).await.expect("link");
 
     let new_password = json!({"username": "reader", "password": "marker-own"});
+    let the_stored_one = json!({"username": "reader", "password": SECRET});
     let cases = [
         (
             json!({"remote_url": "https://upstream.example/own"}),
@@ -115,6 +116,7 @@ async fn must_not_split_a_proxy_from_its_registry() {
         (json!({"auth": null}), "/proxy/auth"),
         (json!({"auth": {"username": "own"}}), "/proxy/auth"),
         (json!({"auth": new_password}), "/proxy/auth"),
+        (json!({"auth": the_stored_one}), "/proxy/auth"),
     ];
     for (change, pointer) in cases {
         let refused = patch(&app, MIRROR, json!({"proxy": change})).await;

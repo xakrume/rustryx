@@ -214,6 +214,29 @@ async fn members_are_judged_when_they_change() {
     );
 }
 
+/// The lowest of four nested groups cannot take a group in, although it encloses none yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_groups_above_the_edited_one_count_as_depth() {
+    let db = TestDb::new().await;
+    let store = db.store().await;
+    let (bs, _) = files(&store).await;
+    let repositories = &store.repositories;
+    let mut lowest = None;
+    for (outer, inner) in [("g1", "files"), ("g2", "g1"), ("g3", "g2"), ("g4", "g3")] {
+        let nested = group(outer, bs, &[inner]);
+        let stored = repositories.create_checked(&nested).await.unwrap();
+        lowest.get_or_insert(stored);
+    }
+    let lowest = lowest.unwrap();
+    let side = group("side", bs, &["files"]);
+    repositories.create_checked(&side).await.unwrap();
+    let deep = repositories
+        .update_checked(&with_members(&lowest, &["side"]), lowest.version)
+        .await;
+    let too_deep = RepositoryEditError::Membership(MembershipError::TooDeep);
+    assert_eq!(deep.unwrap_err().to_string(), too_deep.to_string());
+}
+
 /// An older release deletes a member without asking. The group can still be edited.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_group_that_lost_a_member_can_still_be_edited() {

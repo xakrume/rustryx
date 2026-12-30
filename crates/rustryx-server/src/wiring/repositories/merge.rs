@@ -71,7 +71,7 @@ fn check_address(
     new_password: bool,
 ) -> Result<(), ApiError> {
     if stored.registry_id.is_some() {
-        unchanged_registry(stored, next)?;
+        unchanged_registry(stored, next, new_password)?;
     }
     // Only a new address is checked: a form that sends the stored one along with another change
     // does not fail over a policy that became stricter since.
@@ -91,13 +91,20 @@ fn check_address(
 
 /// The next edit of the registry writes the address and the credentials of its proxies again, so
 /// a value of their own would be lost without a word.
-fn unchanged_registry(stored: &ProxyConfig, next: &ProxyConfig) -> Result<(), ApiError> {
+///
+/// A password is refused even when it equals the stored one: otherwise the answer would tell
+/// whether a guess is right.
+fn unchanged_registry(
+    stored: &ProxyConfig,
+    next: &ProxyConfig,
+    new_password: bool,
+) -> Result<(), ApiError> {
     let mut faults = Faults::default();
     let message = "The registry of the repository sets it";
     if next.remote_url != stored.remote_url {
         faults.add("/proxy/remote_url", "set_by_registry", message);
     }
-    if !same_auth(stored.auth.as_ref(), next.auth.as_ref()) {
+    if new_password || !same_auth(stored.auth.as_ref(), next.auth.as_ref()) {
         faults.add("/proxy/auth", "set_by_registry", message);
     }
     faults.into_result()

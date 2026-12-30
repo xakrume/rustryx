@@ -205,7 +205,7 @@ function misfits(repo: RepositoryWithSettings, patch: RepositoryPatch): Field[] 
 function credentialsLeftBehind(repo: RepositoryWithSettings, patch: RepositoryPatch): Field[] {
   const url = patch.proxy?.remote_url
   if (url === undefined || repo.proxy === null || repo.proxy.auth === null) return []
-  const { auth } = patch.proxy ?? {}
+  const auth = patch.proxy?.auth
   const settled = auth === null || auth?.password !== undefined
   if (settled || new URL(url).origin === new URL(repo.proxy.remote_url).origin) return []
   return [
