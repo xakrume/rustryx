@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use time::macros::datetime;
 
 use super::*;
+use crate::version::validate_tag;
 
 fn name(text: &str) -> PackageName {
     PackageName::parse(text).unwrap()
@@ -397,6 +398,24 @@ fn merge_of_abbreviated_documents_keeps_the_modified_stamp() {
     assert_eq!(merged.abbreviated()["modified"], iso_millis(at(10)));
 }
 
+#[test]
+fn a_lenient_read_keeps_a_tag_name_that_a_publish_would_refuse() {
+    let doc = json!({
+        "name": "left-pad",
+        "dist-tags": { "@": "1.0.0", "feat/new-api": "1.0.0" },
+        "versions": { "1.0.0": {} },
+    });
+    let lenient = Packument::from_value(doc.clone(), ParseMode::Lenient, None).unwrap();
+    assert_eq!(lenient.dist_tags().get("@"), Some(&v("1.0.0")));
+    assert_eq!(lenient.dist_tags().get("feat/new-api"), Some(&v("1.0.0")));
+    let again = Packument::from_slice(&lenient.to_stored_vec(), ParseMode::Lenient, None).unwrap();
+    assert_eq!(again, lenient);
+    assert_eq!(
+        Packument::from_value(doc, ParseMode::Strict, None),
+        Err(PackumentError::Tags(DistTagsError::InvalidTag))
+    );
+}
+
 fn arbitrary_json() -> impl Strategy<Value = Value> {
     let leaf = prop_oneof![
         Just(Value::Null),
@@ -413,10 +432,17 @@ fn arbitrary_json() -> impl Strategy<Value = Value> {
     })
 }
 
+/// Tags of any name that point at a version. [`arbitrary_json`] spells a version about once in a
+/// million strings, so on its own it leaves the names untested.
+fn arbitrary_tags() -> impl Strategy<Value = Value> {
+    proptest::collection::btree_map("[a-z0-9.@/_-]{0,10}", "[0-3]\\.[0-3]\\.[0-3]", 0..6)
+        .prop_map(|tags| json!(tags))
+}
+
 fn arbitrary_packument_json() -> impl Strategy<Value = Value> {
     (
         proptest::option::of("[a-z@/.-]{0,10}"),
-        arbitrary_json(),
+        prop_oneof![arbitrary_json(), arbitrary_tags()],
         arbitrary_json(),
         arbitrary_json(),
         arbitrary_json(),
@@ -442,9 +468,19 @@ proptest! {
     fn normalization_is_idempotent(doc in arbitrary_packument_json()) {
         if let Ok(once) = Packument::from_value(doc, ParseMode::Lenient, Some(&name("fallback"))) {
             let stored = once.to_stored_vec();
-            let twice = Packument::from_slice(&stored, ParseMode::Strict, None).unwrap();
+            let twice = Packument::from_slice(&stored, ParseMode::Lenient, None).unwrap();
             prop_assert_eq!(&once, &twice);
-            prop_assert_eq!(stored, twice.to_stored_vec());
+            prop_assert_eq!(&stored, &twice.to_stored_vec());
+            // A strict read agrees, except that it refuses a tag name of an upstream that this
+            // registry would not accept from a publisher.
+            let odd_tag = once.dist_tags().iter().any(|(tag, _)| validate_tag(tag).is_err());
+            let strict = Packument::from_slice(&stored, ParseMode::Strict, None);
+            let expected = if odd_tag {
+                Err(PackumentError::Tags(DistTagsError::InvalidTag))
+            } else {
+                Ok(once)
+            };
+            prop_assert_eq!(strict, expected);
         }
     }
 
