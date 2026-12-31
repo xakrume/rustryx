@@ -44,6 +44,7 @@ use crate::model::{
 use crate::names::RepoName;
 use crate::ports::api_tokens::{OwnedToken, Revocation, TokenFilter};
 use crate::ports::asset_search::{AssetFilter, AssetOrder};
+use crate::ports::user_admin::{self as admin, unsupported};
 use crate::repository_edit::{
     DeletedRepository, RepositoryDelete, RepositoryDeleteError, RepositoryEditError,
 };
@@ -560,6 +561,67 @@ pub trait UserRepo: Send + Sync {
     ) -> Result<(), StoreError>;
     /// Deletes the account and its tokens.
     async fn delete(&self, id: UserId) -> Result<(), StoreError>;
+    /// Inserts the account and its roles of origin `manual` in one transaction, or nothing.
+    async fn create_with_roles(
+        &self,
+        _new: &NewUser,
+        _manual_roles: &[RoleId],
+    ) -> Result<admin::UserCreation, StoreError> {
+        unsupported("create_with_roles")
+    }
+    /// Stores `next` only while the account is in the state `seen`; disabling moves the cut of
+    /// the sessions too. The last administrator is guarded here and in the next two methods.
+    async fn edit_seen(
+        &self,
+        _id: UserId,
+        _seen: &admin::UserState,
+        _next: &admin::UserProfile,
+        _cut: OffsetDateTime,
+    ) -> Result<admin::UserWrite, StoreError> {
+        unsupported("edit_seen")
+    }
+    /// Replaces the rows of origin `manual` only while the account is in the state `seen`.
+    async fn set_manual_roles_seen(
+        &self,
+        _id: UserId,
+        _seen: &admin::UserState,
+        _roles: &[RoleId],
+    ) -> Result<admin::UserWrite, StoreError> {
+        unsupported("set_manual_roles_seen")
+    }
+    /// Deletes as [`Self::delete`], only in the state `seen` when one is named. The last admin
+    /// of a project may go. Robot accounts the user created stay, without a creator.
+    async fn delete_seen(
+        &self,
+        _id: UserId,
+        _seen: Option<&admin::UserState>,
+    ) -> Result<admin::UserRemoval, StoreError> {
+        unsupported("delete_seen")
+    }
+    /// Stores the hash and moves `tokens_valid_after` to `cut` in ONE statement, local only.
+    async fn reset_password(
+        &self,
+        _id: UserId,
+        _new_hash: &str,
+        _cut: OffsetDateTime,
+    ) -> Result<admin::PasswordReset, StoreError> {
+        unsupported("reset_password")
+    }
+    /// Lists what `filter` selects, in its order. A page token of another order is `Invalid`.
+    async fn list_filtered(
+        &self,
+        _filter: &admin::UserFilter,
+        _page: &PageRequest,
+    ) -> Result<Page<User>, StoreError> {
+        unsupported("list_filtered")
+    }
+    /// [`Self::roles_of`] for several accounts in one read. No entry for one without a role.
+    async fn roles_of_many(
+        &self,
+        _ids: &[UserId],
+    ) -> Result<HashMap<UserId, Vec<(RoleRef, RoleOrigin)>>, StoreError> {
+        unsupported("roles_of_many")
+    }
 }
 
 /// Roles.
@@ -674,6 +736,14 @@ pub trait TokenRepo: Send + Sync {
         _at: OffsetDateTime,
     ) -> Result<(), StoreError> {
         Ok(())
+    }
+    /// The tokens of each owner that are active at `now`, counted in one read.
+    async fn count_active(
+        &self,
+        _owners: &[UserId],
+        _now: OffsetDateTime,
+    ) -> Result<HashMap<UserId, u64>, StoreError> {
+        unsupported("count_active")
     }
 }
 

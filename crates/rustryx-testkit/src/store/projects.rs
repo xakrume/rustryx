@@ -24,7 +24,7 @@ use super::{MemStore, conflict, not_found};
 
 impl State {
     /// Rows whose role is `project_admin`, direct and by group.
-    fn admin_count(&self, project: ProjectId) -> usize {
+    pub(super) fn admin_count(&self, project: ProjectId) -> usize {
         self.members
             .values()
             .filter(|m| m.project_id == project && m.role == ProjectRole::ProjectAdmin)

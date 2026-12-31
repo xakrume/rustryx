@@ -129,7 +129,11 @@ async fn user_create_applies_defaults_and_is_found_every_way() {
         users.find_by_username("alice").await.unwrap().unwrap().id,
         created.id
     );
-    assert!(users.find_by_username("Alice").await.unwrap().is_none());
+    // Without case, as the unique index of the real schema compares names.
+    assert_eq!(
+        users.find_by_username("Alice").await.unwrap().unwrap().id,
+        created.id
+    );
     assert!(users.get(UserId::generate()).await.unwrap().is_none());
 }
 

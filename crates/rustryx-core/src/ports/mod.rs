@@ -27,6 +27,7 @@ pub mod repos;
 pub mod scans;
 pub mod storage;
 pub mod system;
+pub mod user_admin;
 
 pub use crate::routing::RoutingRuleRepo;
 pub use api_tokens::{OwnedToken, Revocation, TokenFilter, TokenOwner, TokenState};
@@ -71,6 +72,10 @@ pub use storage::{BlobMoveRepo, BlobStoreMemberRepo, BlobStoreStatsRepo, VerifyR
 pub use system::{
     CertificateDependents, ConfigEntry, NodeRegistryRepo, OutboxRepo, SecretView, SystemConfigRepo,
     TaskDefinitionRepo, TaskRunRepo, TrustedCertificateRepo,
+};
+pub use user_admin::{
+    PasswordReset, UserCreation, UserFilter, UserProfile, UserRemoval, UserSort, UserState,
+    UserWrite,
 };
 
 #[cfg(test)]

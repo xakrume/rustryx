@@ -33,6 +33,7 @@ use super::tests::offline_config;
 use super::{app_state, assemble};
 
 mod run_statuses;
+pub(super) mod shape;
 
 /// Every path of the contract starts with it, and only such routes are compared.
 const API_PREFIX: &str = "/api/v1/";

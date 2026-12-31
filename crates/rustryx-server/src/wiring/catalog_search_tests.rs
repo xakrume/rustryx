@@ -21,6 +21,7 @@ use rustryx_testkit::fixtures::{blob_record, repository};
 use serde_json::Value;
 use tower::ServiceExt;
 
+use super::account_security::doubles::NotedAccounts;
 use super::catalog::{CatalogDeps, CatalogModule};
 use super::store_health::doubles::healthy;
 
@@ -113,6 +114,7 @@ pub(super) fn deps(store: &MemStore, audit: Arc<dyn AuditSink>) -> CatalogDeps {
         audit,
         rbac: Arc::new(Gate),
         anonymous_enabled: true,
+        accounts: Arc::new(NotedAccounts::default()),
     }
 }
 

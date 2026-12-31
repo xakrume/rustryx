@@ -23,9 +23,11 @@ export interface ApiJson {
   denied: boolean
   dependents: ApiJson[]
   details: ApiJson
+  display_name: string | null
   display_prefix: string
   editable_fields: string[]
   effective_repository_count: number
+  email: string | null
   enabled: boolean
   error: ApiJson
   errors: ApiJson[]

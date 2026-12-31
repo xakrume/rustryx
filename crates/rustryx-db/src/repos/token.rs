@@ -1,5 +1,7 @@
 //! [`TokenRepo`] on `PostgreSQL`.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use rustryx_core::StoreError;
 use rustryx_core::identity::ApiToken;
@@ -12,7 +14,7 @@ use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::common::notify;
+use super::common::{notify, to_u64};
 use super::user::parse_source;
 use crate::cursor::{self, TimePosition};
 use crate::error::map_err;
@@ -223,6 +225,28 @@ impl TokenRepo for PgTokenRepo {
             }
             .encode()
         }))
+    }
+
+    /// One statement for the owners of a whole page. Active as [`TokenState::of`] reads it.
+    async fn count_active(
+        &self,
+        owners: &[UserId],
+        now: OffsetDateTime,
+    ) -> Result<HashMap<UserId, u64>, StoreError> {
+        let owners: Vec<Uuid> = owners.iter().map(UserId::as_uuid).collect();
+        let rows: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT user_id, count(*) FROM user_tokens WHERE user_id = ANY($1) \
+             AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $2) \
+             GROUP BY user_id",
+        )
+        .bind(&owners)
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_err("count active tokens", e))?;
+        rows.into_iter()
+            .map(|(owner, count)| Ok((UserId::from_uuid(owner), to_u64(count, "count tokens")?)))
+            .collect()
     }
 
     /// Keeps the first revocation time if the token is already revoked, and announces the

@@ -1,6 +1,7 @@
 //! Users, role assignments, API tokens and failed-login counters.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -10,7 +11,8 @@ use rustryx_core::identity::{ApiToken, NewUser, RoleOrigin, RoleRef, User, UserS
 use rustryx_core::ids::{ApiTokenId, RoleId, UserId};
 use rustryx_core::ports::{
     InvalidationEvent, LoginAttemptRepo, LoginKey, LoginState, OwnedToken, Page, PageRequest,
-    Revocation, TokenFilter, TokenOwner, TokenRepo, UserRepo,
+    PasswordReset, Revocation, TokenFilter, TokenOwner, TokenRepo, UserCreation, UserFilter,
+    UserProfile, UserRemoval, UserRepo, UserState, UserWrite,
 };
 use rustryx_core::project::ProjectSubject;
 use time::OffsetDateTime;
@@ -21,11 +23,58 @@ use super::{MemStore, conflict, not_found};
 use crate::support::add_std;
 
 /// Stable sort rank so `roles_of` returns the same order on every call.
-const fn origin_rank(origin: RoleOrigin) -> u8 {
+pub(super) const fn origin_rank(origin: RoleOrigin) -> u8 {
     match origin {
         RoleOrigin::Manual => 0,
         RoleOrigin::Oidc => 1,
         RoleOrigin::Ldap => 2,
+    }
+}
+
+/// True when the account holds the name of `new`. Names are compared without case, as the
+/// unique index on `lower(username)` of the real schema compares them.
+pub(super) fn same_name(user: &User, new: &NewUser) -> bool {
+    user.username.to_lowercase() == new.username.to_lowercase()
+}
+
+/// The account `new` describes, created at `now` and enabled.
+pub(super) fn new_account(new: &NewUser, now: OffsetDateTime) -> User {
+    User {
+        id: UserId::generate(),
+        username: new.username.clone(),
+        source: new.source,
+        issuer: new.issuer.clone(),
+        subject: new.subject.clone(),
+        email: new.email.clone(),
+        display_name: new.display_name.clone(),
+        enabled: true,
+        password_hash: new.password_hash.clone(),
+        tokens_valid_after: None,
+        created_at: now,
+    }
+}
+
+impl State {
+    /// Removes the account with what the real schema deletes along with it: its role rows, its
+    /// tokens and its own project roles. Group rows are not its own.
+    pub(super) fn remove_account(&mut self, id: UserId) -> bool {
+        if self.users.remove(&id).is_none() {
+            return false;
+        }
+        self.user_roles.remove(&id);
+        let owned: Vec<ApiTokenId> = self
+            .tokens
+            .values()
+            .filter(|token| token.user_id == id)
+            .map(|token| token.id)
+            .collect();
+        for token in owned {
+            self.tokens.remove(&token);
+            self.token_notified.remove(&token);
+        }
+        self.members
+            .retain(|_, member| member.subject != ProjectSubject::User { user_id: id });
+        true
     }
 }
 
@@ -37,10 +86,11 @@ impl UserRepo for MemStore {
 
     async fn find_by_username(&self, username: &str) -> Result<Option<User>, StoreError> {
         let state = self.tables()?;
+        let wanted = username.to_lowercase();
         Ok(state
             .users
             .values()
-            .find(|u| u.username == username)
+            .find(|u| u.username.to_lowercase() == wanted)
             .cloned())
     }
 
@@ -70,7 +120,7 @@ impl UserRepo for MemStore {
     async fn create(&self, new: &NewUser) -> Result<User, StoreError> {
         let now = self.now();
         let mut state = self.tables()?;
-        if state.users.values().any(|u| u.username == new.username) {
+        if state.users.values().any(|u| same_name(u, new)) {
             return Err(conflict(format!(
                 "username {} already exists",
                 new.username
@@ -84,19 +134,7 @@ impl UserRepo for MemStore {
         if external_taken {
             return Err(conflict("external identity already exists"));
         }
-        let user = User {
-            id: UserId::generate(),
-            username: new.username.clone(),
-            source: new.source,
-            issuer: new.issuer.clone(),
-            subject: new.subject.clone(),
-            email: new.email.clone(),
-            display_name: new.display_name.clone(),
-            enabled: true,
-            password_hash: new.password_hash.clone(),
-            tokens_valid_after: None,
-            created_at: now,
-        };
+        let user = new_account(new, now);
         state.users.insert(user.id, user.clone());
         Ok(user)
     }
@@ -194,25 +232,7 @@ impl UserRepo for MemStore {
     }
 
     async fn roles_of(&self, id: UserId) -> Result<Vec<(RoleRef, RoleOrigin)>, StoreError> {
-        let state = self.tables()?;
-        let mut roles: Vec<(RoleRef, RoleOrigin)> = state
-            .user_roles
-            .get(&id)
-            .into_iter()
-            .flatten()
-            .filter_map(|(role_id, origin)| {
-                let role = state.roles.get(role_id)?;
-                Some((
-                    RoleRef {
-                        id: role.id,
-                        name: role.name.clone(),
-                    },
-                    *origin,
-                ))
-            })
-            .collect();
-        roles.sort_by_key(|(role, origin)| (role.name.clone(), origin_rank(*origin)));
-        Ok(roles)
+        Ok(self.tables()?.roles_with_origin(id))
     }
 
     async fn replace_roles_for_origin(
@@ -247,27 +267,71 @@ impl UserRepo for MemStore {
 
     async fn delete(&self, id: UserId) -> Result<(), StoreError> {
         let mut state = self.tables()?;
-        if state.users.remove(&id).is_none() {
+        if !state.remove_account(id) {
             return Err(not_found("user", id));
         }
-        state.user_roles.remove(&id);
-        let owned: Vec<ApiTokenId> = state
-            .tokens
-            .values()
-            .filter(|token| token.user_id == id)
-            .map(|token| token.id)
-            .collect();
-        for token in owned {
-            state.tokens.remove(&token);
-            state.token_notified.remove(&token);
-        }
-        // A user's own project roles go with the account; group rows are not theirs.
-        state
-            .members
-            .retain(|_, member| member.subject != ProjectSubject::User { user_id: id });
         drop(state);
         self.notify(InvalidationEvent::User(id.as_uuid()));
         Ok(())
+    }
+
+    async fn create_with_roles(
+        &self,
+        new: &NewUser,
+        manual_roles: &[RoleId],
+    ) -> Result<UserCreation, StoreError> {
+        self.create_account_with_roles(new, manual_roles)
+    }
+
+    async fn edit_seen(
+        &self,
+        id: UserId,
+        seen: &UserState,
+        next: &UserProfile,
+        cut: OffsetDateTime,
+    ) -> Result<UserWrite, StoreError> {
+        self.edit_account_seen(id, seen, next, cut)
+    }
+
+    async fn set_manual_roles_seen(
+        &self,
+        id: UserId,
+        seen: &UserState,
+        roles: &[RoleId],
+    ) -> Result<UserWrite, StoreError> {
+        self.set_account_roles_seen(id, seen, roles)
+    }
+
+    async fn delete_seen(
+        &self,
+        id: UserId,
+        seen: Option<&UserState>,
+    ) -> Result<UserRemoval, StoreError> {
+        self.delete_account_seen(id, seen)
+    }
+
+    async fn reset_password(
+        &self,
+        id: UserId,
+        new_hash: &str,
+        cut: OffsetDateTime,
+    ) -> Result<PasswordReset, StoreError> {
+        self.reset_account_password(id, new_hash, cut)
+    }
+
+    async fn list_filtered(
+        &self,
+        filter: &UserFilter,
+        page: &PageRequest,
+    ) -> Result<Page<User>, StoreError> {
+        self.list_accounts(filter, page)
+    }
+
+    async fn roles_of_many(
+        &self,
+        ids: &[UserId],
+    ) -> Result<HashMap<UserId, Vec<(RoleRef, RoleOrigin)>>, StoreError> {
+        self.roles_of_accounts(ids)
     }
 }
 
@@ -282,11 +346,11 @@ fn with_owner(state: &State, token: &ApiToken) -> Option<OwnedToken> {
 }
 
 /// `(created_at, id)` as a text that sorts like the pair.
-fn creation_key(token: &ApiToken) -> String {
+pub(super) fn creation_key(created_at: OffsetDateTime, id: impl fmt::Display) -> String {
     /// More nanoseconds than any representable time lies before 1970, so no number is negative.
     const EPOCH: i128 = 1_000_000_000_000_000_000_000;
-    let instant = EPOCH + token.created_at.unix_timestamp_nanos();
-    format!("{instant:022}:{}", token.id)
+    let instant = EPOCH + created_at.unix_timestamp_nanos();
+    format!("{instant:022}:{id}")
 }
 
 #[async_trait]
@@ -344,7 +408,10 @@ impl TokenRepo for MemStore {
             .tokens
             .values()
             .filter(|token| filter.matches(token, now))
-            .filter_map(|token| Some((creation_key(token), with_owner(&state, token)?)))
+            .filter_map(|token| {
+                let key = creation_key(token.created_at, token.id);
+                Some((key, with_owner(&state, token)?))
+            })
             .collect();
         paginate_towards(rows, page, true)
     }
@@ -408,6 +475,14 @@ impl TokenRepo for MemStore {
             state.token_notified.entry(id).or_insert(at);
         }
         Ok(())
+    }
+
+    async fn count_active(
+        &self,
+        owners: &[UserId],
+        now: OffsetDateTime,
+    ) -> Result<HashMap<UserId, u64>, StoreError> {
+        self.count_active_tokens(owners, now)
     }
 }
 

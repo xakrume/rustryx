@@ -37,8 +37,23 @@ mod users;
 
 /// `Bearer admin` is an administrator, `Bearer reader` an account without a role, both with a
 /// credential that is not interactive. `Bearer alice` has an interactive session, and so has
-/// `Bearer ghost`, which has no stored account.
-struct Callers(User);
+/// `Bearer ghost`, which has no stored account. `Bearer root` is the stored account `root` as an
+/// administrator, once a test created it: the caller of a request about the own account.
+struct Callers {
+    alice: User,
+    store: MemStore,
+}
+
+impl Callers {
+    async fn root(&self) -> Option<Principal> {
+        let stored = UserRepo::find_by_username(&self.store, "root").await;
+        let root = stored.ok().flatten()?;
+        let mut principal = principal_with_roles(&[ROLE_NX_ADMIN]);
+        principal.username = root.username;
+        principal.user_id = Some(root.id);
+        Some(principal)
+    }
+}
 
 #[async_trait]
 impl Authenticator for Callers {
@@ -55,9 +70,10 @@ impl Authenticator for Callers {
             "admin" => Some(principal_with_roles(&[ROLE_NX_ADMIN])),
             "reader" => Some(principal_with_roles(&[])),
             "ghost" => Some(session("ghost")),
+            "root" => self.root().await,
             "alice" => {
                 let mut principal = session("alice");
-                principal.user_id = Some(self.0.id);
+                principal.user_id = Some(self.alice.id);
                 Some(principal)
             }
             _ => None,
@@ -98,7 +114,10 @@ async fn node_of(
     settings.anonymous_enabled = true;
     let state = AppState::unwired()
         .with_settings(settings)
-        .with_authenticator(Arc::new(Callers(alice.clone())))
+        .with_authenticator(Arc::new(Callers {
+            alice: alice.clone(),
+            store: store.clone(),
+        }))
         .with_rbac(Arc::new(crate::wiring::catalog_search_tests::Gate));
     let module = module_of(&store, audit);
     let (router, catalog) = RouterBuilder::new(state)
@@ -190,10 +209,17 @@ async fn the_module_mounts_exactly_these_routes_in_this_order() {
         ("/api/v1/content-selectors/test", Requires::Admin),
         ("/api/v1/content-selectors/preview", Requires::Admin),
         ("/api/v1/content-selectors/{selector_id}", Requires::Admin),
+        ("/api/v1/users", Requires::Admin),
+        ("/api/v1/users/{user_id}", Requires::Admin),
+        ("/api/v1/users/{user_id}/roles", Requires::Admin),
+        (
+            "/api/v1/users/{user_id}/actions/reset-password",
+            Requires::Admin,
+        ),
+        ("/api/v1/users/{user_id}/actions/sign-out", Requires::Admin),
         ("/api/v1/system/info", Requires::Public),
         ("/api/v1/formats", Requires::Public),
         ("/api/v1/system/status", Requires::Admin),
-        ("/api/v1/users", Requires::Admin),
         ("/api/v1/roles", Requires::Admin),
         ("/api/v1/privileges", Requires::Admin),
         ("/api/v1/routing-rules", Requires::Admin),
@@ -253,10 +279,17 @@ async fn every_path_answers_exactly_these_methods() {
             "GET /api/v1/content-selectors/{selector_id}",
             "PUT /api/v1/content-selectors/{selector_id}",
             "DELETE /api/v1/content-selectors/{selector_id}",
+            "GET /api/v1/users",
+            "POST /api/v1/users",
+            "GET /api/v1/users/{user_id}",
+            "PATCH /api/v1/users/{user_id}",
+            "DELETE /api/v1/users/{user_id}",
+            "PUT /api/v1/users/{user_id}/roles",
+            "POST /api/v1/users/{user_id}/actions/reset-password",
+            "POST /api/v1/users/{user_id}/actions/sign-out",
             "GET /api/v1/system/info",
             "GET /api/v1/formats",
             "GET /api/v1/system/status",
-            "GET /api/v1/users",
             "GET /api/v1/roles",
             "GET /api/v1/privileges",
             "GET /api/v1/routing-rules",

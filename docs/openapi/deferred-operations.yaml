@@ -129,7 +129,7 @@ deferred:
   - updateLdapProvider
   - verifyLdapProvider
   - updateOidcProvider
-# API-03: users, roles and privileges (16)
+# API-03: roles and privileges (9)
 - issue: 60
   operations:
   - createPrivilege
@@ -141,13 +141,6 @@ deferred:
   - updateRole
   - deleteRole
   - getRoleEffectivePrivileges
-  - createUser
-  - getUser
-  - patchUser
-  - deleteUser
-  - resetUserPassword
-  - signOutUser
-  - setUserRoles
 # API-06: routing rules, anonymous access, group mappings (13)
 - issue: 63
   operations:

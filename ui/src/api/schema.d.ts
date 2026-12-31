@@ -371,7 +371,9 @@ export interface paths {
         };
         /**
          * List users
-         * @description Keyset paginated. Filters combine with AND.
+         * @description Keyset paginated. Filters combine with AND and apply before the page is cut. A page token belongs to the sort it was issued for: with another `sort` it is refused with 400 `invalid_page_token`. An unknown `sort` is 400 `unsupported_sort`.
+         *
+         *     `q` is a prefix of the username, the e-mail address or the display name, compared without regard to case. `role` is the name of a role the account holds, whatever the origin of the row.
          */
         get: operations["listUsers"];
         put?: never;
@@ -379,7 +381,7 @@ export interface paths {
          * Create a local user
          * @description Create a local user. Needs `nx-admin`. Audited as `user.create` (`rbac_change`).
          *
-         *     409 `already_exists` or `username_conflict` when the name is taken in any source.
+         *     The account and its roles are stored together or not at all. 409 `already_exists` when a local account has the name, `username_conflict` when an LDAP or OIDC account has it; names are compared without regard to case. 400 `invalid_input` with a field error at `/role_ids` for a role that does not exist or cannot be assigned.
          */
         post: operations["createUser"];
         delete?: never;
@@ -404,9 +406,9 @@ export interface paths {
         post?: never;
         /**
          * Delete a user
-         * @description Deletes the account and its tokens. Content the user uploaded stays. A second DELETE answers 404, which clients treat as success.
+         * @description Deletes the account and its tokens. Content the user uploaded stays, and so do the robot accounts the user created. A second DELETE answers 404, which clients treat as success. `If-Match` is optional; when sent it must name the current version.
          *
-         *     409 `cannot_modify_self` for the own account, `last_admin` for the last local `nx-admin`.
+         *     409 `cannot_modify_self` for the own account, `last_admin` for the last administrator: the last enabled local account that holds `nx-admin` as a manual role. An account that is the only project admin of a project is deleted all the same; the audit record names the projects left without one. Audited as `user.delete` (`rbac_change`).
          */
         delete: operations["deleteUser"];
         options?: never;
@@ -415,7 +417,7 @@ export interface paths {
          * Change a user
          * @description `application/merge-patch+json`. Uses PATCH because accounts hold secrets that are never echoed.
          *
-         *     409 `cannot_modify_self` when an administrator disables the own account, `external_identity` for profile fields of external accounts.
+         *     409 `external_identity` for profile fields of external accounts, `cannot_modify_self` when an administrator disables the own account, `last_admin` when the account is the last administrator: the last enabled local account that holds `nx-admin` as a manual role. Audited as `user.update` (`rbac_change`).
          */
         patch: operations["patchUser"];
         trace?: never;
@@ -432,7 +434,7 @@ export interface paths {
          * Replace the manual roles of a user
          * @description Replace the manual roles of a user. Needs `nx-admin`. Audited as `user.roles_set` (`rbac_change`).
          *
-         *     Replaces only rows of origin `manual` (`replace_roles_for_origin`). Roles from groups cannot be removed here. 400 `invalid_input` for `nx-anonymous`, and for `nx-admin` on an external account.
+         *     Replaces only rows of origin `manual`. Roles from groups cannot be removed here. 400 `invalid_input` with a field error at `/role_ids` for a role that does not exist, for `nx-anonymous`, and for `nx-admin` on an external account. 409 `cannot_modify_self` when an administrator takes `nx-admin` from the own account, `last_admin` when it is taken from the last administrator.
          */
         put: operations["setUserRoles"];
         post?: never;
@@ -455,7 +457,7 @@ export interface paths {
          * Reset a local password
          * @description Reset a local password. Needs `nx-admin`. Audited as `user.password_reset` (`rbac_change`).
          *
-         *     409 `external_identity` for LDAP and OIDC accounts.
+         *     Ends the sessions of the user; API tokens stay valid. 409 `external_identity` for LDAP and OIDC accounts.
          */
         post: operations["resetUserPassword"];
         delete?: never;
@@ -5136,15 +5138,19 @@ export interface components {
             role_ids: string[];
         };
         /**
-         * @description JSON Merge Patch of a user. For LDAP and OIDC accounts only `enabled` may be sent (409 `external_identity` otherwise).
+         * @description JSON Merge Patch of a user (RFC 7396). A field that is absent keeps its value, and a patch that changes nothing writes nothing. A field the schema does not have is refused with 400 `invalid_input`. For LDAP and OIDC accounts only `enabled` may be sent (409 `external_identity` otherwise, also when `enabled` is sent with it).
          * @example {
          *       "enabled": false
          *     }
          */
         UserPatch: {
-            display_name?: string;
-            /** Format: email */
-            email?: string;
+            /** @description `null` or an empty string clears the display name. */
+            display_name?: string | null;
+            /**
+             * Format: email
+             * @description `null` clears the address. An empty string is refused.
+             */
+            email?: string | null;
             /** @description Disabling also ends the user's sessions. */
             enabled?: boolean;
         };
@@ -13433,6 +13439,7 @@ export interface operations {
                     "application/json": components["schemas"]["UserView"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -13466,6 +13473,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -13624,6 +13632,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

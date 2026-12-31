@@ -112,7 +112,7 @@ use rustryx_observability::{
 use rustryx_rbac::Rbac;
 use url::Url;
 
-use self::account_security::{CachedPrincipals, StoredAccounts};
+use self::account_security::{AccountKeeper, CachedPrincipals, KeptAccounts, StoredAccounts};
 use self::artifacts::ArtifactModule;
 use self::bootstrap::{AdminSeed, Bootstrap};
 use self::bus::SharedBus;
@@ -376,6 +376,12 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
     ));
 
     let shared_bus = Arc::new(bus.clone());
+    let accounts = Arc::new(KeptAccounts::new(
+        Arc::clone(&identity.passwords),
+        Arc::clone(&repos.clock),
+        CachedPrincipals::new(Arc::clone(&identity.service), shared_bus.clone()),
+        config.limits.request_timeout(),
+    ));
     let mut modules = vec![native_auth_module(config, &identity, &repos, shared_bus)];
     modules.extend(route_modules(
         config,
@@ -394,6 +400,7 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         gc,
         formats.engine.clone(),
         &store_health,
+        accounts,
     )?);
     modules.push(assets_module(
         config,
@@ -510,6 +517,7 @@ fn management_modules(
     gc: Arc<gc::start::GcStarter>,
     engine: rustryx_format_core::FormatEngine,
     store_health: &Arc<store_health::StoreHealth>,
+    accounts: Arc<dyn AccountKeeper>,
 ) -> anyhow::Result<Vec<Arc<dyn RouteModule>>> {
     let upstreams: Arc<dyn repositories::Upstreams> = Arc::new(engine.clone());
     Ok(vec![
@@ -557,6 +565,7 @@ fn management_modules(
             sealing_key_configured: config.database.sealing_key.is_some(),
             node: node_status::node_name(),
             anonymous_enabled: config.auth.anonymous_enabled,
+            accounts,
         })),
         Arc::new(dashboard::DashboardModule::new(dashboard::DashboardDeps {
             repositories: Arc::clone(&repos.repositories),

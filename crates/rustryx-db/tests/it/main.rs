@@ -74,4 +74,6 @@ mod system_config_tests;
 mod task_tests;
 mod token_tests;
 mod trust_tests;
+mod user_admin_tests;
+mod user_list_tests;
 mod user_tests;

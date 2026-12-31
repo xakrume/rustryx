@@ -8,13 +8,6 @@ import { call, idOf, readEtag, useIdentityMock } from './test-support'
 beforeEach(() => {
   useIdentityMock()
   serveDeferred(
-    'createUser',
-    'getUser',
-    'patchUser',
-    'deleteUser',
-    'setUserRoles',
-    'resetUserPassword',
-    'signOutUser',
     'createIdpGroupMapping',
     'updateIdpGroupMapping',
     'deleteIdpGroupMapping',
@@ -205,7 +198,11 @@ describe('users mock', () => {
     const admin = await USER('admin')
     // Only one local administrator left (the caller itself): a delete of it is refused as self.
     expect((await call('DELETE', `/api/v1/users/${admin.id}`)).status).toBe(409)
-    expect((await call('GET', '/api/v1/users/missing')).json.error.code).toBe('user_not_found')
+    // An id that is no UUID is a malformed path; a UUID nobody has is a missing user.
+    expect((await call('GET', '/api/v1/users/missing')).json.error.code).toBe('invalid_path')
+    const nobody = '0192f6c4-5a1e-7000-8000-0000000fffff'
+    const missing = await call('GET', `/api/v1/users/${nobody}`)
+    expect([missing.status, missing.json.error.code]).toEqual([404, 'user_not_found'])
   })
 
   it('answers last_admin when the only local administrator is demoted or deleted by someone else', async () => {
@@ -231,6 +228,172 @@ describe('users mock', () => {
     expect(remove.json.error.code).toBe('last_admin')
   })
 
+  it('must_not_count_a_disabled_or_external_account_as_an_administrator', async () => {
+    // bob is the only enabled local administrator. erin holds the role too, but is disabled.
+    commit({
+      users: identity().users.map((u) =>
+        u.username === 'bob' || u.username === 'erin'
+          ? { ...u, manualRoleIds: [ROLE_ID.admin] }
+          : u.username === 'admin'
+            ? { ...u, manualRoleIds: [] }
+            : u,
+      ),
+    })
+    const bob = await USER('bob')
+    const path = `/api/v1/users/${bob.id}`
+    const read = await readEtag(path)
+    const disable = await call('PATCH', path, {
+      body: { enabled: false },
+      headers: { 'if-match': read.etag },
+    })
+    expect([disable.status, disable.json.error.code]).toEqual([409, 'last_admin'])
+    expect((await call('DELETE', path)).json.error.code).toBe('last_admin')
+    const admins = await call('GET', '/api/v1/users?role=nx-admin&source=local&enabled=true')
+    expect(admins.json.items.map((u: { username: string }) => u.username)).toEqual(['bob'])
+
+    // The rule never holds back an account that is no such administrator itself.
+    const erin = await USER('erin')
+    const erinRead = await readEtag(`/api/v1/users/${erin.id}`)
+    const demoted = await call('PUT', `/api/v1/users/${erin.id}/roles`, {
+      body: { role_ids: [] },
+      headers: { 'if-match': erinRead.etag },
+    })
+    expect(demoted.status).toBe(200)
+    expect((await call('DELETE', `/api/v1/users/${erin.id}`)).status).toBe(204)
+
+    // With a second enabled administrator bob may be disabled.
+    const svc = await USER('svc-ci')
+    const svcRead = await readEtag(`/api/v1/users/${svc.id}`)
+    await call('PUT', `/api/v1/users/${svc.id}/roles`, {
+      body: { role_ids: [ROLE_ID.admin] },
+      headers: { 'if-match': svcRead.etag },
+    })
+    const done = await call('PATCH', path, {
+      body: { enabled: false },
+      headers: { 'if-match': read.etag },
+    })
+    expect(done.status).toBe(200)
+  })
+
+  it('applies a merge patch: null clears a text, an unknown field is refused, no change writes nothing', async () => {
+    const bob = await USER('bob')
+    const path = `/api/v1/users/${bob.id}`
+    const { etag } = await readEtag(path)
+    const records = identity().audit.length
+    const patch = (body: unknown, tag: string) =>
+      call('PATCH', path, { body, headers: { 'if-match': tag } })
+
+    for (const [body, field, code] of [
+      [{ username: 'eve' }, '/username', 'unknown_field'],
+      [{ email: '' }, '/email', 'invalid_format'],
+      [{ email: 'bob' }, '/email', 'invalid_format'],
+      [{ enabled: null }, '/enabled', 'invalid_type'],
+      [{ display_name: 7 }, '/display_name', 'invalid_type'],
+    ] as const) {
+      const refused = await patch(body, etag)
+      expect([refused.status, refused.json.error.code]).toEqual([400, 'invalid_input'])
+      const fault = nth(refused.json.error.details.fields, 0)
+      expect([fault.field, fault.code]).toEqual([field, code])
+    }
+    expect((await patch([], etag)).status).toBe(400)
+
+    for (const body of [{}, { enabled: true }, { display_name: bob.display_name }]) {
+      const same = await patch(body, etag)
+      expect(same.status).toBe(200)
+      expect(same.headers.get('etag')).toBe(etag)
+    }
+    expect(identity().audit).toHaveLength(records)
+
+    const cleared = await patch({ display_name: '', email: null }, etag)
+    expect(cleared.status).toBe(200)
+    expect([cleared.json.display_name, cleared.json.email]).toEqual([null, null])
+    expect(identity().audit).toHaveLength(records + 1)
+    const record = nth(identity().audit, 0)
+    expect(record.action).toBe('user.update')
+    expect(record.detail).toEqual({
+      id: bob.id,
+      changed: ['display_name', 'email'],
+      enabled: true,
+      previous_enabled: true,
+    })
+
+    // An external account: a profile field is refused even next to one that may be changed.
+    const alice = await USER('alice')
+    const read = await readEtag(`/api/v1/users/${alice.id}`)
+    const mixed = await call('PATCH', `/api/v1/users/${alice.id}`, {
+      body: { enabled: false, display_name: 'Alice' },
+      headers: { 'if-match': read.etag },
+    })
+    expect(mixed.json.error.code).toBe('external_identity')
+    const off = await call('PATCH', `/api/v1/users/${alice.id}`, {
+      body: { enabled: false },
+      headers: { 'if-match': read.etag },
+    })
+    expect([off.status, off.json.enabled]).toEqual([200, false])
+  })
+
+  it('names the field and the rule of every refused part of a new account', async () => {
+    const refused = await call('POST', '/api/v1/users', {
+      body: { username: 'b b', email: 'nowhere', role_ids: 'nx-admin', enabled: false },
+    })
+    expect([refused.status, refused.json.error.code]).toEqual([400, 'invalid_input'])
+    const faults = refused.json.error.details.fields.map(
+      (f: { field: string; code: string }) => `${f.field} ${f.code}`,
+    )
+    expect(faults.sort()).toEqual([
+      '/email invalid_format',
+      '/enabled unknown_field',
+      '/password required',
+      '/role_ids invalid_type',
+      '/username invalid_characters',
+    ])
+    const unknown = await call('POST', '/api/v1/users', {
+      body: {
+        username: 'q',
+        password: 'a long enough password',
+        role_ids: ['0192f6c4-5a1e-7000-8000-0000000fffff'],
+      },
+    })
+    const fault = nth(unknown.json.error.details.fields, 0)
+    expect([fault.field, fault.code]).toEqual(['/role_ids', 'unknown'])
+    expect((await call('POST', '/api/v1/users', { body: [] })).status).toBe(400)
+  })
+
+  it('records what the node records and nothing for a set of roles that is the same', async () => {
+    const bob = await USER('bob')
+    const path = `/api/v1/users/${bob.id}`
+    const read = await readEtag(path)
+    const manual = identity().users.find((u) => u.id === bob.id)?.manualRoleIds ?? []
+    const records = identity().audit.length
+    const same = await call('PUT', `${path}/roles`, {
+      body: { role_ids: [...manual].reverse() },
+      headers: { 'if-match': read.etag },
+    })
+    expect([same.status, same.headers.get('etag')]).toEqual([200, read.etag])
+    expect(identity().audit).toHaveLength(records)
+
+    const set = await call('PUT', `${path}/roles`, {
+      body: { role_ids: [ROLE_ID.ciBots] },
+      headers: { 'if-match': read.etag },
+    })
+    expect(set.status).toBe(200)
+    const record = nth(identity().audit, 0)
+    expect([record.action, record.target]).toEqual(['user.roles_set', 'bob'])
+    expect(record.detail).toEqual({
+      id: bob.id,
+      roles: ['ci-bots'],
+      previous_roles: ['maven-publishers', 'npm-readers'],
+    })
+    expect((await call('POST', `${path}/actions/sign-out`)).status).toBe(204)
+    expect(nth(identity().audit, 0).detail).toEqual({ id: bob.id })
+    expect((await call('DELETE', path)).status).toBe(204)
+    expect(nth(identity().audit, 0).detail).toEqual({
+      id: bob.id,
+      source: 'local',
+      projects_without_admin: [],
+    })
+  })
+
   it('resets a local password, signs a user out and ends external password changes', async () => {
     const bob = await USER('bob')
     const reset = await call('POST', `/api/v1/users/${bob.id}/actions/reset-password`, {
@@ -252,6 +415,15 @@ describe('users mock', () => {
         })
       ).json.error.code,
     ).toBe('external_identity')
+    // The body is checked first, as on the node: a password that breaks a rule is a 400.
+    const short = await call('POST', `/api/v1/users/${alice.id}/actions/reset-password`, {
+      body: { password: 'short' },
+    })
+    expect([short.status, nth(short.json.error.details.fields, 0).code]).toEqual([400, 'too_short'])
+    const extra = await call('POST', `/api/v1/users/${bob.id}/actions/reset-password`, {
+      body: { password: 'another long password', current_password: 'x' },
+    })
+    expect(nth(extra.json.error.details.fields, 0).code).toBe('unknown_field')
     expect((await call('POST', `/api/v1/users/${alice.id}/actions/sign-out`)).status).toBe(204)
     expect((await call('GET', `/api/v1/users/${alice.id}`)).json.tokens_valid_after).not.toBeNull()
   })

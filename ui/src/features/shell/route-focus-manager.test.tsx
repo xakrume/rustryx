@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event'
 import { http } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { resetIdentity } from '@/features/roles/mock-store'
-import { serveDeferred } from '@/test/deferred'
 import { renderApp } from '@/test/utils'
 import '@/features/roles/test-timeouts'
 
@@ -36,7 +35,6 @@ async function openBobWhileLoading() {
 
 beforeEach(() => {
   resetIdentity()
-  serveDeferred('getUser')
 })
 
 describe('focus after navigation to a page that is still loading', () => {
