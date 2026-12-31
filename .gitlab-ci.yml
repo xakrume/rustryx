@@ -283,6 +283,32 @@ coverage-gate:
     expire_in: 30 days
     paths: [coverage-current.json]
 
+# Real format clients against a node built in this job. A missing client fails
+# the job. The runner disk is shared with `test` and the image builds.
+client-scenarios:
+  stage: test
+  image: $RUST_IMAGE
+  interruptible: true
+  resource_group: runner-disk
+  cache: *rust-cache
+  variables:
+    DOCKER_HOST: unix:///var/run/docker.sock
+    RUSTRYX_IT_NETWORK: bridge
+  script:
+    - rustup toolchain install --profile minimal
+    # trixie splits the client out of docker.io. docker-cli is only a Recommends,
+    # and --no-install-recommends leaves `docker` off PATH. The daemon is the runner socket.
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates python3 docker-cli skopeo tar gzip xz-utils >/dev/null
+    - ci/run-client-scenarios.sh
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - client-scenarios-report.txt
+      - client-scenarios-node.log
+      - oci-conformance-failed.txt
+      - oci-conformance/
+
 # Boots Keycloak and OpenLDAP with docker compose and queries them on localhost, so
 # it needs a runner whose Docker daemon publishes ports on the job's own localhost:
 # a shell executor with docker compose, python3 and curl. Docker-in-docker does not
@@ -607,6 +633,7 @@ publish:
   needs:
     - job: lint
     - job: test
+    - job: client-scenarios
     - job: fixtures
     - job: cargo-deny
     - job: cargo-audit

@@ -13,7 +13,9 @@
 //! * **Authorization per member.** The caller needs rights on the group (checked by
 //!   the engine) *and* on each member whose data is returned. A member the caller
 //!   may not read is skipped silently, so its content cannot leak through the
-//!   group, and its existence is indistinguishable from a 404.
+//!   group, and its existence is indistinguishable from a 404. Token scopes were
+//!   already applied to the repository the client addressed. They are not applied
+//!   again to a member: a registry token names that group, not the members behind it.
 //! * **A member's 404 is discarded**, and so are its 401 and 403: a group never
 //!   forwards a member's (or an upstream's) authentication errors.
 //! * **A member's 5xx is skipped but remembered.** If no member has the content and

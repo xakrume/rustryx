@@ -62,6 +62,34 @@ use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+/// True when the principal has no token scopes, or one of them covers `repository`.
+fn scope_covers(principal: &Principal, action: Action, repository: &str) -> bool {
+    let Some(scopes) = principal.token_scopes.as_deref() else {
+        return true;
+    };
+    if scopes.is_empty() {
+        return true;
+    }
+    let action = match action {
+        Action::Browse => "browse",
+        Action::Read => "read",
+        Action::Write => "write",
+        Action::Delete => "delete",
+    };
+    scopes.iter().any(|scope| {
+        if scope == "*" {
+            return true;
+        }
+        let mut parts = scope.split(':');
+        matches!(
+            (parts.next(), parts.next(), parts.next(), parts.next()),
+            (Some("repo"), Some(target), Some(granted), None)
+                if (target == "*" || target == repository)
+                    && (granted == "*" || granted == action)
+        )
+    })
+}
+
 /// A scripted authorizer: explicit grants, a switch that makes it fail, and a log of
 /// every check so tests can assert what was (not) asked.
 #[derive(Default)]
@@ -152,11 +180,13 @@ impl RbacChecker for FakeRbac {
                 resource.repository.clone(),
                 action,
             ));
-        Ok(if allowed {
-            Decision::Allow
-        } else {
-            Decision::Deny
-        })
+        Ok(
+            if allowed && scope_covers(principal, action, &resource.repository) {
+                Decision::Allow
+            } else {
+                Decision::Deny
+            },
+        )
     }
 
     async fn can_see_repository(
