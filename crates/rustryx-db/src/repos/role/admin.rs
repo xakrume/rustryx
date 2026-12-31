@@ -139,16 +139,20 @@ pub(super) async fn create_checked(pool: &PgPool, role: &Role) -> Result<RoleCre
     Ok(RoleCreation::Created)
 }
 
-/// The stored role with its row locked in `mode`, read after the lock of the role graph: every
-/// write of its privileges and of its nesting holds that lock, so the lists are current.
+/// Reads a role to replace it: the lock an `UPDATE` that leaves the name alone takes.
+const LOCK_TO_REPLACE: &str = select!("WHERE r.id = $1 FOR NO KEY UPDATE OF r");
+/// Reads a role to delete it: the lock of the delete itself.
+const LOCK_TO_DELETE: &str = select!("WHERE r.id = $1 FOR UPDATE OF r");
+
+/// The stored role with its row locked by `statement`, read after the lock of the role graph:
+/// every write of its privileges and of its nesting holds that lock, so the lists are current.
 async fn lock_role(
     conn: &mut PgConnection,
     id: RoleId,
-    mode: &'static str,
+    statement: &'static str,
     context: &'static str,
 ) -> Result<Role, StoreError> {
-    let statement = format!("{} {mode} OF r", select!("WHERE r.id = $1"));
-    let row = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(statement))
+    let row = sqlx::query_as::<_, Row>(statement)
         .bind(id.as_uuid())
         .fetch_optional(conn)
         .await
@@ -165,7 +169,7 @@ pub(super) async fn replace_seen(
     let context = "replace role";
     let mut tx = pool.begin().await.map_err(|e| map_err(context, e))?;
     lock_role_graph(&mut tx, context).await?;
-    let stored = lock_role(&mut tx, role.id, "FOR NO KEY UPDATE", context).await?;
+    let stored = lock_role(&mut tx, role.id, LOCK_TO_REPLACE, context).await?;
     if stored.builtin {
         return Ok(RoleWrite::Builtin);
     }
@@ -321,7 +325,7 @@ pub(super) async fn delete_seen(
     lock_role_graph(&mut tx, context).await?;
     // FOR UPDATE, the lock of the delete itself, already here: it waits for every writer that
     // holds the row FOR KEY SHARE to point a new row at the role, and stops the ones after it.
-    let stored = lock_role(&mut tx, id, "FOR UPDATE", context).await?;
+    let stored = lock_role(&mut tx, id, LOCK_TO_DELETE, context).await?;
     if stored.builtin {
         return Ok(RoleRemoval::Builtin);
     }

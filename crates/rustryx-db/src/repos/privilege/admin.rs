@@ -96,15 +96,19 @@ pub(super) async fn create_checked(
     Ok(PrivilegeCreation::Created)
 }
 
-/// The stored privilege with its row locked in `mode`.
+/// Reads a privilege to replace it: the lock an `UPDATE` that leaves the name alone takes.
+const LOCK_TO_REPLACE: &str = privilege_select!("WHERE id = $1 FOR NO KEY UPDATE");
+/// Reads a privilege to delete it: the lock of the delete itself.
+const LOCK_TO_DELETE: &str = privilege_select!("WHERE id = $1 FOR UPDATE");
+
+/// The stored privilege with its row locked by `statement`.
 async fn lock_privilege(
     conn: &mut PgConnection,
     id: PrivilegeId,
-    mode: &'static str,
+    statement: &'static str,
     context: &'static str,
 ) -> Result<Privilege, StoreError> {
-    let statement = format!("{} {mode}", privilege_select!("WHERE id = $1"));
-    let row = sqlx::query_as::<_, PrivilegeRow>(sqlx::AssertSqlSafe(statement))
+    let row = sqlx::query_as::<_, PrivilegeRow>(statement)
         .bind(id.as_uuid())
         .fetch_optional(conn)
         .await
@@ -146,7 +150,7 @@ pub(super) async fn replace_seen(
     let g = grant_columns(&privilege.grant)?;
     let mut tx = pool.begin().await.map_err(|e| map_err(context, e))?;
     lock_role_graph(&mut tx, context).await?;
-    let stored = lock_privilege(&mut tx, privilege.id, "FOR NO KEY UPDATE", context).await?;
+    let stored = lock_privilege(&mut tx, privilege.id, LOCK_TO_REPLACE, context).await?;
     if stored.builtin {
         return Ok(PrivilegeWrite::Builtin);
     }
@@ -210,7 +214,7 @@ pub(super) async fn delete_seen(
     let context = "delete privilege";
     let mut tx = pool.begin().await.map_err(|e| map_err(context, e))?;
     lock_role_graph(&mut tx, context).await?;
-    let stored = lock_privilege(&mut tx, id, "FOR UPDATE", context).await?;
+    let stored = lock_privilege(&mut tx, id, LOCK_TO_DELETE, context).await?;
     if stored.builtin {
         return Ok(PrivilegeRemoval::Builtin);
     }
