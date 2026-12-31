@@ -2,15 +2,20 @@
 
 use async_trait::async_trait;
 use rustryx_core::StoreError;
-use rustryx_core::identity::{Action, AppArea, Privilege, PrivilegeGrant};
+use rustryx_core::identity::{Action, AppArea, Privilege, PrivilegeGrant, RoleRef};
 use rustryx_core::ids::{ContentSelectorId, PrivilegeId};
 use rustryx_core::model::RepoFormat;
-use rustryx_core::ports::{InvalidationEvent, PrivilegeRepo};
+use rustryx_core::ports::{
+    InvalidationEvent, Page, PageRequest, PrivilegeCreation, PrivilegeFilter, PrivilegeRemoval,
+    PrivilegeRepo, PrivilegeState, PrivilegeWrite,
+};
 use sqlx::{FromRow, PgPool};
+use std::collections::HashMap;
 use std::str::FromStr;
 use uuid::Uuid;
 
 use super::common::{corrupt, notify};
+use super::role::lock_role_graph;
 use crate::error::map_err;
 
 /// Columns of [`PrivilegeRow`], for statements that alias the table as `p` or not at all.
@@ -23,6 +28,8 @@ macro_rules! privilege_select {
         )
     };
 }
+
+mod admin;
 
 /// Privileges.
 #[derive(Debug, Clone)]
@@ -203,6 +210,9 @@ impl PrivilegeRepo for PgPrivilegeRepo {
 
     /// `builtin` is owned by the migrations: a privilege created here is never built-in,
     /// whatever the struct says, so an API caller cannot mint an undeletable privilege.
+    ///
+    /// Like every write of a privilege it starts with the lock of the role graph (the lock
+    /// order is in the documentation of `repos::role`).
     async fn create(&self, privilege: &Privilege) -> Result<(), StoreError> {
         let g = grant_columns(&privilege.grant)?;
         let mut tx = self
@@ -210,6 +220,7 @@ impl PrivilegeRepo for PgPrivilegeRepo {
             .begin()
             .await
             .map_err(|e| map_err("create privilege", e))?;
+        lock_role_graph(&mut tx, "create privilege").await?;
         sqlx::query(
             "INSERT INTO privileges (id, name, description, builtin, grant_kind, grant_format, \
              grant_repository, grant_selector_id, actions) \
@@ -240,6 +251,7 @@ impl PrivilegeRepo for PgPrivilegeRepo {
             .begin()
             .await
             .map_err(|e| map_err("update privilege", e))?;
+        lock_role_graph(&mut tx, "update privilege").await?;
         // `name` stays out of this SET list unless it changes: a unique-index column in the
         // list turns the row lock into a KEY lock that blocks the foreign key checks of
         // concurrent role_privileges inserts (see the note in `role.rs`).
@@ -283,6 +295,7 @@ impl PrivilegeRepo for PgPrivilegeRepo {
             .begin()
             .await
             .map_err(|e| map_err("delete privilege", e))?;
+        lock_role_graph(&mut tx, "delete privilege").await?;
         let result = sqlx::query("DELETE FROM privileges WHERE id = $1")
             .bind(id.as_uuid())
             .execute(&mut *tx)
@@ -295,5 +308,41 @@ impl PrivilegeRepo for PgPrivilegeRepo {
         tx.commit()
             .await
             .map_err(|e| map_err("delete privilege", e))
+    }
+
+    async fn list_filtered(
+        &self,
+        filter: &PrivilegeFilter,
+        page: &PageRequest,
+    ) -> Result<Page<Privilege>, StoreError> {
+        admin::list_filtered(&self.pool, filter, page).await
+    }
+
+    async fn roles_of_many(
+        &self,
+        ids: &[PrivilegeId],
+    ) -> Result<HashMap<PrivilegeId, Vec<RoleRef>>, StoreError> {
+        admin::roles_of_many(&self.pool, ids).await
+    }
+
+    async fn create_checked(&self, privilege: &Privilege) -> Result<PrivilegeCreation, StoreError> {
+        admin::create_checked(&self.pool, privilege).await
+    }
+
+    async fn replace_seen(
+        &self,
+        privilege: &Privilege,
+        seen: &PrivilegeState,
+    ) -> Result<PrivilegeWrite, StoreError> {
+        admin::replace_seen(&self.pool, privilege, seen).await
+    }
+
+    async fn delete_seen(
+        &self,
+        id: PrivilegeId,
+        seen: Option<&PrivilegeState>,
+        force: bool,
+    ) -> Result<PrivilegeRemoval, StoreError> {
+        admin::delete_seen(&self.pool, id, seen, force).await
     }
 }

@@ -29,13 +29,9 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::error::{MutationError, StoreError};
-use crate::identity::{
-    ApiToken, ContentSelector, IdpGroupMapping, IdpProvider, NewUser, Privilege, Role, RoleOrigin,
-    RoleRef, User, UserSource,
-};
+use crate::identity::{ApiToken, NewUser, RoleOrigin, RoleRef, User, UserSource};
 use crate::ids::{
-    ApiTokenId, AssetId, BlobId, BlobStoreId, ComponentId, ContentSelectorId, IdpGroupMappingId,
-    PrivilegeId, RepositoryId, RoleId, UserId,
+    ApiTokenId, AssetId, BlobId, BlobStoreId, ComponentId, RepositoryId, RoleId, UserId,
 };
 use crate::model::{
     Asset, BlobRecord, BlobStoreDef, Component, DownloadTick, NewAsset, NewAssetLink, NewComponent,
@@ -48,6 +44,8 @@ use crate::ports::user_admin::{self as admin, unsupported};
 use crate::repository_edit::{
     DeletedRepository, RepositoryDelete, RepositoryDeleteError, RepositoryEditError,
 };
+
+pub use crate::ports::access_repos::{IdpMappingRepo, PrivilegeRepo, RoleRepo, SelectorRepo};
 
 /// Keyset pagination request. `after` is the opaque `next` of the previous page.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -624,78 +622,6 @@ pub trait UserRepo: Send + Sync {
     }
 }
 
-/// Roles.
-#[async_trait]
-pub trait RoleRepo: Send + Sync {
-    /// Finds by id.
-    async fn get(&self, id: RoleId) -> Result<Option<Role>, StoreError>;
-    /// Finds by name.
-    async fn get_by_name(&self, name: &str) -> Result<Option<Role>, StoreError>;
-    /// Lists all.
-    async fn list(&self) -> Result<Vec<Role>, StoreError>;
-    /// Inserts. `Conflict` on duplicate name or a nesting cycle.
-    async fn create(&self, role: &Role) -> Result<(), StoreError>;
-    /// Replaces a non built-in role. `Conflict` on a nesting cycle.
-    async fn update(&self, role: &Role) -> Result<(), StoreError>;
-    /// Deletes a non built-in role.
-    async fn delete(&self, id: RoleId) -> Result<(), StoreError>;
-    /// All privileges reachable from `roles` through nesting (recursive, cycle safe).
-    async fn effective_privileges(&self, roles: &[RoleId]) -> Result<Vec<Privilege>, StoreError>;
-}
-
-/// Privileges.
-#[async_trait]
-pub trait PrivilegeRepo: Send + Sync {
-    /// Finds by id.
-    async fn get(&self, id: PrivilegeId) -> Result<Option<Privilege>, StoreError>;
-    /// Lists all.
-    async fn list(&self) -> Result<Vec<Privilege>, StoreError>;
-    /// Inserts.
-    async fn create(&self, privilege: &Privilege) -> Result<(), StoreError>;
-    /// Replaces a non built-in privilege.
-    async fn update(&self, privilege: &Privilege) -> Result<(), StoreError>;
-    /// Deletes a non built-in privilege.
-    async fn delete(&self, id: PrivilegeId) -> Result<(), StoreError>;
-}
-
-/// Content selectors.
-#[async_trait]
-pub trait SelectorRepo: Send + Sync {
-    /// Finds by id.
-    async fn get(&self, id: ContentSelectorId) -> Result<Option<ContentSelector>, StoreError>;
-    /// Lists all.
-    async fn list(&self) -> Result<Vec<ContentSelector>, StoreError>;
-    /// Inserts.
-    async fn create(&self, selector: &ContentSelector) -> Result<(), StoreError>;
-    /// Replaces.
-    async fn update(&self, selector: &ContentSelector) -> Result<(), StoreError>;
-    /// Deletes. `Conflict` while a privilege references it.
-    async fn delete(&self, id: ContentSelectorId) -> Result<(), StoreError>;
-    /// Replaces as [`Self::update`], only while the stored change time is `seen`. `false`, and
-    /// nothing written, when the selector changed since. The comparison is part of the write:
-    /// of two callers that read the same state one gets `false`.
-    async fn update_seen(
-        &self,
-        _selector: &ContentSelector,
-        _seen: OffsetDateTime,
-    ) -> Result<bool, StoreError> {
-        Err(StoreError::Invalid(
-            "update_seen is not supported by this store".to_owned(),
-        ))
-    }
-    /// Deletes as [`Self::delete`], only while the stored change time is `seen`. `false`, and
-    /// nothing deleted, when the selector changed since.
-    async fn delete_seen(
-        &self,
-        _id: ContentSelectorId,
-        _seen: OffsetDateTime,
-    ) -> Result<bool, StoreError> {
-        Err(StoreError::Invalid(
-            "delete_seen is not supported by this store".to_owned(),
-        ))
-    }
-}
-
 /// API tokens.
 #[async_trait]
 pub trait TokenRepo: Send + Sync {
@@ -745,17 +671,6 @@ pub trait TokenRepo: Send + Sync {
     ) -> Result<HashMap<UserId, u64>, StoreError> {
         unsupported("count_active")
     }
-}
-
-/// Group to role mappings.
-#[async_trait]
-pub trait IdpMappingRepo: Send + Sync {
-    /// Mappings of one provider ordered by priority.
-    async fn list(&self, provider: IdpProvider) -> Result<Vec<IdpGroupMapping>, StoreError>;
-    /// Inserts or replaces by `(provider, external_group)`.
-    async fn upsert(&self, mapping: &IdpGroupMapping) -> Result<(), StoreError>;
-    /// Deletes.
-    async fn delete(&self, id: IdpGroupMappingId) -> Result<(), StoreError>;
 }
 
 /// Subject of the failed-login counter.

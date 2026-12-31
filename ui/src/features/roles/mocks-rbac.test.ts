@@ -1,33 +1,37 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { nth } from '@/test/api-json'
-import { serveDeferred } from '@/test/deferred'
-import { call, idOf, readEtag, useIdentityMock } from './test-support'
+import { commit, identity } from './mock-store'
+import { call, idOf, readEtag, useIdentityMock, type Reply } from './test-support'
 
 beforeEach(() => {
   useIdentityMock()
-  serveDeferred(
-    'createRole',
-    'getRole',
-    'updateRole',
-    'deleteRole',
-    'getRoleEffectivePrivileges',
-    'createPrivilege',
-    'getPrivilege',
-    'updatePrivilege',
-    'deletePrivilege',
-  )
 })
 
 async function roleId(name: string): Promise<string> {
   return idOf(name, (await call('GET', '/api/v1/roles')).json.items)
 }
 
+async function privilegeId(name: string): Promise<string> {
+  return idOf(name, (await call('GET', '/api/v1/privileges?limit=1000')).json.items)
+}
+
+/** The first field error of a refusal as `pointer code`. */
+const fault = (reply: Reply): string => {
+  const first = nth(reply.json.error.details.fields, 0)
+  return `${first.field} ${first.code}`
+}
+
+const names = (reply: Reply): string[] => reply.json.items.map((i: { name: string }) => i.name)
+
+const MISSING = '0192f6c4-5a1e-7000-8000-00000000ffff'
+
 describe('roles mock', () => {
-  it('lists, filters and pages roles', async () => {
+  it('lists, filters and pages roles in the order of the node', async () => {
     const all = await call('GET', '/api/v1/roles')
     expect(all.status).toBe(200)
-    expect(all.json.items.map((r: { name: string }) => r.name)).toContain('nx-admin')
-    expect((await call('GET', '/api/v1/roles?q=npm')).json.items).toHaveLength(1)
+    expect(names(all)).toContain('nx-admin')
+    expect([...names(all)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual(names(all))
+    expect((await call('GET', '/api/v1/roles?q=NPM')).json.items).toHaveLength(1)
     const custom = await call('GET', '/api/v1/roles?builtin=false')
     expect(custom.json.items.every((r: { builtin: boolean }) => !r.builtin)).toBe(true)
     const first = await call('GET', '/api/v1/roles?limit=2')
@@ -36,32 +40,82 @@ describe('roles mock', () => {
     if (pageToken === null) throw new Error('expected a page token')
     const second = await call('GET', `/api/v1/roles?limit=2&after=${pageToken}`)
     expect(second.status).toBe(200)
-    // A token is bound to its filters: another filter makes it invalid.
-    const wrong = await call('GET', `/api/v1/roles?limit=2&q=a&after=${pageToken}`)
-    expect(wrong.status).toBe(400)
-    expect(wrong.json.error.code).toBe('invalid_page_token')
-    expect((await call('GET', '/api/v1/roles?limit=0')).json.error.code).toBe('invalid_query')
+    for (const query of ['limit=0', 'q=', `q=${'x'.repeat(129)}`, 'builtin=perhaps']) {
+      const refused = await call('GET', `/api/v1/roles?${query}`)
+      expect([query, refused.json.error.code]).toEqual([query, 'invalid_query'])
+    }
+    expect((await call('GET', '/api/v1/roles?after=x')).json.error.code).toBe('invalid_page_token')
   })
 
-  it('validates input and refuses a duplicate name', async () => {
-    const empty = await call('POST', '/api/v1/roles', { body: { name: ' ' } })
-    expect(empty.status).toBe(400)
-    expect(nth(empty.json.error.details.fields, 0).field).toBe('/name')
-    const unknown = await call('POST', '/api/v1/roles', {
-      body: { name: 'x', privilege_ids: ['nope'], nested_role_ids: ['nope'] },
-    })
-    expect(unknown.json.error.details.fields).toHaveLength(2)
-    const duplicate = await call('POST', '/api/v1/roles', { body: { name: 'NX-Admin' } })
+  it('must_name_every_problem_of_a_body_with_the_codes_of_the_node', async () => {
+    const post = (body: unknown) => call('POST', '/api/v1/roles', { body })
+    expect(fault(await post({ name: ' ' }))).toBe('/name required')
+    expect(fault(await post({}))).toBe('/name required')
+    expect(fault(await post({ name: 7 }))).toBe('/name invalid_type')
+    expect(fault(await post({ name: 'x'.repeat(129) }))).toBe('/name too_long')
+    expect(fault(await post({ name: 'a\nb' }))).toBe('/name invalid_characters')
+    expect(fault(await post({ name: 'a', description: 'x'.repeat(1025) }))).toBe(
+      '/description too_long',
+    )
+    expect(fault(await post({ name: 'a', privilege_ids: 'all' }))).toBe(
+      '/privilege_ids invalid_type',
+    )
+    expect(fault(await post({ name: 'a', privilege_ids: ['nope'] }))).toBe(
+      '/privilege_ids/0 invalid_type',
+    )
+    expect(fault(await post({ name: 'a', nested_role_ids: Array(65).fill(MISSING) }))).toBe(
+      '/nested_role_ids too_many',
+    )
+    expect(fault(await post({ name: 'a', builtin: true }))).toBe('/builtin unknown_field')
+    const several = await post({ name: '', description: 3, extra: 1 })
+    expect(several.json.error.details.fields).toHaveLength(3)
+    expect((await post([])).json.error.code).toBe('invalid_input')
+  })
+
+  it('must_refuse_what_a_custom_role_may_not_refer_to', async () => {
+    const post = (body: unknown) => call('POST', '/api/v1/roles', { body })
+    expect(fault(await post({ name: 'x', privilege_ids: [MISSING] }))).toBe(
+      '/privilege_ids unknown',
+    )
+    expect(fault(await post({ name: 'x', nested_role_ids: [MISSING] }))).toBe(
+      '/nested_role_ids unknown',
+    )
+    const all = await privilegeId('nx-all')
+    expect(fault(await post({ name: 'x', privilege_ids: [all] }))).toBe(
+      '/privilege_ids not_attachable',
+    )
+    for (const name of ['nx-admin', 'nx-anonymous']) {
+      const nested = await post({ name: 'x', nested_role_ids: [await roleId(name)] })
+      expect(fault(nested)).toBe('/nested_role_ids not_nestable')
+    }
+    const developer = await roleId('nx-developer')
+    expect((await post({ name: 'x', nested_role_ids: [developer] })).status).toBe(201)
+  })
+
+  it('compares names as they are written', async () => {
+    const other = await call('POST', '/api/v1/roles', { body: { name: 'NX-Admin' } })
+    expect(other.status).toBe(201)
+    const duplicate = await call('POST', '/api/v1/roles', { body: { name: 'nx-admin' } })
     expect(duplicate.status).toBe(409)
     expect(duplicate.json.error.code).toBe('already_exists')
   })
 
   it('creates, reads with an ETag and replaces only with the matching one', async () => {
-    const created = await call('POST', '/api/v1/roles', { body: { name: 'qa', description: 'QA' } })
+    const read = await privilegeId('npm-read')
+    const write = await privilegeId('npm-write')
+    const created = await call('POST', '/api/v1/roles', {
+      body: { name: 'qa', description: 'QA', privilege_ids: [write, read, write] },
+    })
     expect(created.status).toBe(201)
+    expect(created.json.privilege_ids).toEqual([read, write].sort())
+    expect(created.json.privileges.map((p: { name: string }) => p.name)).toEqual([
+      'npm-read',
+      'npm-write',
+    ])
     const path = `/api/v1/roles/${created.json.id}`
     const { etag } = await readEtag(path)
     expect(etag).toMatch(/^"mock-/)
+    expect(created.headers.get('etag')).toBe(etag)
     const body = { name: 'qa-team', description: '', privilege_ids: [], nested_role_ids: [] }
     expect((await call('PUT', path, { body })).status).toBe(428)
     expect((await call('PUT', path, { body, headers: { 'if-match': '"stale"' } })).status).toBe(412)
@@ -69,12 +123,36 @@ describe('roles mock', () => {
     expect(saved.status).toBe(200)
     expect(saved.json.name).toBe('qa-team')
     expect(saved.headers.get('etag')).not.toBe(etag)
-    expect((await call('GET', '/api/v1/roles/missing')).json.error.code).toBe('role_not_found')
+    expect((await call('GET', `/api/v1/roles/${MISSING}`)).json.error.code).toBe('role_not_found')
+    expect((await call('GET', '/api/v1/roles/missing')).json.error.code).toBe('invalid_path')
+  })
+
+  it('must_write_nothing_when_a_replacement_changes_nothing', async () => {
+    const maven = await roleId('maven-publishers')
+    const path = `/api/v1/roles/${maven}`
+    const { etag, json } = await readEtag(path)
+    const before = identity().audit.length
+    const body = {
+      name: json.name,
+      description: json.description,
+      privilege_ids: [...json.privilege_ids].reverse(),
+      nested_role_ids: json.nested_role_ids,
+    }
+    const same = await call('PUT', path, { body, headers: { 'if-match': etag } })
+    expect(same.status).toBe(200)
+    expect(same.headers.get('etag')).toBe(etag)
+    expect(identity().audit.length).toBe(before)
   })
 
   it('keeps built-in roles read only and rejects a cycle', async () => {
     const admin = await roleId('nx-admin')
     const { etag } = await readEtag(`/api/v1/roles/${admin}`)
+    // The body is checked before the built-in role is refused, as the node does.
+    const invalid = await call('PUT', `/api/v1/roles/${admin}`, {
+      body: { name: '' },
+      headers: { 'if-match': etag },
+    })
+    expect(invalid.json.error.code).toBe('invalid_input')
     const put = await call('PUT', `/api/v1/roles/${admin}`, {
       body: { name: 'nx-admin' },
       headers: { 'if-match': etag },
@@ -100,8 +178,16 @@ describe('roles mock', () => {
     const refused = await call('DELETE', `/api/v1/roles/${maven}`)
     expect(refused.status).toBe(409)
     expect(refused.json.error.code).toBe('resource_in_use')
-    const kinds = refused.json.error.details.dependents.map((d: { kind: string }) => d.kind)
-    expect(kinds).toEqual(expect.arrayContaining(['user', 'idp_group_mapping', 'role']))
+    const dependents: { kind: string; id: string | null; name: string }[] =
+      refused.json.error.details.dependents
+    // The node names what holds the role: parent roles, then group mappings, then users.
+    const kinds = dependents.map((d) => d.kind)
+    expect([...new Set(kinds)]).toEqual(['role', 'idp_group_mapping', 'user'])
+    expect(dependents.every((d) => d.id !== null && d.name !== '')).toBe(true)
+    expect(dependents.find((d) => d.kind === 'role')?.name).toBe('release-managers')
+    expect((await call('DELETE', `/api/v1/roles/${maven}?force=1`)).json.error.code).toBe(
+      'invalid_query',
+    )
     const forced = await call('DELETE', `/api/v1/roles/${maven}?force=true`)
     expect(forced.status).toBe(204)
     expect((await call('GET', `/api/v1/roles/${maven}`)).status).toBe(404)
@@ -111,6 +197,24 @@ describe('roles mock', () => {
     )
   })
 
+  it('must_name_at_most_a_hundred_holders_of_a_role', async () => {
+    const created = await call('POST', '/api/v1/roles', { body: { name: 'crowded' } })
+    const template = nth(identity().users, 0)
+    const crowd = Array.from({ length: 120 }, (_, n) => ({
+      ...template,
+      id: `0192f6c4-5a1e-7000-8000-0000000a${n.toString(16).padStart(4, '0')}`,
+      username: `crowd-${String(n).padStart(3, '0')}`,
+      manualRoleIds: [created.json.id],
+      external: [],
+    }))
+    commit({ users: [...identity().users, ...crowd] })
+    const refused = await call('DELETE', `/api/v1/roles/${created.json.id}`)
+    expect(refused.json.error.details.dependents).toHaveLength(100)
+    expect(nth(refused.json.error.details.dependents, 99).name).toBe('crowd-099')
+    const shown = await call('GET', `/api/v1/roles/${created.json.id}`)
+    expect(shown.json.assigned_users).toBe(120)
+  })
+
   it('deletes an unused role with a matching optional If-Match only', async () => {
     const created = await call('POST', '/api/v1/roles', { body: { name: 'tmp' } })
     const path = `/api/v1/roles/${created.json.id}`
@@ -118,13 +222,14 @@ describe('roles mock', () => {
     expect((await call('DELETE', path)).status).toBe(204)
   })
 
-  it('computes the effective privileges through nesting', async () => {
+  it('computes the effective privileges through nesting, each once and by name', async () => {
     const managers = await roleId('release-managers')
     const reply = await call('GET', `/api/v1/roles/${managers}/effective-privileges`)
-    const names = reply.json.items.map((p: { name: string }) => p.name)
-    expect(names).toEqual(
+    const listed = names(reply)
+    expect(listed).toEqual(
       expect.arrayContaining(['raw-all', 'maven-releases-write', 'docker-push']),
     )
+    expect([...new Set(listed)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual(listed)
   })
 
   it('answers 403 to a user who is not an administrator', async () => {
@@ -146,6 +251,9 @@ describe('roles mock', () => {
 })
 
 describe('privileges mock', () => {
+  const view = { type: 'repository-view', repository: '*', format: null }
+  const post = (body: unknown) => call('POST', '/api/v1/privileges', { body })
+
   it('lists with filters', async () => {
     const all = await call('GET', '/api/v1/privileges')
     expect(all.json.items.length).toBeGreaterThan(10)
@@ -156,63 +264,86 @@ describe('privileges mock', () => {
     expect(
       star.json.items.every((p: { grant: { repository: string } }) => p.grant.repository === '*'),
     ).toBe(true)
-    expect(
-      (await call('GET', '/api/v1/privileges?repository=maven')).json.items.length,
-    ).toBeGreaterThan(1)
+    // The name of the repository as a grant stores it, not a part of it.
+    const exact = await call('GET', '/api/v1/privileges?repository=maven-releases')
+    expect(exact.json.items.length).toBeGreaterThan(0)
+    expect((await call('GET', '/api/v1/privileges?repository=maven')).json.items).toHaveLength(0)
+    for (const query of ['kind=everything', 'q=', 'repository=', 'limit=0']) {
+      const refused = await call('GET', `/api/v1/privileges?${query}`)
+      expect([query, refused.json.error.code]).toEqual([query, 'invalid_query'])
+    }
   })
 
-  it('validates grants, actions, repositories and selectors', async () => {
-    const admin = await call('POST', '/api/v1/privileges', {
-      body: { name: 'a', grant: { type: 'admin' }, actions: ['browse'] },
+  it('must_check_a_body_with_the_codes_of_the_node', async () => {
+    const body = (change: Record<string, unknown>) => ({
+      name: 'a',
+      grant: view,
+      actions: ['read'],
+      ...change,
     })
-    expect(admin.json.error.details.fields.map((f: { field: string }) => f.field)).toContain(
-      '/grant/type',
-    )
-    const none = await call('POST', '/api/v1/privileges', {
-      body: {
-        name: 'a',
-        grant: { type: 'repository-view', repository: '*', format: null },
-        actions: [],
-      },
+    const cases: [Record<string, unknown>, string][] = [
+      [{ grant: { type: 'admin' } }, '/grant/type not_creatable'],
+      [{ grant: { type: 'application', area: 'users' } }, '/grant/type invalid'],
+      [{ grant: undefined }, '/grant required'],
+      [{ grant: { repository: '*' } }, '/grant/type required'],
+      [{ grant: { type: 'repository-view', repository: '*' } }, '/grant/format required'],
+      [{ grant: { ...view, format: 'zip' } }, '/grant/format invalid'],
+      [{ grant: { ...view, repository: '' } }, '/grant/repository required'],
+      [{ grant: { ...view, repository: 'raw-*' } }, '/grant/repository invalid'],
+      [{ grant: { ...view, selector_id: MISSING } }, '/grant/selector_id unknown_field'],
+      [
+        { grant: { type: 'repository-content-selector', repository: '*', selector_id: 'nope' } },
+        '/grant/selector_id invalid_type',
+      ],
+      [
+        { grant: { type: 'repository-content-selector', repository: '*', selector_id: MISSING } },
+        '/grant/selector_id unknown',
+      ],
+      [{ actions: [] }, '/actions required'],
+      [{ actions: undefined }, '/actions required'],
+      [{ actions: ['read', 'own'] }, '/actions/1 invalid'],
+      [{ actions: ['read', 'read'] }, '/actions/1 duplicate'],
+      [{ name: '' }, '/name required'],
+      [{ builtin: true }, '/builtin unknown_field'],
+    ]
+    for (const [change, expected] of cases) {
+      expect([JSON.stringify(change), fault(await post(body(change)))]).toEqual([
+        JSON.stringify(change),
+        expected,
+      ])
+    }
+  })
+
+  it('accepts a repository that does not exist yet and compares names as written', async () => {
+    const later = await post({
+      name: 'later',
+      grant: { ...view, repository: 'not-created-yet' },
+      actions: ['read', 'browse'],
     })
-    expect(nth(none.json.error.details.fields, 0).field).toBe('/actions')
-    const unknownRepo = await call('POST', '/api/v1/privileges', {
-      body: {
-        name: 'a',
-        grant: { type: 'repository-view', repository: 'nope', format: null },
-        actions: ['read'],
-      },
-    })
-    expect(nth(unknownRepo.json.error.details.fields, 0).field).toBe('/grant/repository')
-    const unknownSelector = await call('POST', '/api/v1/privileges', {
-      body: {
-        name: 'a',
-        grant: { type: 'repository-content-selector', repository: '*', selector_id: 'nope' },
-        actions: ['read'],
-      },
-    })
-    expect(nth(unknownSelector.json.error.details.fields, 0).field).toBe('/grant/selector_id')
-    const duplicate = await call('POST', '/api/v1/privileges', {
-      body: {
-        name: 'NPM-READ',
-        grant: { type: 'repository-view', repository: '*', format: null },
-        actions: ['read'],
-      },
-    })
+    expect(later.status).toBe(201)
+    expect(later.json.actions).toEqual(['browse', 'read'])
+    expect((await post({ name: 'NPM-READ', grant: view, actions: ['read'] })).status).toBe(201)
+    const duplicate = await post({ name: 'npm-read', grant: view, actions: ['read'] })
     expect(duplicate.json.error.code).toBe('already_exists')
   })
 
   it('creates, replaces with the ETag, protects built-ins and detaches on force delete', async () => {
-    const created = await call('POST', '/api/v1/privileges', {
-      body: {
-        name: 'raw-read',
-        grant: { type: 'repository-view', repository: 'raw-releases', format: 'raw' },
-        actions: ['browse', 'read'],
-      },
+    const created = await post({
+      name: 'raw-read',
+      grant: { type: 'repository-view', repository: 'raw-releases', format: 'raw' },
+      actions: ['browse', 'read'],
     })
     expect(created.status).toBe(201)
     const path = `/api/v1/privileges/${created.json.id}`
     const { etag, json } = await readEtag(path)
+    const same = {
+      name: json.name,
+      description: '',
+      grant: json.grant,
+      actions: ['read', 'browse'],
+    }
+    const unchanged = await call('PUT', path, { body: same, headers: { 'if-match': etag } })
+    expect([unchanged.status, unchanged.headers.get('etag')]).toEqual([200, etag])
     const body = { name: json.name, description: 'x', grant: json.grant, actions: ['read'] }
     expect((await call('PUT', path, { body, headers: { 'if-match': etag } })).status).toBe(200)
     expect((await call('PUT', path, { body, headers: { 'if-match': etag } })).status).toBe(412)
@@ -221,7 +352,7 @@ describe('privileges mock', () => {
     const bPath = `/api/v1/privileges/${builtin.id}`
     const read = await readEtag(bPath)
     const put = await call('PUT', bPath, {
-      body: { name: builtin.name, grant: builtin.grant, actions: builtin.actions },
+      body: { name: builtin.name, grant: view, actions: builtin.actions },
       headers: { 'if-match': read.etag },
     })
     expect(put.json.error.code).toBe('builtin_read_only')
@@ -235,6 +366,7 @@ describe('privileges mock', () => {
     expect((await call('GET', `/api/v1/privileges/${npm.id}`)).json.error.code).toBe(
       'privilege_not_found',
     )
+    expect((await call('GET', '/api/v1/privileges/npm-read')).json.error.code).toBe('invalid_path')
   })
 })
 

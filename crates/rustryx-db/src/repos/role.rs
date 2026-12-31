@@ -1,10 +1,58 @@
 //! [`RoleRepo`] on `PostgreSQL`.
+//!
+//! # The lock order of the writes of roles and privileges
+//!
+//! Every write of a role and every write of a privilege, the guarded ones of [`admin`] and the
+//! plain ones of the ports alike, takes its locks in this order:
+//!
+//! 1. the advisory lock of the role graph (`rustryx.role_roles`), as its first statement. Two
+//!    such writes therefore never run at once, and none of them can wait for another while it
+//!    holds a row;
+//! 2. the row it writes: `FOR NO KEY UPDATE` for a replacement, `FOR UPDATE` for a delete. The
+//!    expected state is compared here, under the lock;
+//! 3. the rows it refers to, `FOR KEY SHARE` in the order of their ids: the privileges and the
+//!    nested roles of a role, the selector of a privilege;
+//! 4. the link rows: `role_privileges`, `role_roles`, and for a delete of a role
+//!    `idp_group_mappings` and, through the cascade of the foreign key, `user_roles`.
+//!
+//! These writes never take the advisory lock of the administrators (`rustryx.last_admin`) and
+//! never a row of `users`.
+//!
+//! The writes of accounts (`user::admin`) take `rustryx.last_admin`, then the row of the
+//! account, then the rows of the roles they assign `FOR KEY SHARE`, then rows of `user_roles`.
+//! They never take the lock of the role graph. The only locks both families want are the rows
+//! of `roles` and the rows of `user_roles`, and both take a row of `roles` before any row of
+//! `user_roles`, so no cycle of waits can form.
+//!
+//! The sync of the roles a group grants (`replace_roles_for_origin`) and the write of a group
+//! mapping are older and take no row of `roles` first: the check of a foreign key takes it,
+//! `FOR KEY SHARE`, for a role they add, after their own rows. No cycle forms all the same.
+//! They wait for the row of a role only when they add that role, and of the rows that point at
+//! it they then hold none that a write of this module waits for: the row they insert is not
+//! committed, so a delete does not see it, and a row they keep is not locked. The rows they do
+//! lock are the ones they remove, and those point at roles they never wait for. What they
+//! answer when the role goes away under them is the error of the foreign key as the store maps
+//! it (`Conflict`), with nothing written: they have no typed answer for an unknown role.
+//!
+//! What a delete that meets an assignment ends as follows from step 2. The assignment locks
+//! the row of the role `FOR KEY SHARE` before it inserts. If it comes first, the delete waits
+//! at its `FOR UPDATE`, then counts the holders in a new snapshot and sees the new one. If the
+//! delete comes first, the assignment waits, finds no row and answers that the role is
+//! unknown. Neither sees the error of a foreign key.
+//!
+//! `rbac_admin_lock_tests` of the integration tests holds each of these locks open and shows
+//! the order.
 
 use async_trait::async_trait;
 use rustryx_core::StoreError;
+use std::collections::HashMap;
+
 use rustryx_core::identity::{Privilege, Role};
 use rustryx_core::ids::{PrivilegeId, RoleId};
-use rustryx_core::ports::{InvalidationEvent, RoleRepo};
+use rustryx_core::ports::{
+    InvalidationEvent, Page, PageRequest, RoleCreation, RoleFilter, RoleRemoval, RoleRepo,
+    RoleState, RoleUsage, RoleWrite,
+};
 use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -25,6 +73,9 @@ macro_rules! select {
         )
     };
 }
+
+mod admin;
+mod listing;
 
 /// Roles.
 #[derive(Debug, Clone)]
@@ -80,12 +131,16 @@ fn distinct<T: Copy + Ord>(values: &[T], key: impl Fn(T) -> Uuid) -> Vec<Uuid> {
 
 /// Serialises every write to the role graph for the rest of the transaction.
 ///
-/// It is the FIRST statement of each role write, before any row is touched. The cycle guard
+/// It is the FIRST statement of each write of a role or of a privilege, before any row is
+/// touched (the module documentation has the whole order). The cycle guard
 /// trigger takes the same lock, but only when a nesting row is inserted, which is after the
 /// role row was updated; two writers taking their locks in different orders (row first, then
 /// this lock) deadlocked in testing. Taking it up front gives every writer one lock order.
 /// Re-taking it in the trigger is harmless: an advisory transaction lock is re-entrant.
-async fn lock_role_graph(conn: &mut PgConnection, context: &'static str) -> Result<(), StoreError> {
+pub(crate) async fn lock_role_graph(
+    conn: &mut PgConnection,
+    context: &'static str,
+) -> Result<(), StoreError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('rustryx.role_roles', 0))")
         .execute(conn)
         .await
@@ -238,6 +293,38 @@ impl RoleRepo for PgRoleRepo {
         }
         notify(&mut tx, &InvalidationEvent::Rbac).await?;
         tx.commit().await.map_err(|e| map_err("delete role", e))
+    }
+
+    async fn list_filtered(
+        &self,
+        filter: &RoleFilter,
+        page: &PageRequest,
+    ) -> Result<Page<Role>, StoreError> {
+        listing::list_filtered(&self.pool, filter, page).await
+    }
+
+    async fn usage_of_many(
+        &self,
+        ids: &[RoleId],
+    ) -> Result<HashMap<RoleId, RoleUsage>, StoreError> {
+        listing::usage_of_many(&self.pool, ids).await
+    }
+
+    async fn create_checked(&self, role: &Role) -> Result<RoleCreation, StoreError> {
+        admin::create_checked(&self.pool, role).await
+    }
+
+    async fn replace_seen(&self, role: &Role, seen: &RoleState) -> Result<RoleWrite, StoreError> {
+        admin::replace_seen(&self.pool, role, seen).await
+    }
+
+    async fn delete_seen(
+        &self,
+        id: RoleId,
+        seen: Option<&RoleState>,
+        force: bool,
+    ) -> Result<RoleRemoval, StoreError> {
+        admin::delete_seen(&self.pool, id, seen, force).await
     }
 
     /// Recursive walk over `role_roles`. `UNION` (not `UNION ALL`) drops rows already seen,

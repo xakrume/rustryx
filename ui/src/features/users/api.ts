@@ -41,7 +41,8 @@ export function userPage(
             query: {
               limit,
               after: after ?? undefined,
-              q: filters.q,
+              // An empty filter is no filter: the node answers 400 to an empty `q`.
+              q: filters.q || undefined,
               source: filters.source as Source | undefined,
               enabled: filters.enabled === undefined ? undefined : filters.enabled === 'true',
               role: filters.role,
@@ -64,21 +65,43 @@ export const userQuery = (id: string) =>
     staleTime: STALE_TIME.live,
   })
 
+const ADMIN_ROLE = 'nx-admin'
+/** Accounts read at a time while looking for administrators. */
+const ADMINS_PAGE = 100
+/** "None", "one" and "more than one" are all a caller tells apart. */
+const ADMINS_WANTED = 2
+
+const holdsAdminManually = (user: UserView): boolean =>
+  user.roles.some((r) => r.origin === 'manual' && r.role.name === ADMIN_ROLE)
+
 /**
- * Enabled local accounts that hold `nx-admin`: what the last administrator guard of the server
- * counts. A disabled administrator cannot sign in, so it does not keep the node administrable.
+ * The first enabled local accounts that hold `nx-admin` as a MANUAL role, at most two: what the
+ * last administrator guard of the server counts. A disabled administrator cannot sign in, and a
+ * role a group mapping grants leaves with the group, so neither keeps the node administrable.
+ * The `role` filter of the list also answers accounts that hold the role through a group, so the
+ * origin of every role decides, and the list is read on until two are found or it ends.
  */
+async function localAdmins(signal: AbortSignal): Promise<UserView[]> {
+  const found: UserView[] = []
+  let after: string | undefined
+  do {
+    const page = await unwrap(
+      api.GET('/api/v1/users', {
+        params: {
+          query: { role: ADMIN_ROLE, source: 'local', enabled: true, limit: ADMINS_PAGE, after },
+        },
+        signal,
+      }),
+    )
+    found.push(...page.items.filter(holdsAdminManually))
+    after = page.next ?? undefined
+  } while (after !== undefined && found.length < ADMINS_WANTED)
+  return found.slice(0, ADMINS_WANTED)
+}
+
 export const localAdminsQuery = queryOptions({
   queryKey: userKeys.admins(),
-  queryFn: async ({ signal }) =>
-    (
-      await unwrap(
-        api.GET('/api/v1/users', {
-          params: { query: { role: 'nx-admin', source: 'local', enabled: true, limit: 3 } },
-          signal,
-        }),
-      )
-    ).items,
+  queryFn: ({ signal }) => localAdmins(signal),
   staleTime: STALE_TIME.live,
 })
 

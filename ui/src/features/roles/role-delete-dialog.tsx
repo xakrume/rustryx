@@ -7,9 +7,10 @@ import { useDeleteRole, type RoleView } from './api'
 
 /**
  * Deleting a role names it, says what depends on it, and for a role in use asks to type the
- * name: the assignments of users and group mappings go with it (`force=true`). A role that is not
- * in use is deleted without force, so a 409 `resource_in_use` that appears anyway (someone
- * assigned it a second ago) is shown with its blockers, and the next confirm then forces.
+ * name: the assignments of users and group mappings go with it (`force=true`). A role that no
+ * user and no mapping holds is deleted without force, so a 409 `resource_in_use` that appears
+ * anyway (another role nests it, or someone assigned it a second ago) is shown with the holders
+ * the node names, and the next confirm then forces.
  */
 export function RoleDeleteDialog({
   role,

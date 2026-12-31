@@ -27,19 +27,24 @@ const MAX_ROLES: usize = 64;
 
 /// The problems of a body, each with a JSON pointer to its field.
 #[derive(Default)]
-pub(super) struct Faults(Vec<FieldError>);
+pub(in crate::wiring::catalog) struct Faults(Vec<FieldError>);
 
 impl Faults {
-    pub(super) fn add(&mut self, field: impl Into<String>, code: &'static str, message: &str) {
+    pub(in crate::wiring::catalog) fn add(
+        &mut self,
+        field: impl Into<String>,
+        code: &'static str,
+        message: &str,
+    ) {
         self.0.push(FieldError::new(field, code, message));
     }
 
-    fn wrong_type(&mut self, field: &str, expected: &str) {
+    pub(in crate::wiring::catalog) fn wrong_type(&mut self, field: &str, expected: &str) {
         self.add(field, "invalid_type", &format!("Expected {expected}"));
     }
 
     /// 400 `invalid_input` with every problem, when there is one.
-    pub(super) fn into_result(self) -> Result<(), ApiError> {
+    pub(in crate::wiring::catalog) fn into_result(self) -> Result<(), ApiError> {
         if self.0.is_empty() {
             return Ok(());
         }
@@ -48,12 +53,16 @@ impl Faults {
     }
 }
 
-fn invalid(message: &'static str) -> ApiError {
+pub(in crate::wiring::catalog) fn invalid(message: &'static str) -> ApiError {
     ApiError::bad_request("invalid_input", message)
 }
 
 /// 400 `invalid_input` for one field.
-pub(super) fn invalid_field(field: &str, code: &'static str, message: &str) -> ApiError {
+pub(in crate::wiring::catalog) fn invalid_field(
+    field: &str,
+    code: &'static str,
+    message: &str,
+) -> ApiError {
     let mut faults = Faults::default();
     faults.add(field, code, message);
     faults.into_result().err().unwrap_or_else(|| invalid(""))
@@ -61,7 +70,7 @@ pub(super) fn invalid_field(field: &str, code: &'static str, message: &str) -> A
 
 /// The fields of a body. Every one that is not in `known` is a problem: the contract closes its
 /// bodies, and a misspelt field must not look like a change that was made.
-fn fields<'a>(
+pub(in crate::wiring::catalog) fn fields<'a>(
     body: &'a Value,
     known: &[&str],
     faults: &mut Faults,
@@ -80,7 +89,11 @@ fn fields<'a>(
 }
 
 /// The text of a field, or `None` with a problem when the value is something else.
-fn text<'a>(value: &'a Value, field: &str, faults: &mut Faults) -> Option<&'a str> {
+pub(in crate::wiring::catalog) fn text<'a>(
+    value: &'a Value,
+    field: &str,
+    faults: &mut Faults,
+) -> Option<&'a str> {
     let text = value.as_str();
     if text.is_none() {
         faults.wrong_type(field, "a text");
@@ -155,7 +168,7 @@ fn email_problem(address: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// A checked text field: the text when the rule of the field holds.
-fn checked(
+pub(in crate::wiring::catalog) fn checked(
     value: &Value,
     field: &str,
     problem_of: fn(&str) -> Option<(&'static str, &'static str)>,

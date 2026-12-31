@@ -43,56 +43,57 @@ const PASSWORD: &str = "a long initial secret";
 const LOCAL_FIELDS: [&str; 5] = ["display_name", "email", "enabled", "roles", "password"];
 const EXTERNAL_REASON: &str = "Profile fields come from the identity provider.";
 
-/// What a client reads of an answer.
-struct Answer {
-    status: StatusCode,
-    etag: Option<String>,
-    location: Option<String>,
-    text: String,
-    body: Value,
+/// What a client reads of an answer. The tests of the roles and of the privileges read their
+/// answers the same way, so this harness is theirs too.
+pub(super) struct Answer {
+    pub(super) status: StatusCode,
+    pub(super) etag: Option<String>,
+    pub(super) location: Option<String>,
+    pub(super) text: String,
+    pub(super) body: Value,
 }
 
 impl Answer {
-    fn refusal(&self) -> (StatusCode, &str) {
+    pub(super) fn refusal(&self) -> (StatusCode, &str) {
         let code = self.body["error"]["code"].as_str().unwrap_or_default();
         (self.status, code)
     }
 
     /// The first field error of a 400: its pointer and its code.
-    fn field(&self) -> (&str, &str) {
+    pub(super) fn field(&self) -> (&str, &str) {
         let fault = &self.body["error"]["details"]["fields"][0];
         let text = |key: &str| fault[key].as_str().unwrap_or_default();
         (text("field"), text("code"))
     }
 
     /// The pointer and the code of the first field error of a 400 `invalid_input`.
-    fn fault(&self) -> (&str, &str) {
+    pub(super) fn fault(&self) -> (&str, &str) {
         let invalid = (StatusCode::BAD_REQUEST, "invalid_input");
         assert_eq!(self.refusal(), invalid, "{}", self.text);
         self.field()
     }
 
-    fn tag(&self) -> &str {
+    pub(super) fn tag(&self) -> &str {
         self.etag.as_deref().expect("an ETag")
     }
 }
 
 /// A node whose store stamps with a clock of the test, and what it was told to forget.
-struct Users {
-    node: Node,
-    store: MemStore,
-    clock: FixedClock,
-    accounts: Arc<NotedAccounts>,
+pub(super) struct Users {
+    pub(super) node: Node,
+    pub(super) store: MemStore,
+    pub(super) clock: FixedClock,
+    pub(super) accounts: Arc<NotedAccounts>,
 }
 
-async fn users() -> Users {
+pub(super) async fn users() -> Users {
     let clock = FixedClock::new(T0);
     let store = MemStore::with_builtin_roles().with_clock(Arc::new(clock.clone()));
     users_of(store, clock, |ports| ports).await
 }
 
 /// [`users`] over a store of the test, with the ports the test replaces.
-async fn users_of(
+pub(super) async fn users_of(
     store: MemStore,
     clock: FixedClock,
     replace: impl FnOnce(CatalogDeps) -> CatalogDeps,
@@ -123,7 +124,7 @@ fn role(name: &str) -> RoleId {
 
 impl Users {
     /// A request of `who`, one of the callers of the harness.
-    async fn send_as(
+    pub(super) async fn send_as(
         &self,
         who: &str,
         method: &str,
@@ -136,7 +137,7 @@ impl Users {
             .await
     }
 
-    async fn raw(
+    pub(super) async fn raw(
         &self,
         who: &str,
         method: &str,
@@ -175,7 +176,7 @@ impl Users {
     }
 
     /// A request of the administrator that has no stored account.
-    async fn send(
+    pub(super) async fn send(
         &self,
         method: &str,
         uri: &str,
@@ -185,14 +186,14 @@ impl Users {
         self.send_as("admin", method, uri, if_match, body).await
     }
 
-    async fn get(&self, id: UserId) -> Answer {
+    pub(super) async fn get(&self, id: UserId) -> Answer {
         let answer = self.send("GET", &one(id), None, None).await;
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
         answer
     }
 
     /// A stored account with manual roles.
-    async fn account(&self, new: &NewUser, roles: &[&str]) -> User {
+    pub(super) async fn account(&self, new: &NewUser, roles: &[&str]) -> User {
         let roles: Vec<RoleId> = roles.iter().map(|name| role(name)).collect();
         let made = UserRepo::create_with_roles(&self.store, new, &roles).await;
         match made.expect("store") {
@@ -202,21 +203,21 @@ impl Users {
         .expect("the account is created")
     }
 
-    async fn local(&self, name: &str, roles: &[&str]) -> User {
+    pub(super) async fn local(&self, name: &str, roles: &[&str]) -> User {
         self.account(&user(name, UserSource::Local), roles).await
     }
 
     /// The stored administrator that `Bearer root` signs in as.
-    async fn root(&self) -> User {
+    pub(super) async fn root(&self) -> User {
         self.local("root", &[ROLE_NX_ADMIN]).await
     }
 
-    async fn stored(&self, id: UserId) -> Option<User> {
+    pub(super) async fn stored(&self, id: UserId) -> Option<User> {
         UserRepo::get(&self.store, id).await.expect("store")
     }
 
     /// Everything a write could change of an account, `null` when it is gone.
-    async fn shape(&self, id: UserId) -> Value {
+    pub(super) async fn shape(&self, id: UserId) -> Value {
         let Some(user) = self.stored(id).await else {
             return Value::Null;
         };
@@ -235,16 +236,16 @@ impl Users {
         })
     }
 
-    fn forgotten(&self) -> Vec<UserId> {
+    pub(super) fn forgotten(&self) -> Vec<UserId> {
         self.accounts.forgotten()
     }
 
-    fn events(&self) -> Vec<AuditEvent> {
+    pub(super) fn events(&self) -> Vec<AuditEvent> {
         self.store.audit_sink().events()
     }
 
     /// The one record written since `before` records were there.
-    fn record_after(&self, before: usize) -> AuditEvent {
+    pub(super) fn record_after(&self, before: usize) -> AuditEvent {
         let mut events = self.events();
         assert_eq!(events.len(), before + 1, "one record per change");
         events.pop().expect("a record")
@@ -446,7 +447,6 @@ async fn the_filters_combine_and_apply_before_the_page_is_cut() {
     assert_eq!(listed("q=a_").await, ["a_b"]);
     assert_eq!(listed("q=a%25").await, ["a%b"]);
     assert_eq!(listed("q=%25").await, NOBODY);
-    assert_eq!(listed("q=").await.len(), 8, "an empty text filters nothing");
 
     assert_eq!(listed("source=oidc").await, ["kc"]);
     assert_eq!(listed("source=ldap").await, ["dir"]);
@@ -491,8 +491,12 @@ async fn a_query_the_list_cannot_answer_is_refused_with_its_own_code() {
         ("sort=USERNAME", "unsupported_sort"),
         ("source=keycloak", "invalid_query"),
         ("enabled=maybe", "invalid_query"),
+        ("disabled=true", "invalid_query"),
         (long.as_str(), "invalid_query"),
         ("q=a%00", "invalid_query"),
+        // The contract bounds `q` from below: an empty one is no way to ask for everything.
+        ("q=", "invalid_query"),
+        ("q=&source=local", "invalid_query"),
         ("role=a%0Ab", "invalid_query"),
         ("after=nonsense", "invalid_page_token"),
         ("after=dXNlcjp4", "invalid_page_token"),

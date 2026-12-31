@@ -41,6 +41,16 @@ impl ApiError {
         )
     }
 
+    /// 409 `role_cycle`: the nesting of roles would lead back to the role.
+    #[must_use]
+    pub fn role_cycle() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "role_cycle",
+            "The nesting of roles would form a cycle",
+        )
+    }
+
     /// 409 `external_identity`: the value belongs to the identity provider (LDAP, OIDC).
     #[must_use]
     pub fn external_identity() -> Self {

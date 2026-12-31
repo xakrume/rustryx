@@ -87,17 +87,31 @@ const assignedUsers = (roleId: string): number =>
 const mappedGroups = (roleId: string): number =>
   state.mappings.filter((m) => m.role_id === roleId).length
 
+/** The order of the node: by the code units of the name, so capitals come first. */
+export const byName = (a: { name: string }, b: { name: string }): number =>
+  a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+
+/** Ids as the node answers them: in the order of the ids, whatever order they were sent in. */
+const sortedIds = (ids: readonly string[]): string[] => [...ids].sort()
+
+/** The actions in the order of the contract, whatever order they were sent in. */
+const ACTION_ORDER: readonly string[] = ['browse', 'read', 'write', 'delete']
+const sortedActions = <A extends string>(actions: readonly A[]): A[] =>
+  [...actions].sort((a, b) => ACTION_ORDER.indexOf(a) - ACTION_ORDER.indexOf(b))
+
 export function roleView(role: RoleRecord): RoleView {
   return {
     ...role,
-    privileges: role.privilege_ids.flatMap((pid) => {
-      const p = state.privileges.find((x) => x.id === pid)
-      return p ? [{ id: p.id, name: p.name, builtin: p.builtin }] : []
-    }),
-    nested_roles: role.nested_role_ids.flatMap((rid) => {
-      const r = state.roles.find((x) => x.id === rid)
-      return r ? [roleRef(r)] : []
-    }),
+    privilege_ids: sortedIds(role.privilege_ids),
+    nested_role_ids: sortedIds(role.nested_role_ids),
+    privileges: state.privileges
+      .filter((p) => role.privilege_ids.includes(p.id))
+      .sort(byName)
+      .map((p) => ({ id: p.id, name: p.name, builtin: p.builtin })),
+    nested_roles: state.roles
+      .filter((r) => role.nested_role_ids.includes(r.id))
+      .sort(byName)
+      .map(roleRef),
     assigned_users: assignedUsers(role.id),
     mapped_groups: mappedGroups(role.id),
   }
@@ -106,8 +120,8 @@ export function roleView(role: RoleRecord): RoleView {
 export const roleWritable = (role: RoleRecord) => ({
   name: role.name,
   description: role.description,
-  privilege_ids: role.privilege_ids,
-  nested_role_ids: role.nested_role_ids,
+  privilege_ids: sortedIds(role.privilege_ids),
+  nested_role_ids: sortedIds(role.nested_role_ids),
 })
 
 export const etagOfRole = (role: RoleRecord): string => etagOf(roleWritable(role))
@@ -128,60 +142,10 @@ export function reachableRoles(start: readonly string[]): Set<string> {
 export function effectivePrivileges(role: RoleRecord): S['Privilege'][] {
   const roles = reachableRoles([role.id])
   const ids = new Set(state.roles.filter((r) => roles.has(r.id)).flatMap((r) => r.privilege_ids))
-  return state.privileges.filter((p) => ids.has(p.id))
-}
-
-export interface RoleInput {
-  name?: unknown
-  description?: unknown
-  privilege_ids?: unknown
-  nested_role_ids?: unknown
-}
-
-export function validateRoleInput(
-  input: RoleInput,
-  selfId: string | null,
-): Omit<RoleRecord, 'id' | 'builtin'> {
-  const fields: { field: string; code: string; message: string }[] = []
-  const name = typeof input.name === 'string' ? input.name : ''
-  if (name.trim() === '' || name.length > 128) {
-    fields.push({
-      field: '/name',
-      code: 'invalid',
-      message: 'The name must be 1 to 128 characters.',
-    })
-  }
-  const asIds = (value: unknown): string[] =>
-    Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
-  const privilege_ids = asIds(input.privilege_ids)
-  const nested_role_ids = asIds(input.nested_role_ids)
-  if (privilege_ids.some((pid) => !state.privileges.some((p) => p.id === pid))) {
-    fields.push({
-      field: '/privilege_ids',
-      code: 'unknown',
-      message: 'A selected privilege does not exist.',
-    })
-  }
-  if (nested_role_ids.some((rid) => !state.roles.some((r) => r.id === rid))) {
-    fields.push({
-      field: '/nested_role_ids',
-      code: 'unknown',
-      message: 'A nested role does not exist.',
-    })
-  }
-  if (fields.length > 0) throw invalidInput(fields)
-  if (state.roles.some((r) => r.id !== selfId && r.name.toLowerCase() === name.toLowerCase())) {
-    throw new MockProblem(409, 'already_exists', 'A role with this name exists')
-  }
-  if (selfId !== null && reachableRoles(nested_role_ids).has(selfId)) {
-    throw new MockProblem(409, 'role_cycle', 'The nesting of roles would form a cycle')
-  }
-  return {
-    name,
-    description: typeof input.description === 'string' ? input.description : '',
-    privilege_ids,
-    nested_role_ids,
-  }
+  return state.privileges
+    .filter((p) => ids.has(p.id))
+    .sort(byName)
+    .map((p) => ({ ...p, actions: sortedActions(p.actions) }))
 }
 
 // ----------------------------------------------------------------------------- privileges
@@ -193,7 +157,11 @@ export function privilegeView(p: S['Privilege']): PrivilegeView {
       : undefined
   return {
     ...p,
-    roles: state.roles.filter((r) => r.privilege_ids.includes(p.id)).map(roleRef),
+    actions: sortedActions(p.actions),
+    roles: state.roles
+      .filter((r) => r.privilege_ids.includes(p.id))
+      .sort(byName)
+      .map(roleRef),
     selector: selector ? { id: selector.id, name: selector.name } : null,
   }
 }
@@ -202,75 +170,13 @@ export const privilegeWritable = (p: S['Privilege']) => ({
   name: p.name,
   description: p.description,
   grant: p.grant,
-  actions: p.actions,
+  actions: sortedActions(p.actions),
 })
 
 export function findPrivilege(privilegeId: string): S['Privilege'] {
   const p = state.privileges.find((x) => x.id === privilegeId)
   if (!p) throw new MockProblem(404, 'privilege_not_found', 'The privilege does not exist')
   return p
-}
-
-export function validatePrivilegeInput(
-  input: Partial<S['PrivilegeInput']>,
-  selfId: string | null,
-  repositoryNames: readonly string[],
-): Omit<S['Privilege'], 'id' | 'builtin'> {
-  const fields: { field: string; code: string; message: string }[] = []
-  const name = typeof input.name === 'string' ? input.name : ''
-  if (name.trim() === '' || name.length > 128) {
-    fields.push({
-      field: '/name',
-      code: 'invalid',
-      message: 'The name must be 1 to 128 characters.',
-    })
-  }
-  const actions = Array.isArray(input.actions) ? input.actions : []
-  if (actions.length === 0) {
-    fields.push({
-      field: '/actions',
-      code: 'required',
-      message: 'Select at least one action: a privilege without actions is refused.',
-    })
-  }
-  const grant = input.grant
-  if (!grant || (grant as { type?: string }).type === 'admin') {
-    fields.push({
-      field: '/grant/type',
-      code: 'not_creatable',
-      message: 'The admin grant exists only as the built-in privilege.',
-    })
-  } else {
-    const repository = (grant as { repository?: string }).repository ?? ''
-    if (repository === '' || (repository !== '*' && !repositoryNames.includes(repository))) {
-      fields.push({
-        field: '/grant/repository',
-        code: 'unknown',
-        message: 'The repository does not exist. Use * for all repositories.',
-      })
-    }
-    if (grant.type === 'repository-content-selector') {
-      if (!state.selectors.some((s) => s.id === grant.selector_id)) {
-        fields.push({
-          field: '/grant/selector_id',
-          code: 'unknown',
-          message: 'Select an existing content selector.',
-        })
-      }
-    }
-  }
-  if (fields.length > 0) throw invalidInput(fields)
-  if (
-    state.privileges.some((p) => p.id !== selfId && p.name.toLowerCase() === name.toLowerCase())
-  ) {
-    throw new MockProblem(409, 'already_exists', 'A privilege with this name exists')
-  }
-  return {
-    name,
-    description: typeof input.description === 'string' ? input.description : '',
-    grant: grant as S['PrivilegeGrant'],
-    actions,
-  }
 }
 
 // ------------------------------------------------------------------------------ selectors

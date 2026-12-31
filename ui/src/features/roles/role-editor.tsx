@@ -46,6 +46,9 @@ import { cyclePath } from './cycle'
 import { useFinish } from './use-finish'
 import { MultiPicker, type PickerItem } from './multi-picker'
 
+/** The built-in roles the node nests in no other role. */
+const NEVER_NESTED: readonly string[] = ['nx-admin', 'nx-anonymous']
+
 const schema = z.object({
   name: z
     .string()
@@ -217,8 +220,11 @@ function RoleForm({ role, onClose }: { role: RoleView | null; onClose: () => voi
         label: p.name,
         description: grantSummary(p),
         badge: p.builtin ? <Badge>{t('identity.builtin')}</Badge> : undefined,
+        // The node refuses it in a custom role (`not_attachable`): say so instead of offering it.
+        disabledReason:
+          !readOnly && p.grant.type === 'admin' ? t('roles.editor.notAttachable') : undefined,
       })),
-    [privileges.data],
+    [privileges.data, readOnly],
   )
   const roleItems = useMemo<PickerItem[]>(
     () =>
@@ -231,13 +237,16 @@ function RoleForm({ role, onClose }: { role: RoleView | null; onClose: () => voi
             label: r.name,
             description: r.description || undefined,
             badge: r.builtin ? <Badge>{t('identity.builtin')}</Badge> : undefined,
+            // `not_nestable` of the node comes before a cycle: these two are nested nowhere.
             disabledReason:
-              path === null
-                ? undefined
-                : t('roles.editor.cycle', { path: path.join(' includes ') }),
+              !readOnly && NEVER_NESTED.includes(r.name)
+                ? t('roles.editor.notNestable')
+                : path === null
+                  ? undefined
+                  : t('roles.editor.cycle', { path: path.join(' includes ') }),
           }
         }),
-    [roles.data, role],
+    [roles.data, role, readOnly],
   )
 
   const title =

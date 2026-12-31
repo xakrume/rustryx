@@ -2,9 +2,10 @@
 //!
 //! No JSON Schema library is among the dependencies, and the schemas of the answers use a small
 //! part of the vocabulary: references, types, required and declared properties, items,
-//! enumerations, the formats `uuid` and `date-time`, a minimum. This module checks those. A
-//! keyword of composition is reported, not passed, so a schema that starts to use one cannot
-//! look checked.
+//! enumerations, the formats `uuid` and `date-time`, a minimum, and two compositions: `allOf`
+//! of objects (a view that adds fields to an entity) and `oneOf` (a grant by its
+//! discriminator, a value or null). This module checks those. Another keyword of composition
+//! is reported, not passed, so a schema that starts to use one cannot look checked.
 //!
 //! It is stricter than the vocabulary in one place: a property the schema does not declare is a
 //! problem. An answer shows nothing the contract does not name.
@@ -17,7 +18,9 @@ use time::format_description::well_known::Rfc3339;
 
 use super::{CONTRACT, METHODS, repository_file};
 
-const UNCHECKED: [&str; 4] = ["allOf", "anyOf", "oneOf", "not"];
+const UNCHECKED: [&str; 2] = ["anyOf", "not"];
+/// Every keyword of composition. A member of an `allOf` may use none of them.
+const COMPOSITIONS: [&str; 4] = ["allOf", "anyOf", "oneOf", "not"];
 
 /// The contract, read once per test.
 pub(in crate::wiring) struct Contract {
@@ -155,6 +158,14 @@ impl Contract {
                 found.push(format!("{at}: `{keyword}` is not checked by this test"));
             }
         }
+        if let Some(members) = schema.get("oneOf").and_then(Yaml::as_sequence) {
+            self.check_one_of(schema, members, value, at, found);
+            return;
+        }
+        if let Some(members) = schema.get("allOf").and_then(Yaml::as_sequence) {
+            self.check_all_of(members, value, at, found);
+            return;
+        }
         if !type_fits(schema, value) {
             let allowed = schema.get("type");
             found.push(format!("{at}: {value} is not of the type {allowed:?}"));
@@ -184,6 +195,71 @@ impl Contract {
                 }
             }
             Json::Null | Json::Bool(_) => {}
+        }
+    }
+
+    /// `oneOf`: the member its discriminator names, or without one exactly one member that the
+    /// value fits.
+    fn check_one_of(
+        &self,
+        schema: &Yaml,
+        members: &[Yaml],
+        value: &Json,
+        at: &str,
+        found: &mut Vec<String>,
+    ) {
+        if let Some(discriminator) = schema.get("discriminator") {
+            let named = || {
+                let property = discriminator.get("propertyName")?.as_str()?;
+                let tag = value.get(property)?.as_str()?;
+                self.resolve(discriminator.get("mapping")?.get(tag)?.as_str()?)
+            };
+            match named() {
+                Some(member) => self.check(member, value, at, found),
+                None => found.push(format!("{at}: no member of `oneOf` is named by {value}")),
+            }
+            return;
+        }
+        let fitting = members.iter().filter(|member| {
+            let mut problems = Vec::new();
+            self.check(member, value, at, &mut problems);
+            problems.is_empty()
+        });
+        let fitting = fitting.count();
+        if fitting != 1 {
+            found.push(format!("{at}: {value} fits {fitting} members of `oneOf`"));
+        }
+    }
+
+    /// `allOf` of objects: every member's required fields, and the properties of all of them.
+    fn check_all_of(&self, members: &[Yaml], value: &Json, at: &str, found: &mut Vec<String>) {
+        let members: Vec<&Yaml> = members.iter().filter_map(|m| self.target(m)).collect();
+        let Json::Object(fields) = value else {
+            found.push(format!("{at}: {value} is no object"));
+            return;
+        };
+        for member in &members {
+            for keyword in COMPOSITIONS {
+                if member.get(keyword).is_some() {
+                    found.push(format!("{at}: `{keyword}` inside `allOf` is not checked"));
+                }
+            }
+            let required = member.get("required").and_then(Yaml::as_sequence);
+            for name in required.into_iter().flatten().filter_map(Yaml::as_str) {
+                if !fields.contains_key(name) {
+                    found.push(format!("{at}/{name}: required and missing"));
+                }
+            }
+        }
+        for (name, field) in fields {
+            let at = format!("{at}/{name}");
+            let declared = members
+                .iter()
+                .find_map(|member| member.get("properties")?.get(name.as_str()));
+            match declared {
+                Some(property) => self.check(property, field, &at, found),
+                None => found.push(format!("{at}: not a property of the contract")),
+            }
         }
     }
 
@@ -304,5 +380,77 @@ fn a_status_or_a_code_the_contract_does_not_have_is_found() {
     ];
     for (index, found) in cases.iter().enumerate() {
         assert!(!found.is_empty(), "case {index}");
+    }
+}
+
+fn privilege() -> Json {
+    json!({
+        "id": "0192f6c4-5a1e-7000-8000-000000000047",
+        "name": "docs-read",
+        "description": "",
+        "builtin": false,
+        "grant": {
+            "type": "repository-content-selector",
+            "repository": "*",
+            "selector_id": "0192f6c4-5a1e-7000-8000-000000000031",
+        },
+        "actions": ["browse", "read"],
+        "roles": [{ "id": "0192f6c4-5a1e-7000-8000-00000000000c", "name": "readers" }],
+        "selector": { "id": "0192f6c4-5a1e-7000-8000-000000000031", "name": "docs" },
+    })
+}
+
+fn privilege_problems(change: impl FnOnce(&mut Json)) -> Vec<String> {
+    let mut body = privilege();
+    change(&mut body);
+    Contract::load().problems("getPrivilege", StatusCode::OK, Some(&body))
+}
+
+/// The same for the compositions: a view that adds fields to an entity, a grant by its type,
+/// and a value that may be null.
+#[test]
+fn an_answer_that_differs_from_a_composed_schema_is_found() {
+    assert_eq!(privilege_problems(|_| {}), Vec::<String>::new());
+    let fits = [
+        privilege_problems(|body| body["selector"] = Json::Null),
+        privilege_problems(|body| {
+            body["grant"] = json!({ "type": "repository-view", "format": null, "repository": "*" });
+        }),
+        privilege_problems(|body| {
+            body["grant"] =
+                json!({ "type": "repository-view", "format": "raw", "repository": "*" });
+        }),
+        privilege_problems(|body| body["grant"] = json!({ "type": "admin" })),
+    ];
+    for (index, found) in fits.iter().enumerate() {
+        assert_eq!(found, &Vec::<String>::new(), "case {index}");
+    }
+    let found = [
+        privilege_problems(|body| body["users"] = json!(3)),
+        privilege_problems(|body| body["id"] = json!("docs")),
+        privilege_problems(|body| body["roles"][0]["id"] = json!(7)),
+        privilege_problems(|body| body["selector"] = json!({ "id": "x", "name": "docs" })),
+        privilege_problems(|body| body["grant"]["type"] = json!("everything")),
+        privilege_problems(|body| body["grant"]["selector_id"] = json!("docs")),
+        privilege_problems(|body| body["actions"][0] = json!("own")),
+        privilege_problems(|body| {
+            body["grant"] =
+                json!({ "type": "repository-view", "format": "zip", "repository": "*" });
+        }),
+        privilege_problems(|body| {
+            body.as_object_mut().expect("object").remove("roles");
+        }),
+        privilege_problems(|body| {
+            body.as_object_mut().expect("object").remove("builtin");
+        }),
+        privilege_problems(|body| {
+            body["grant"]
+                .as_object_mut()
+                .expect("object")
+                .remove("repository");
+        }),
+    ];
+    for (index, found) in found.iter().enumerate() {
+        assert_eq!(found.len(), 1, "case {index}: {found:?}");
     }
 }

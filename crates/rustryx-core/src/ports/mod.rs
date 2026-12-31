@@ -15,6 +15,7 @@
 //!   (an in memory store implements many traits with the same method names, so a plain call
 //!   on it is ambiguous).
 
+pub mod access_repos;
 pub mod api_tokens;
 pub mod asset_search;
 pub mod auth;
@@ -24,6 +25,7 @@ pub mod infra;
 pub mod lifecycle;
 pub mod projects;
 pub mod repos;
+pub mod role_admin;
 pub mod scans;
 pub mod storage;
 pub mod system;
@@ -63,6 +65,11 @@ pub use repos::{
     IdpMappingRepo, LoginAttemptRepo, LoginKey, LoginState, Page, PageRequest, PrivilegeRepo,
     RepositoryRepo, RoleRepo, SelectorRepo, TokenRepo, UnreferencedBlob, UnreferencedCursor,
     UserRepo,
+};
+pub use role_admin::{
+    GrantKind, PrivilegeCreation, PrivilegeFilter, PrivilegeHolders, PrivilegeRef,
+    PrivilegeRemoval, PrivilegeState, PrivilegeWrite, RoleCreation, RoleFilter, RoleHolders,
+    RoleMapping, RoleRemoval, RoleState, RoleUsage, RoleUser, RoleWrite,
 };
 pub use scans::{
     CveAllowlistRepo, ExportJob, ExportRepo, FindingFilter, HubFilter, HubRow, ScanRepo,

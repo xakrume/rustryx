@@ -11,7 +11,6 @@ beforeEach(() => {
   serveDeferred(
     'updateAnonymousAccess',
     'setAnonymousRepositories',
-    'createRole',
     'getAuditEvent',
     'exportAuditEvents',
   )

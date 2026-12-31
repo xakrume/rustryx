@@ -42,6 +42,18 @@ describe('users mock', () => {
     expect((await call('GET', '/api/v1/users?sort=bogus')).json.error.code).toBe('unsupported_sort')
   })
 
+  it('must_refuse_an_empty_q_and_let_an_empty_role_filter_nothing', async () => {
+    for (const query of ['q=', 'q=&source=local']) {
+      const refused = await call('GET', `/api/v1/users?${query}`)
+      expect([query, refused.status, refused.json.error.code]).toEqual([
+        query,
+        400,
+        'invalid_query',
+      ])
+    }
+    expect((await call('GET', '/api/v1/users?role=&limit=5')).json.items).toHaveLength(5)
+  })
+
   it('creates a local user and explains a username clash with another source', async () => {
     const role = await ROLE('npm-readers')
     const created = await call('POST', '/api/v1/users', {
