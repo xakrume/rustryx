@@ -518,6 +518,14 @@ the members of a group or deletes a repository holds one advisory lock
 (`rustryx.repository_members`) for the transaction and takes it before the row: two edits cannot
 close a cycle together, and no group takes in a repository that is being deleted.
 
+**ADR-DB-18: an account is deleted through an index on the uploader.** `created_by` of `components`
+and `assets` refers to `users` with `ON DELETE SET NULL`, and PostgreSQL does not index the
+referring side by itself. Migration 0038 adds a partial index to each (`created_by IS NOT NULL`),
+so a delete reads the uploads of that account and not both tables. It still writes every one of
+them in its transaction, so the time of a delete grows with the number of uploads. The indexes are
+built in one ordinary transaction, like every other migration: its locks are held to the commit, so
+uploads wait until both are built, and on a large store `rustryx migrate` belongs in a quiet hour.
+
 ## 12. Tests
 
 `cargo test -p rustryx-db` needs Docker (testcontainers 0.28, image `postgres:16-alpine`). One
