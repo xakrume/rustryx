@@ -523,8 +523,8 @@ and `assets` refers to `users` with `ON DELETE SET NULL`, and PostgreSQL does no
 referring side by itself. Migration 0038 adds a partial index to each (`created_by IS NOT NULL`),
 so a delete reads the uploads of that account and not both tables. It still writes every one of
 them in its transaction, so the time of a delete grows with the number of uploads. The indexes are
-built in an ordinary transaction, like every other migration: uploads wait while the index of their
-table is built, so on a large store `rustryx migrate` belongs in a quiet hour.
+built in one ordinary transaction, like every other migration: its locks are held to the commit, so
+uploads wait until both are built, and on a large store `rustryx migrate` belongs in a quiet hour.
 
 ## 12. Tests
 

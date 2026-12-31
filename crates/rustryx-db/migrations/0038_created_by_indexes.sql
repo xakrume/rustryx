@@ -5,7 +5,7 @@
 --
 -- Plain and not CONCURRENTLY: every other migration is one transaction, and a concurrent build
 -- that fails leaves an invalid index and a half applied migration for an operator to repair. The
--- price is that uploads wait while the index of their table is built.
+-- price is that uploads wait until both indexes are built: the locks are held to the commit.
 
 CREATE INDEX ix_components_created_by ON components (created_by) WHERE created_by IS NOT NULL;
 CREATE INDEX ix_assets_created_by ON assets (created_by) WHERE created_by IS NOT NULL;
