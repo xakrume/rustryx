@@ -31,8 +31,9 @@ mkdir -p "$crash_dir"
 
 targets=()
 while IFS=$'\t' read -r fuzz_dir target; do
-  [ -n "${fuzz_dir:-}" ] && [ -n "${target:-}" ] || continue
-  targets+=("$fuzz_dir"$'\t'"$target")
+  if [ -n "${fuzz_dir:-}" ] && [ -n "${target:-}" ]; then
+    targets+=("$fuzz_dir"$'\t'"$target")
+  fi
 done < <(python3 "$root/ci/list-fuzz-targets.py" "$root")
 
 if [ "${#targets[@]}" -eq 0 ]; then
