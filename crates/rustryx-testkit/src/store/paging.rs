@@ -36,6 +36,27 @@ pub(crate) fn paginate<T>(
     paginate_towards(rows, page, false)
 }
 
+/// [`paginate_towards`] for a listing that has several orders. A token names the order it was
+/// issued for, and every other order refuses it: its position means nothing there.
+pub(crate) fn paginate_ordered<T>(
+    rows: Vec<(String, T)>,
+    page: &PageRequest,
+    order: &str,
+    descending: bool,
+) -> Result<Page<T>, StoreError> {
+    let prefix = format!("{order}\0");
+    if let Some(token) = page.after.as_deref()
+        && !decode(token)?.starts_with(&prefix)
+    {
+        return Err(StoreError::Invalid("invalid page token".to_owned()));
+    }
+    let rows = rows
+        .into_iter()
+        .map(|(key, row)| (format!("{prefix}{key}"), row))
+        .collect();
+    paginate_towards(rows, page, descending)
+}
+
 /// [`paginate`], from the last key to the first when `descending`.
 pub(crate) fn paginate_towards<T>(
     mut rows: Vec<(String, T)>,

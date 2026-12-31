@@ -64,14 +64,17 @@ export const userQuery = (id: string) =>
     staleTime: STALE_TIME.live,
   })
 
-/** Local accounts that hold `nx-admin`: what the last administrator guard counts. */
+/**
+ * Enabled local accounts that hold `nx-admin`: what the last administrator guard of the server
+ * counts. A disabled administrator cannot sign in, so it does not keep the node administrable.
+ */
 export const localAdminsQuery = queryOptions({
   queryKey: userKeys.admins(),
   queryFn: async ({ signal }) =>
     (
       await unwrap(
         api.GET('/api/v1/users', {
-          params: { query: { role: 'nx-admin', source: 'local', limit: 3 } },
+          params: { query: { role: 'nx-admin', source: 'local', enabled: true, limit: 3 } },
           signal,
         }),
       )

@@ -1,11 +1,16 @@
 //! [`UserRepo`] on `PostgreSQL`.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use rustryx_core::Secret;
 use rustryx_core::StoreError;
 use rustryx_core::identity::{NewUser, RoleOrigin, RoleRef, User, UserSource};
 use rustryx_core::ids::{RoleId, UserId};
-use rustryx_core::ports::{InvalidationEvent, Page, PageRequest, UserRepo};
+use rustryx_core::ports::{
+    InvalidationEvent, Page, PageRequest, PasswordReset, UserCreation, UserFilter, UserProfile,
+    UserRemoval, UserRepo, UserState, UserWrite,
+};
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -25,6 +30,9 @@ macro_rules! select {
         )
     };
 }
+
+mod admin;
+mod listing;
 
 /// Users and their role assignments.
 #[derive(Debug, Clone)]
@@ -436,5 +444,64 @@ impl UserRepo for PgUserRepo {
             "delete user",
         )
         .await
+    }
+
+    async fn create_with_roles(
+        &self,
+        new: &NewUser,
+        manual_roles: &[RoleId],
+    ) -> Result<UserCreation, StoreError> {
+        admin::create_with_roles(&self.pool, new, manual_roles).await
+    }
+
+    async fn edit_seen(
+        &self,
+        id: UserId,
+        seen: &UserState,
+        next: &UserProfile,
+        cut: OffsetDateTime,
+    ) -> Result<UserWrite, StoreError> {
+        admin::edit_seen(&self.pool, id, seen, next, cut).await
+    }
+
+    async fn set_manual_roles_seen(
+        &self,
+        id: UserId,
+        seen: &UserState,
+        roles: &[RoleId],
+    ) -> Result<UserWrite, StoreError> {
+        admin::set_manual_roles_seen(&self.pool, id, seen, roles).await
+    }
+
+    async fn delete_seen(
+        &self,
+        id: UserId,
+        seen: Option<&UserState>,
+    ) -> Result<UserRemoval, StoreError> {
+        admin::delete_seen(&self.pool, id, seen).await
+    }
+
+    async fn reset_password(
+        &self,
+        id: UserId,
+        new_hash: &str,
+        cut: OffsetDateTime,
+    ) -> Result<PasswordReset, StoreError> {
+        admin::reset_password(&self.pool, id, new_hash, cut).await
+    }
+
+    async fn list_filtered(
+        &self,
+        filter: &UserFilter,
+        page: &PageRequest,
+    ) -> Result<Page<User>, StoreError> {
+        listing::list_filtered(&self.pool, filter, page).await
+    }
+
+    async fn roles_of_many(
+        &self,
+        ids: &[UserId],
+    ) -> Result<HashMap<UserId, Vec<(RoleRef, RoleOrigin)>>, StoreError> {
+        listing::roles_of_many(&self.pool, ids).await
     }
 }

@@ -6637,6 +6637,41 @@
    "path": "/api/v1/users"
   },
   {
+   "operationId": "createUser",
+   "method": "post",
+   "path": "/api/v1/users"
+  },
+  {
+   "operationId": "getUser",
+   "method": "get",
+   "path": "/api/v1/users/{user_id}"
+  },
+  {
+   "operationId": "patchUser",
+   "method": "patch",
+   "path": "/api/v1/users/{user_id}"
+  },
+  {
+   "operationId": "deleteUser",
+   "method": "delete",
+   "path": "/api/v1/users/{user_id}"
+  },
+  {
+   "operationId": "setUserRoles",
+   "method": "put",
+   "path": "/api/v1/users/{user_id}/roles"
+  },
+  {
+   "operationId": "resetUserPassword",
+   "method": "post",
+   "path": "/api/v1/users/{user_id}/actions/reset-password"
+  },
+  {
+   "operationId": "signOutUser",
+   "method": "post",
+   "path": "/api/v1/users/{user_id}/actions/sign-out"
+  },
+  {
    "operationId": "listPrivileges",
    "method": "get",
    "path": "/api/v1/privileges"
@@ -7068,48 +7103,6 @@
   }
  ],
  "deferred": [
-  {
-   "operationId": "createUser",
-   "method": "post",
-   "path": "/api/v1/users",
-   "issue": 60
-  },
-  {
-   "operationId": "getUser",
-   "method": "get",
-   "path": "/api/v1/users/{user_id}",
-   "issue": 60
-  },
-  {
-   "operationId": "patchUser",
-   "method": "patch",
-   "path": "/api/v1/users/{user_id}",
-   "issue": 60
-  },
-  {
-   "operationId": "deleteUser",
-   "method": "delete",
-   "path": "/api/v1/users/{user_id}",
-   "issue": 60
-  },
-  {
-   "operationId": "setUserRoles",
-   "method": "put",
-   "path": "/api/v1/users/{user_id}/roles",
-   "issue": 60
-  },
-  {
-   "operationId": "resetUserPassword",
-   "method": "post",
-   "path": "/api/v1/users/{user_id}/actions/reset-password",
-   "issue": 60
-  },
-  {
-   "operationId": "signOutUser",
-   "method": "post",
-   "path": "/api/v1/users/{user_id}/actions/sign-out",
-   "issue": 60
-  },
   {
    "operationId": "createPrivilege",
    "method": "post",

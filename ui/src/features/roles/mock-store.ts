@@ -367,9 +367,7 @@ export function userView(u: UserRecord): UserView {
     editable_fields: external
       ? ['enabled', 'roles']
       : ['display_name', 'email', 'enabled', 'roles', 'password'],
-    read_only_reason: external
-      ? `Profile fields come from the ${u.source === 'oidc' ? 'identity provider' : 'directory'}.`
-      : null,
+    read_only_reason: external ? 'Profile fields come from the identity provider.' : null,
   }
 }
 
@@ -397,39 +395,22 @@ export function checkPassword(password: unknown, field: string): void {
   if (problem) throw invalidInput([problem])
 }
 
-/** Administrators of the local source, the ones `last_admin` protects. */
+/**
+ * An administrator in the sense of `last_admin`: an enabled local account that holds `nx-admin`
+ * as a manual role. A disabled account, an external one and a role that comes from a group do
+ * not count, so the node always keeps one account that can sign in without an identity provider.
+ */
+export const isAdministrator = (u: UserRecord): boolean =>
+  u.enabled && u.source === 'local' && u.manualRoleIds.includes(ROLE_ID.admin)
+
+/** The accounts `last_admin` protects. */
 export function localAdmins(): UserRecord[] {
-  return state.users.filter((u) => u.source === 'local' && u.manualRoleIds.includes(ROLE_ID.admin))
+  return state.users.filter(isAdministrator)
 }
 
-export function checkManualRoles(roleIds: unknown, source: UserRecord['source']): string[] {
-  const ids = Array.isArray(roleIds)
-    ? roleIds.filter((v): v is string => typeof v === 'string')
-    : []
-  const unknown = ids.find((rid) => !state.roles.some((r) => r.id === rid))
-  if (unknown)
-    throw invalidInput([{ field: '/role_ids', code: 'unknown', message: 'A role does not exist.' }])
-  if (ids.includes(ROLE_ID.anonymous)) {
-    throw invalidInput([
-      {
-        field: '/role_ids',
-        code: 'not_assignable',
-        message: 'nx-anonymous cannot be assigned to a user.',
-      },
-    ])
-  }
-  if (ids.includes(ROLE_ID.admin) && source !== 'local') {
-    throw invalidInput([
-      {
-        field: '/role_ids',
-        code: 'not_assignable',
-        message:
-          'nx-admin can be granted to local accounts only. External accounts get it from the admin groups.',
-      },
-    ])
-  }
-  return ids
-}
+/** True when `u` is an administrator and no other one is left. Never true for another account. */
+export const isLastAdministrator = (u: UserRecord): boolean =>
+  isAdministrator(u) && localAdmins().every((other) => other.id === u.id)
 
 // ---------------------------------------------------------------------------------- tokens
 

@@ -33,13 +33,14 @@ export function EditProfileDialog({ user, pending, onSave, onClose }: EditProfil
     defaultValues: { display_name: user.display_name ?? '', email: user.email ?? '' },
   })
   // Only changed fields go into the merge patch: an untouched field must not be rewritten.
+  // An emptied e-mail field clears the address, which a merge patch says with null.
   function submit(values: Values): void {
     const patch: UserPatch = {
       ...(values.display_name !== (user.display_name ?? '')
         ? { display_name: values.display_name }
         : {}),
-      ...(values.email !== (user.email ?? '') && values.email !== ''
-        ? { email: values.email }
+      ...(values.email !== (user.email ?? '')
+        ? { email: values.email === '' ? null : values.email }
         : {}),
     }
     if (Object.keys(patch).length === 0) onClose()

@@ -7,8 +7,9 @@
 //!
 //! This file holds the module, its route table and the reads of the node itself (system info and
 //! status, formats, provider details, component search). Each area that gets its own changes is a
-//! file below: `users`, `roles` (with the privileges), `content_selectors`, `routing_rules`,
-//! `anonymous_access`, `idp_mappings` and `tokens`. What several of them use stays here.
+//! file below: `users` (with its changes), `roles` (with the privileges), `content_selectors`,
+//! `routing_rules`, `anonymous_access`, `idp_mappings` and `tokens`. What several of them use
+//! stays here.
 
 use std::sync::Arc;
 
@@ -32,6 +33,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use super::account_security::AccountKeeper;
 use super::component_listing::{ComponentBudget, ComponentListing, Scope};
 use super::store_health::StoreHealth;
 use super::visibility::{Sight, sights};
@@ -91,6 +93,8 @@ pub struct CatalogDeps {
     pub node: String,
     /// `auth.anonymous_enabled`.
     pub anonymous_enabled: bool,
+    /// Passwords, the end of sessions and the remembered principals, for the accounts.
+    pub accounts: Arc<dyn AccountKeeper>,
 }
 
 /// Menu and account routes.
@@ -125,6 +129,7 @@ impl CatalogModule {
                 sealing_key_configured: deps.sealing_key_configured,
                 node: deps.node,
                 anonymous_enabled: deps.anonymous_enabled,
+                accounts: deps.accounts,
                 search_budget: ComponentBudget::default(),
             },
         }
@@ -149,7 +154,8 @@ impl RouteModule for CatalogModule {
 
     fn mount_api(&self, routes: RouteSet) -> RouteSet {
         let state = self.state.clone();
-        let routes = content_selectors::mount(routes, &state)
+        let routes = content_selectors::mount(routes, &state);
+        let routes = users::mount(routes, &state)
             .route(
                 "/api/v1/system/info",
                 Requires::Public,
@@ -164,11 +170,6 @@ impl RouteModule for CatalogModule {
                 "/api/v1/system/status",
                 Requires::Admin,
                 get(system_status).with_state(state.clone()),
-            )
-            .route(
-                "/api/v1/users",
-                Requires::Admin,
-                get(users::users).with_state(state.clone()),
             )
             .route(
                 "/api/v1/roles",
@@ -232,6 +233,7 @@ struct CatalogApi {
     sealing_key_configured: bool,
     node: String,
     anonymous_enabled: bool,
+    accounts: Arc<dyn AccountKeeper>,
     search_budget: ComponentBudget,
 }
 

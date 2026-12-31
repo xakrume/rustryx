@@ -33,6 +33,7 @@ mod storage;
 mod support;
 mod system;
 mod tasks;
+mod user_admin;
 mod users;
 mod webhooks;
 

@@ -3,20 +3,11 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { ROLE_ID } from '@/features/roles/mock-seed'
 import { commit, identity, resetIdentity } from '@/features/roles/mock-store'
-import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import '@/features/roles/test-timeouts'
 
 beforeEach(() => {
   resetIdentity()
-  serveDeferred(
-    'getUser',
-    'patchUser',
-    'deleteUser',
-    'setUserRoles',
-    'resetUserPassword',
-    'signOutUser',
-  )
 })
 
 const inMain = async () => within(await screen.findByRole('main'))
@@ -179,6 +170,29 @@ describe('user detail page', () => {
     expect(within(dialog).queryByText(/last local administrator/)).not.toBeInTheDocument()
   })
 
+  it('must_not_count_a_disabled_administrator_when_it_guards_the_last_one', async () => {
+    const user = userEvent.setup()
+    // erin holds nx-admin too, but is disabled: the server does not count her, so bob is the last.
+    commit({
+      users: identity().users.map((u) =>
+        u.username === 'bob' || u.username === 'erin'
+          ? { ...u, manualRoleIds: [ROLE_ID.admin] }
+          : u.username === 'admin'
+            ? { ...u, manualRoleIds: [] }
+            : u,
+      ),
+    })
+    expect(USER('erin').enabled).toBe(false)
+    renderApp(PATH('bob'), { user: 'admin' })
+    await user.click(await (await inMain()).findByRole('button', { name: 'Edit manual roles' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Manual roles of bob' })
+    await user.click(await within(dialog).findByRole('checkbox', { name: 'nx-admin' }))
+    expect(
+      await within(dialog).findByText(/This is the last local administrator/),
+    ).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Save roles' })).toBeDisabled()
+  })
+
   it('must_not_let_an_administrator_remove_nx_admin_from_the_account_in_use', async () => {
     const user = userEvent.setup()
     commit({
@@ -224,6 +238,19 @@ describe('user detail page', () => {
     expect(await screen.findByText('Profile of bob saved')).toBeInTheDocument()
     expect(USER('bob').display_name).toBe('Robert')
     expect(USER('bob').email).toBe('bob@example.org')
+  })
+
+  it('clears the e-mail and the display name of a local account', async () => {
+    const user = userEvent.setup()
+    renderApp(PATH('bob'), { user: 'admin' })
+    await user.click(await (await inMain()).findByRole('button', { name: 'Edit profile' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit profile of bob' })
+    await user.clear(within(dialog).getByLabelText('Display name'))
+    await user.clear(within(dialog).getByLabelText('E-mail'))
+    await user.click(within(dialog).getByRole('button', { name: 'Save profile' }))
+    expect(await screen.findByText('Profile of bob saved')).toBeInTheDocument()
+    expect(USER('bob').display_name).toBeNull()
+    expect(USER('bob').email).toBeNull()
   })
 
   it('closes the profile dialog without a request when nothing changed', async () => {
