@@ -69,6 +69,21 @@ class GitlabCi(unittest.TestCase):
     def test_must_not_accept_a_lint_job_that_cannot_be_cancelled(self):
         self.assertEqual(self.check(GOOD.replace("  interruptible: true\n", "", 1)), 1)
 
+    def test_committed_file_schedules_nightly_fuzz_and_audit(self):
+        text = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
+        doc = yaml.safe_load(text)
+        sources = [rule.get("if", "") for rule in doc["workflow"]["rules"]]
+        self.assertTrue(any('CI_PIPELINE_SOURCE == "schedule"' in item for item in sources))
+        self.assertIn("fuzz", doc)
+        self.assertEqual(doc["fuzz"]["stage"], "nightly")
+        self.assertNotIn("allow_failure", doc["fuzz"])
+        self.assertIn("ci/run-fuzz-nightly.sh", "\n".join(doc["fuzz"]["script"]))
+        self.assertEqual(doc["fuzz"]["artifacts"]["when"], "on_failure")
+        self.assertIn("fuzz-crashes/", doc["fuzz"]["artifacts"]["paths"])
+        audit_rules = [rule.get("if", "") for rule in doc["cargo-audit"]["rules"]]
+        self.assertTrue(any('CI_PIPELINE_SOURCE == "schedule"' in item for item in audit_rules))
+        self.assertNotIn("allow_failure", doc["cargo-audit"])
+
 
 if __name__ == "__main__":
     unittest.main()

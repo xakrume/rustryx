@@ -70,7 +70,8 @@ are never cancelled: cancelling one could leave a tag without an image.
 | `image-security` | Trivy per digest, component count, SBOM with Rust crates | CRITICAL and a broken scanner block, the rest follows `SECURITY_GATES_ENFORCE` |
 | `publish` | tags, immutability guard | blocking |
 | `sign`, `provenance`, `verify` | signature, SBOM attestation, SLSA provenance, verification by digest | blocking |
-| `nightly` | `cargo audit`, `cargo deny check advisories`, exceptions not expired, fuzzing | blocks nothing, a red run is the alert |
+| `nightly` (GitHub) | `cargo audit`, `cargo deny check advisories`, exceptions not expired, fuzzing | blocks nothing, a red run is the alert |
+| `fuzz`, `cargo-audit` (GitLab schedule) | every crate fuzz target for `FUZZ_SECONDS`, `cargo audit` on a fresh advisory database | blocking for that pipeline, a red run is the alert |
 
 GitHub's `test` job does not start Docker. The nextest filter drops the
 testcontainers binaries: `rustryx-db` `it` (PostgreSQL), `rustryx-server`
@@ -139,6 +140,8 @@ including a test for each "must not".
 | `check-sbom.py` | fails on an SBOM without components |
 | `coverage-gate.py` | thresholds and regression against main |
 | `check-gitlab-ci.py` | every stage used is declared, `allow_failure` only with the marker |
+| `list-fuzz-targets.py` | lists `crates/*/fuzz/fuzz_targets/*.rs` so a new target needs no CI edit |
+| `run-fuzz-nightly.sh` | runs each listed target for `FUZZ_SECONDS` and keeps a crash input |
 | `check-toolchain-pin.sh` | compiler version and every `FROM` digest agree across files |
 | `release-check.sh` | tag, workspace version, `Chart.yaml` version and `appVersion` are equal |
 | `install-tool.sh`, `install-client.sh`, `tools.lock` | installs pinned CI tools and format clients after a SHA-256 check |
@@ -308,11 +311,17 @@ Pushes to pull-request branches cannot sign: they do not publish.
 
 `nightly.yml` runs at 02:17 UTC. The audit job fails on high and above, prints
 every unmaintained and unsound warning, and fails when an exception has expired.
-Fuzz targets are the files of `fuzz/fuzz_targets/*.rs`: the matrix is built from
-the directory, so a new target is fuzzed the next night without editing the
-workflow, and without targets the job is skipped. Each target runs
-`FUZZ_SECONDS` (600) on a pinned nightly toolchain, the corpus is cached between
-nights, crashing inputs are uploaded for 90 days.
+GitHub still looks for targets in a root `fuzz/fuzz_targets`. The GitLab nightly
+pipeline lists `crates/*/fuzz/fuzz_targets/*.rs` through `ci/list-fuzz-targets.py`,
+so a new crate target is fuzzed the next night without editing `.gitlab-ci.yml`.
+Each target runs `FUZZ_SECONDS` (600) on a pinned nightly toolchain, the corpus
+is cached between nights, and a crash stores the reproducing input under
+`fuzz-crashes/` for 90 days and fails the pipeline. The same scheduled pipeline
+runs `cargo-audit`, which fetches the advisory database at job start.
+
+The schedule itself is a GitLab pipeline schedule on `main` (`17 2 * * *` UTC).
+Until that schedule exists, the same jobs run from a web pipeline with
+`NIGHTLY=1`. Merge request pipelines do not run them.
 
 ## Pinned actions
 
@@ -450,6 +459,8 @@ Same stages and scripts. Differences worth knowing:
   `<server>/<project>//.gitlab-ci.yml@refs/...`.
 * GitLab validates the stage of a job before its rules, so a stage missing from
   `stages` breaks the whole pipeline even when the job would have been skipped.
+* A pipeline schedule on `main`, or a web pipeline with `NIGHTLY=1`, runs only
+  `cargo-audit` and `fuzz`. Other jobs stay on merge requests, `main` and tags.
 * Some GitLab installations put bot protection in front of the API and answer
   HTTP 418 to frequent polling, which looks like an outage. Do not poll the API in
   a loop to wait for a pipeline; back off.
