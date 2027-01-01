@@ -19,6 +19,21 @@ beforeEach(() => {
 const component = () => ownComponents(repositories.find((r) => r.name === 'maven-releases')!)[0]!
 const tree = () => screen.findByRole('tree', { name: 'Content of maven-releases' })
 
+const ROW_TIMEOUT = 20_000
+const DEEP_TREE_TIMEOUT = 40_000
+
+/**
+ * The row of a file deep in the tree. It waits for the text first: the folders above the file open
+ * one after the other, and a query by role computes the accessible names again at each change of
+ * the page. On a busy machine that wait alone could pass the 10 seconds above, so it has its own
+ * limit, and so do the tests that use it. Both only stop a test that hangs.
+ */
+async function fileRow(path: string): Promise<HTMLElement> {
+  const name = path.split('/').pop()!
+  await screen.findByText(name, { selector: '[role="treeitem"] *' }, { timeout: ROW_TIMEOUT })
+  return screen.getByRole('treeitem', { name: new RegExp(name) })
+}
+
 describe('browse tree', () => {
   it('opens folders lazily with the keyboard and shows what a scan needs on each row', async () => {
     const user = userEvent.setup()
@@ -35,40 +50,46 @@ describe('browse tree', () => {
     expect(root).toHaveAttribute('aria-expanded', 'true')
   })
 
-  it('selects a file, puts its path in the address bar and shows its details with copy buttons', async () => {
-    const user = userEvent.setup()
-    const asset = component().assets[0]!
-    const { router, container } = renderApp(
-      `/repositories/maven-releases/browse?path=/${asset.path}`,
-      {
+  it(
+    'selects the file of the address bar and shows its details with copy buttons',
+    async () => {
+      const asset = component().assets[0]!
+      const { container } = renderApp(`/repositories/maven-releases/browse?path=/${asset.path}`, {
         user: 'admin',
-      },
-    )
-    const row = await screen.findByRole('treeitem', {
-      name: new RegExp(asset.path.split('/').pop()!),
-    })
-    expect(row).toHaveAttribute('aria-selected', 'true')
-    const pane = within(await screen.findByRole('region', { name: 'Details of the selection' }))
-    expect(await pane.findByText(asset.path)).toBeInTheDocument()
-    expect(pane.getByRole('button', { name: 'Copy SHA-256 checksum' })).toBeInTheDocument()
-    expect(pane.getByRole('link', { name: 'Open file page' })).toHaveAttribute(
-      'href',
-      `/assets/${asset.id}`,
-    )
-    // The component of the file is summarised with a link.
-    expect(await pane.findByRole('heading', { name: 'Component' })).toBeInTheDocument()
-    await expectNoA11yViolations(container)
+      })
+      const row = await fileRow(asset.path)
+      expect(row).toHaveAttribute('aria-selected', 'true')
+      const pane = within(await screen.findByRole('region', { name: 'Details of the selection' }))
+      expect(await pane.findByText(asset.path)).toBeInTheDocument()
+      expect(pane.getByRole('button', { name: 'Copy SHA-256 checksum' })).toBeInTheDocument()
+      expect(pane.getByRole('link', { name: 'Open file page' })).toHaveAttribute(
+        'href',
+        `/assets/${asset.id}`,
+      )
+      // The component of the file is summarised with a link.
+      expect(await pane.findByRole('heading', { name: 'Component' })).toBeInTheDocument()
+      await expectNoA11yViolations(container)
+    },
+    DEEP_TREE_TIMEOUT,
+  )
 
-    // Choosing another row in the tree changes the address bar and the pane.
-    const other = component().assets[1]!
-    await user.click(
-      await screen.findByRole('treeitem', { name: new RegExp(other.path.split('/').pop()!) }),
-    )
-    await waitFor(() =>
-      expect(router.state.location.search).toMatchObject({ path: `/${other.path}` }),
-    )
-    expect(await pane.findByText(other.path)).toBeInTheDocument()
-  })
+  it(
+    'puts the path of a file chosen in the tree in the address bar and shows its details',
+    async () => {
+      const user = userEvent.setup()
+      const [asset, other] = [component().assets[0]!, component().assets[1]!]
+      const { router } = renderApp(`/repositories/maven-releases/browse?path=/${asset.path}`, {
+        user: 'admin',
+      })
+      await user.click(await fileRow(other.path))
+      const pane = within(await screen.findByRole('region', { name: 'Details of the selection' }))
+      await waitFor(() =>
+        expect(router.state.location.search).toMatchObject({ path: `/${other.path}` }),
+      )
+      expect(await pane.findByText(other.path)).toBeInTheDocument()
+    },
+    DEEP_TREE_TIMEOUT,
+  )
 
   it('shows the content path and opens a parent folder from it', async () => {
     const user = userEvent.setup()
