@@ -229,7 +229,7 @@ async fn sql_frozen_matches_read_only_state_on_a_table_of_values() {
             .await
             .unwrap();
         let parsed = serde_json::from_value::<ReadOnlyState>(value.clone());
-        let rust_frozen = parsed.as_ref().map(|state| state.enabled).unwrap_or(true);
+        let rust_frozen = parsed.as_ref().map_or(true, |state| state.enabled);
         assert!(
             sql || !rust_frozen,
             "{value}: SQL returned false while ReadOnlyState treats the flag as frozen"
