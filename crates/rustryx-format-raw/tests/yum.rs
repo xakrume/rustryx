@@ -257,8 +257,8 @@ async fn a_yum_group_serves_metadata_and_package_of_a_proxy_behind_a_hosted_memb
     assert_eq!(&body_bytes(own).await[..], b"own package");
 }
 
-/// The metadata of two members is not merged. What a client sees is one whole repository, the
-/// first one, and never a `repomd.xml` of one member with the index of another.
+/// The group takes the first hit for each path independently. In this fixture the first
+/// member serves all the requested metadata paths, so its index wins without a merge.
 #[tokio::test]
 async fn a_yum_group_serves_the_metadata_of_the_first_member_without_a_merge() {
     let world = World::new();

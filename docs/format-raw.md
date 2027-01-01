@@ -222,7 +222,7 @@ cargo test -p rustryx-format-raw --all-targets --locked
 A repository of format `rpm` is a file tree with the rules above. Nothing in it is generated or rewritten: `repodata/repomd.xml`, the metadata files it names and the packages are served byte for byte, so the digests a client checks still hold.
 
 * **Proxy.** Each file is fetched once and then served from the cache. A cached `.rpm` file whose name has the form `<name>-<version>-<release>.<arch>.rpm` is recorded as a component with that name, the version `<version>-<release>` and the architecture as its group. Metadata files have no component. When the upstream fails, an expired copy is served as `STALE`.
-* **Group.** The first member that has `repodata/repomd.xml` provides the metadata. The metadata of several members is not merged, so a client does not find the packages of a later member, although the group serves them by path. A hosted member without `repodata/` does not hide the metadata of a proxy behind it.
+* **Group.** Each path is served by the first member that returns it. The group does not merge indexes. A package missing from the selected index can still be downloaded by its exact path. If members reuse metadata filenames and one request falls through, `repomd.xml` and an index can come from different members and fail the client's digest check. Digest-based filenames avoid that collision.
 
 Known limits:
 
@@ -236,4 +236,4 @@ docker pull almalinux:9
 RUSTRYX_IT=1 cargo test -p rustryx-format-raw --locked --test yum_client -- --nocapture
 ```
 
-`RUSTRYX_DNF_IMAGE` names another image that has `dnf`. Without the image the `dnf` test prints `SKIP` and passes. `dnf` resolves and downloads the package and checks its digest. It does not install it, because the package of the fixture is not a real RPM file.
+The `dnf` test is not part of CI. `RUSTRYX_DNF_IMAGE` names another image that has `dnf`. Without the image the `dnf` test prints `SKIP` and passes. `dnf` resolves and downloads the package and checks its digest. It does not install it, because the package of the fixture is not a real RPM file.
