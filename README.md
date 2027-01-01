@@ -19,7 +19,7 @@
   <a href="#run-the-services"><strong>Run locally</strong></a> ·
   <a href="#status"><strong>Package formats</strong></a> ·
   <a href="docs/screenshots.md"><strong>Gallery</strong></a> ·
-  <a href="#documentation"><strong>Documentation</strong></a>
+  <a href="docs/README.md"><strong>Documentation</strong></a>
 </p>
 
 <a href="docs/screenshots.md">
@@ -57,7 +57,7 @@ docker compose --profile rustryx up -d --build
 docker compose --profile rustryx ps
 ```
 
-Open [Rustryx](http://127.0.0.1:8081) and sign in as `admin` with
+Open [Rustryx](http://localhost:8081) and sign in as `admin` with
 `admin-test-only-0123456789`.
 
 > [!WARNING]
@@ -116,6 +116,9 @@ repository listing, reads, creation and deletion, plus component listing and
 search. Upload, assets and security are not implemented in that API.
 
 ## Documentation
+
+Start with the [documentation index](docs/README.md) or follow the
+[first artifact walkthrough](docs/wiki/First-artifact.md) to publish and verify a file.
 
 * **Operate** — [Local development](docs/local-development.md) · [Configuration](docs/config.md) · [Blob storage](docs/blob.md)
 * **Integrate** — [OpenAPI specification](docs/openapi/rustryx-api-v1.yaml) · [Compatibility matrix](docs/parity-compat.md)
