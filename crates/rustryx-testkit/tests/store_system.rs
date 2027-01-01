@@ -905,7 +905,7 @@ async fn read_only_mode_is_the_system_read_only_row() {
         refused,
         rustryx_core::MutationError::Violation(rustryx_core::PolicyViolation::ReadOnly)
     ));
-    // A row that does not say `enabled: true` is off.
+    // A value that does not parse counts as frozen, the same rule as `read_only.rs`.
     config
         .put(
             "system.read_only",
@@ -916,14 +916,19 @@ async fn read_only_mode_is_the_system_read_only_row() {
         )
         .await
         .unwrap();
-    env.store
+    let unreadable = env
+        .store
         .assets()
         .publish_with(
-            &common::asset(repo.id, "f", b"x"),
+            &common::asset(repo.id, "g", b"x"),
             &rustryx_core::model::WriteOptions::new(),
         )
         .await
-        .unwrap();
+        .unwrap_err();
+    assert!(matches!(
+        unreadable,
+        rustryx_core::MutationError::Violation(rustryx_core::PolicyViolation::ReadOnly)
+    ));
 }
 
 // task definitions

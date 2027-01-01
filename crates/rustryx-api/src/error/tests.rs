@@ -107,6 +107,12 @@ async fn store_and_blob_errors_map_to_client_dependency_and_internal_classes() {
         (reply.status, reply.error_code().as_str()),
         (StatusCode::CONFLICT, "conflict")
     );
+    let reply = render(StoreError::Conflict("read only mode".into())).await;
+    assert_eq!(
+        (reply.status, reply.error_code().as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, "read_only_mode")
+    );
+    assert!(reply.header("retry-after").is_some());
     let reply = render(StoreError::Unavailable("pool timed out".into())).await;
     assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(reply.header("retry-after").is_some());

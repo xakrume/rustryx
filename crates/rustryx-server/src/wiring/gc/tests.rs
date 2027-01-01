@@ -440,6 +440,7 @@ fn starter(world: &World, audit: &MemAuditSink) -> GcStarter {
         clock: world.clock.clone(),
         min_age_secs: DAY,
         enabled: true,
+        config: world.store.clone(),
     }
 }
 

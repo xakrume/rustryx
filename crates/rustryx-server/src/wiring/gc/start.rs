@@ -20,7 +20,7 @@ use rustryx_core::error::DomainError;
 use rustryx_core::identity::Principal;
 use rustryx_core::ids::GcRunId;
 use rustryx_core::lifecycle::{DEFAULT_GC_WORKERS, GcOptions, GcRun};
-use rustryx_core::ports::{AuditSink, Clock, GcRunRepo, LockBackend};
+use rustryx_core::ports::{AuditSink, Clock, GcRunRepo, LockBackend, SystemConfigRepo};
 use rustryx_core::tasks::{TaskRunStatus, TaskTrigger};
 use serde::Deserialize;
 use serde_json::json;
@@ -72,9 +72,17 @@ pub struct GcStarter {
     pub min_age_secs: u64,
     /// `gc.enabled`. A scheduled run skips when this is false.
     pub enabled: bool,
+    /// `system.read_only`. A real run is refused while this is frozen.
+    pub config: Arc<dyn SystemConfigRepo>,
 }
 
 impl GcStarter {
+    async fn frozen(&self) -> Result<bool, ApiError> {
+        Ok(rustryx_api::read_only_state(self.config.as_ref())
+            .await?
+            .enabled)
+    }
+
     /// Starts a run and returns its row as stored. The run itself continues in a task.
     ///
     /// # Errors
@@ -82,6 +90,9 @@ impl GcStarter {
     /// run holds the lock, 503 when the lock backend is down, and store errors as mapped.
     pub async fn start(&self, principal: &Principal, body: &StartBody) -> Result<GcRun, ApiError> {
         let options = self.options(body)?;
+        if !options.dry_run && self.frozen().await? {
+            return Err(ApiError::unavailable("read_only_mode"));
+        }
         self.check_rate().await?;
         let lease = match self.locks.try_acquire(LOCK_KEY, self.lock_ttl).await {
             Ok(Some(lease)) => lease,
@@ -120,6 +131,14 @@ impl GcStarter {
     ) -> Result<rustryx_tasks::HandlerSuccess, anyhow::Error> {
         if !self.enabled {
             return Ok(rustryx_tasks::HandlerSuccess::skipped("gc disabled"));
+        }
+        if !dry_run
+            && rustryx_api::read_only_state(self.config.as_ref())
+                .await
+                .map_err(|error| anyhow::anyhow!("read only flag: {error}"))?
+                .enabled
+        {
+            return Ok(rustryx_tasks::HandlerSuccess::skipped("read_only"));
         }
         let lease = match self.locks.try_acquire(LOCK_KEY, self.lock_ttl).await {
             Ok(Some(lease)) => lease,

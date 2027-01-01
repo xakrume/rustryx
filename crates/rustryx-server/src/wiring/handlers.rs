@@ -132,6 +132,10 @@ impl TaskHandler for BlobGcHandler {
         BLOB_GC
     }
 
+    fn mutates_content(&self) -> bool {
+        true
+    }
+
     async fn run(&self, cx: &RunContext) -> Result<HandlerSuccess, HandlerError> {
         if cx.cancel.is_cancelled() {
             return Err(HandlerError::new("cancelled"));

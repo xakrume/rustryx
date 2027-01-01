@@ -114,7 +114,7 @@ tags:
   description: 'Append-only audit events: query with filters and NDJSON export.'
   x-milestone: UI-M1
 - name: System
-  description: Status checks, public info and a node local metrics summary.
+  description: Status checks, public info, a node local metrics summary and the write freeze.
   x-milestone: UI-M1
 - name: Dashboard
   description: Role aware landing page data in one call.
@@ -5027,6 +5027,75 @@ paths:
               schema: {$ref: '#/components/schemas/SystemStatus'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/v1/system/read-only:
+    get:
+      operationId: getSystemReadOnly
+      tags: [System]
+      summary: Read only mode
+      description: The write freeze stored in `system.read_only`. A missing row means writes are open. A value that
+        does not parse is reported as frozen. Needs `nx-admin`.
+      x-milestone: UI-M2
+      x-required-privilege: nx-admin
+      x-future-privilege: app.system.read
+      security:
+      - {sessionCookie: []}
+      - {apiToken: []}
+      - {keycloakToken: []}
+      responses:
+        '200':
+          description: Current freeze.
+          headers:
+            ETag: {$ref: '#/components/headers/ETagHeader'}
+            X-Request-Id: {$ref: '#/components/headers/RequestIdHeader'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SystemReadOnly'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+    put:
+      operationId: updateSystemReadOnly
+      tags: [System]
+      summary: Switch read only mode
+      description: Turns the write freeze on or off. A freeze needs a reason. Needs `If-Match` (412 when the object
+        changed, 428 without the header). The change is written to the audit log.
+      x-milestone: UI-M2
+      x-required-privilege: nx-admin
+      x-future-privilege: app.system.write
+      x-audit:
+        kind: settings_change
+        action: system.read_only
+      parameters:
+      - {$ref: '#/components/parameters/IfMatch'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SystemReadOnlyUpdate'}
+      security:
+      - {sessionCookie: [], csrfToken: []}
+      - {apiToken: []}
+      - {keycloakToken: []}
+      responses:
+        '200':
+          description: Freeze stored.
+          headers:
+            ETag: {$ref: '#/components/headers/ETagHeader'}
+            X-Request-Id: {$ref: '#/components/headers/RequestIdHeader'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SystemReadOnly'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '412': {$ref: '#/components/responses/PreconditionFailed'}
+        '428': {$ref: '#/components/responses/PreconditionRequired'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
@@ -16145,6 +16214,34 @@ components:
         fix_hint: Disable anonymous access unless public read is intended.
         since: null
         link: /admin/anonymous
+    SystemReadOnly:
+      type: object
+      description: The write freeze. `revision` is the `system_config` revision and the `ETag` of this object.
+      properties:
+        enabled:
+          type: boolean
+        reason:
+          type: string
+        set_by:
+          type: [string, 'null']
+          format: uuid
+        set_at:
+          type: [string, 'null']
+          format: date-time
+        revision:
+          type: integer
+          format: int64
+      required: [enabled, reason, set_by, set_at, revision]
+    SystemReadOnlyUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+        reason:
+          type: string
+          maxLength: 500
+      required: [enabled, reason]
     SystemStatus:
       type: object
       description: System status for administrators.

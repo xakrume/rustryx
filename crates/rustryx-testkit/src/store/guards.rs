@@ -22,15 +22,15 @@ use super::state::State;
 pub(crate) const READ_ONLY_KEY: &str = "system.read_only";
 
 impl State {
-    /// `rx_assert_writable()`: true while `system.read_only` has `enabled = true`. A row that
-    /// does not parse counts as off, like a missing row (the database function reads the
-    /// `enabled` member and nothing else).
+    /// `rx_assert_writable()`: true while `system.read_only` is frozen. A missing row means
+    /// writes are open. A value that does not parse counts as frozen, the same rule as
+    /// `rustryx-api/src/read_only.rs`.
     pub(crate) fn is_read_only(&self) -> bool {
-        self.config
-            .get(READ_ONLY_KEY)
-            .and_then(|row| row.value.get("enabled"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
+        let Some(row) = self.config.get(READ_ONLY_KEY) else {
+            return false;
+        };
+        serde_json::from_value::<rustryx_core::settings::ReadOnlyState>(row.value.clone())
+            .map_or(true, |state| state.enabled)
     }
 
     /// `RX007`.
