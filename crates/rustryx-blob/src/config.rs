@@ -100,6 +100,14 @@ const fn default_min_free_percent() -> u8 {
 }
 
 impl LocalConfig {
+    /// Reads and checks the `config` of a local `BlobStoreDef`, with the defaults applied. The
+    /// registry opens stores from this, so an error here means the store takes no writes.
+    pub fn from_definition(config: &serde_json::Value) -> Result<Self, BuildError> {
+        let parsed: Self = parse_config("local", config)?;
+        parsed.validate()?;
+        Ok(parsed)
+    }
+
     pub(crate) fn validate(&self) -> Result<(), BuildError> {
         if !self.path.is_absolute() {
             return Err(BuildError::Invalid(

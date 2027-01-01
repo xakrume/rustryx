@@ -1,5 +1,7 @@
 //! The handlers of `/api/v1/blob-stores`.
 
+use std::sync::Arc;
+
 use axum::Json;
 use axum::extract::State;
 use axum::http::header::ETAG;
@@ -9,7 +11,7 @@ use http::HeaderMap;
 use rustryx_api::{
     AdminGrant, ApiError, ApiJson, ApiPath, ApiQuery, Authorized, Requires, RouteSet,
 };
-use rustryx_blob::DiskProbe;
+use rustryx_blob::{DiskUsage, LocalConfig};
 use rustryx_core::error::StoreError;
 use rustryx_core::ids::BlobStoreId;
 use rustryx_core::model::{BlobStoreDef, BlobStoreKind, Repository};
@@ -459,12 +461,12 @@ async fn store_usage(
     let used_bytes = blobs.used_bytes_by_store(store.id).await.ok()?;
     // A failed count is no usage at all: zero would read as an empty store.
     let blob_count = blobs.count_by_store(store.id).await.ok()?;
-    let disk = local_disk(store).await;
+    let disk = local_disk(api, store).await;
     Some(StoreUsage {
         used_bytes,
         blob_count,
         available_bytes: available_bytes(
-            disk.map(|disk| disk.free_bytes),
+            disk.map(|disk| writable_bytes(store, disk)),
             store.quota_bytes,
             used_bytes,
         ),
@@ -473,27 +475,33 @@ async fn store_usage(
     })
 }
 
-/// What a write may still take: the free space of the disk or the room left in the quota,
-/// whichever is smaller. `None` when neither is known.
-fn available_bytes(disk_free: Option<u64>, quota: Option<u64>, used: u64) -> Option<u64> {
+/// What a write may still take: the free space of the disk above the reserve or the room left in
+/// the quota, whichever is smaller. `None` when neither is known.
+fn available_bytes(disk_writable: Option<u64>, quota: Option<u64>, used: u64) -> Option<u64> {
     let quota_room = quota.map(|quota| quota.saturating_sub(used));
-    match (disk_free, quota_room) {
+    match (disk_writable, quota_room) {
         (Some(disk), Some(room)) => Some(disk.min(room)),
         (disk, room) => disk.or(room),
     }
 }
 
-async fn local_disk(store: &BlobStoreDef) -> Option<rustryx_blob::DiskUsage> {
+/// The free space of `disk` above the `min_free_percent` reserve of `store`, as the write path
+/// counts it. A definition the registry refuses to open takes no writes, so it has none.
+fn writable_bytes(store: &BlobStoreDef, disk: DiskUsage) -> u64 {
+    LocalConfig::from_definition(&store.config)
+        .map_or(0, |config| disk.writable_bytes(config.min_free_percent))
+}
+
+async fn local_disk(api: &RepoApi, store: &BlobStoreDef) -> Option<DiskUsage> {
     if store.kind != BlobStoreKind::Local {
         return None;
     }
     let path = store.config.get("path")?.as_str()?.to_owned();
-    tokio::task::spawn_blocking(move || {
-        rustryx_blob::StatvfsProbe.usage(std::path::Path::new(&path))
-    })
-    .await
-    .ok()?
-    .ok()
+    let probe = Arc::clone(&api.disk_probe);
+    tokio::task::spawn_blocking(move || probe.usage(std::path::Path::new(&path)))
+        .await
+        .ok()?
+        .ok()
 }
 
 fn store_matches(store: &BlobStoreDef, query: &ListQuery) -> bool {

@@ -35,7 +35,7 @@ pub struct BlobStoreDef {
     /// Kind specific settings (path, bucket, endpoint, ...). Secrets are not stored here, only
     /// references to them.
     pub config: serde_json::Value,
-    /// Optional hard size limit in bytes.
+    /// Optional write limit in bytes.
     pub quota_bytes: Option<u64>,
     /// Alert only quota.
     #[serde(default)]
@@ -58,7 +58,7 @@ fn first_version() -> i64 {
 }
 
 impl BlobStoreDef {
-    /// A store at version 1, without hard quota, soft quota or group configuration.
+    /// A store at version 1, without store quota, soft quota or group configuration.
     #[must_use]
     pub fn new(
         id: BlobStoreId,

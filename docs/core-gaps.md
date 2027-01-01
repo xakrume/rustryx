@@ -23,7 +23,7 @@ number.
 | - | Content events go to a no-op, and nothing reads the outbox | `crates/rustryx-server/src/wiring/formats.rs`, `crates/rustryx-db/src/outbox.rs` | #84 |
 | - | `can_see_repository` takes a name and a format only, so it knows neither the anonymous flag of the repository nor a role in its project | `crates/rustryx-core/src/ports/auth.rs` | #96 |
 | - | There is no `SECURITY.md` | repository root | #81 |
-| - | The blob store port refuses a soft quota | `crates/rustryx-db/src/repos/blob_store.rs` | #5 |
+| - | The blob store port refuses the separate alert-only threshold | `crates/rustryx-db/src/repos/blob_store.rs` | BLOB-12 |
 | - | Two series that the dashboard queries are not exported: `redis_requests_total` and `tokio_blocking_queue_depth`. The stale job alert expects the tasks `cleanup` and `audit_rotation`, which no code reports | `crates/rustryx-observability/src/names.rs`, `deploy/monitoring/rustryx-alerts.yaml`, [slo.md](slo.md) | #78 |
 
 ## Open, no issue

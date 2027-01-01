@@ -104,8 +104,7 @@ async fn build_parts(
 ) -> Result<Built, BuildError> {
     let store: Arc<dyn BlobStore> = match def.kind {
         BlobStoreKind::Local => {
-            let config: LocalConfig = parse_config("local", &def.config)?;
-            config.validate()?;
+            let config = LocalConfig::from_definition(&def.config)?;
             let options = LocalOptions::new(def.name.clone())
                 .with_disk_floor(Arc::clone(probe), config.min_free_percent);
             let store = LocalBlobStore::open_with(&config.path, options)

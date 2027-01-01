@@ -92,7 +92,7 @@ fn a_development_node_with_one_store_warns_about_the_key_and_shows_the_rest() {
     );
     assert!(checks[1].get("key").is_none());
     assert_eq!(checks[2]["status"], "ok");
-    assert_eq!(checks[3]["message"], "default has no hard quota.");
+    assert_eq!(checks[3]["message"], "default has no quota.");
     assert_eq!(checks[4]["message"], "No tasks are scheduled.");
     assert_eq!(checks[5]["status"], "ok");
 }

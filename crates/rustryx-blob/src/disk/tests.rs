@@ -37,6 +37,42 @@ fn the_floor_is_inclusive_and_never_trips_without_a_size() {
 }
 
 #[test]
+fn writable_bytes_leave_the_reserve_rounded_up() {
+    assert_eq!(usage(1000, 300).writable_bytes(10), 200);
+    assert_eq!(usage(1001, 300).writable_bytes(10), 199, "reserve is 101");
+    assert_eq!(usage(1000, 101).writable_bytes(10), 1);
+    assert_eq!(usage(1000, 100).writable_bytes(10), 0, "at the floor");
+    assert_eq!(usage(1000, 99).writable_bytes(10), 0, "below the floor");
+    assert_eq!(usage(1000, 300).writable_bytes(0), 300, "no floor");
+    assert_eq!(usage(0, 300).writable_bytes(10), 300, "unknown size");
+    assert_eq!(
+        usage(u64::MAX, u64::MAX).writable_bytes(90),
+        u64::MAX / 10,
+        "no wrap"
+    );
+}
+
+#[test]
+fn the_guard_accepts_exactly_the_writable_bytes() {
+    for total in [1, 99, 100, 101, 1000, 1001, 1_000_003, u64::MAX] {
+        for percent in [1, 10, 33, 90] {
+            for free in [total, total - total / 20, total / 2, total / 10] {
+                let disk = usage(total, free);
+                let guard = DiskGuard::new(percent);
+                guard.record(disk);
+                let writable = disk.writable_bytes(percent);
+                let case = format!("total {total}, free {free}, {percent}%");
+                assert!(
+                    guard.check(writable).is_ok() || disk.below_floor(free, percent),
+                    "{case}"
+                );
+                assert!(guard.check(writable + 1).is_err(), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_statvfs_probe_reads_a_real_file_system() {
     let dir = tempfile::tempdir().unwrap();
     let usage = StatvfsProbe.usage(dir.path()).unwrap();

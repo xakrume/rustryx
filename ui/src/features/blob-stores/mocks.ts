@@ -207,9 +207,27 @@ const find = (name: string) => state.find((s) => s.view.name === name)
 
 const notFound = () => problem(404, 'blob_store_not_found', 'Blob store not found')
 
+function measuredUsage(store: BlobStoreView) {
+  const stats = store.usage
+  if (stats === null) return null
+  const floor = store.config.min_free_percent
+  const total = stats.total_bytes
+  const disk =
+    total === null
+      ? null
+      : total - Math.ceil((total * (typeof floor === 'number' ? floor : 10)) / 100)
+  const quota = store.quota_bytes
+  const limit = disk === null ? quota : quota === null ? disk : Math.min(disk, quota)
+  return {
+    ...stats,
+    available_bytes: limit === null ? null : Math.max(0, limit - stats.used_bytes),
+  }
+}
+
 /** The wire form: `usage.history` is the optional trend the dashboard widget uses when present. */
 function present(record: StoreRecord): BlobStoreView {
-  const { view: v, history } = record
+  const { history } = record
+  const v = { ...record.view, usage: measuredUsage(record.view) }
   if (v.usage === null || history.length === 0) return v
   const points = history.map((used_bytes, i) => ({
     at: hoursAgo((history.length - 1 - i) * 24),
@@ -321,7 +339,7 @@ export const handlers: HttpHandler[] = [
       history: [],
     }
     state = [...state, record]
-    return json(record.view, {
+    return json(present(record), {
       status: 201,
       headers: {
         ETag: etagOf(KIND, record.view.name, 1),
@@ -411,7 +429,7 @@ export const handlers: HttpHandler[] = [
         retryAfterSecs: 5,
       })
     }
-    return json({ ...record.view.usage, as_of: secondsAgo(1) })
+    return json({ ...measuredUsage(record.view), as_of: secondsAgo(1) })
   }),
 
   http.post(`${API}/blob-stores/:name/actions/test-connection`, async ({ request, params }) => {
