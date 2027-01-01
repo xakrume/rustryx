@@ -1,9 +1,13 @@
 //! Tests of the group to role mapping, with emphasis on what must never be granted.
 
+use std::sync::atomic::AtomicBool;
+
+use async_trait::async_trait;
 use proptest::prelude::*;
 use rustryx_core::identity::{IdpGroupMapping, ROLE_NX_DEVELOPER, Role};
 use rustryx_core::ids::{IdpGroupMappingId, RoleId};
 use rustryx_testkit::MemStore;
+use tokio::sync::Notify;
 
 use super::*;
 
@@ -572,4 +576,74 @@ proptest! {
             Ok(())
         })?;
     }
+}
+
+/// The mapping table, whose first read waits until the test lets it go.
+struct HeldMappings {
+    store: MemStore,
+    armed: AtomicBool,
+    read: Notify,
+    release: Notify,
+}
+
+#[async_trait]
+impl IdpMappingRepo for HeldMappings {
+    async fn list(&self, provider: IdpProvider) -> Result<Vec<IdpGroupMapping>, StoreError> {
+        let rows = IdpMappingRepo::list(&self.store, provider).await;
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.read.notify_one();
+            self.release.notified().await;
+        }
+        rows
+    }
+
+    async fn upsert(&self, mapping: &IdpGroupMapping) -> Result<(), StoreError> {
+        IdpMappingRepo::upsert(&self.store, mapping).await
+    }
+
+    async fn delete(&self, id: IdpGroupMappingId) -> Result<(), StoreError> {
+        IdpMappingRepo::delete(&self.store, id).await
+    }
+}
+
+#[tokio::test]
+async fn must_not_keep_a_table_read_before_the_mapping_was_deleted() {
+    const GROUP: &str = "/rustryx/readers";
+    let store = MemStore::with_builtin_roles();
+    let readers = add_role(&store, "readers").await;
+    map_group(&store, IdpProvider::Oidc, GROUP, &readers, 10).await;
+    let held = Arc::new(HeldMappings {
+        store: store.clone(),
+        armed: AtomicBool::new(true),
+        read: Notify::new(),
+        release: Notify::new(),
+    });
+    let mapper = Arc::new(RoleMapper::new(
+        held.clone(),
+        Arc::new(store.clone()),
+        config(),
+    ));
+
+    let request = tokio::spawn({
+        let mapper = Arc::clone(&mapper);
+        async move {
+            mapper
+                .map_groups(IdpProvider::Oidc, &groups(&[GROUP]))
+                .await
+        }
+    });
+    held.read.notified().await;
+    let rows = IdpMappingRepo::list(&store, IdpProvider::Oidc)
+        .await
+        .unwrap();
+    IdpMappingRepo::delete(&store, rows[0].id).await.unwrap();
+    mapper.invalidate();
+    held.release.notify_one();
+    request.await.unwrap().unwrap();
+
+    let next = mapper
+        .map_groups(IdpProvider::Oidc, &groups(&[GROUP]))
+        .await
+        .unwrap();
+    assert_eq!(next, MappingOutcome::Denied);
 }

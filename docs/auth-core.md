@@ -331,6 +331,11 @@ build it at startup.
 `min(principal.expires_at, 5 minutes, group confirmation + 5 minutes)`, dropped on invalidation
 events. A principal whose credential carries no expiry is not cached. `ryx_*` tokens are not cached: a
 leaked token must die on the next request after revocation, and the lookup is one indexed read.
+An invalidation also covers a request that is still being authenticated: each entry carries the moment
+its authentication started and is not served once a newer drop of that account, or of everybody, was
+recorded (`chain/drops.rs`). The check is made when an entry is read, because an authentication may be
+cancelled at any await. The group mapping tables follow the same rule by a version in their cache key.
+Tests: `chain/tests_races.rs`.
 
 **ADR-2. Group snapshot in the session token.** A UI request carries no Keycloak access
 token, and persisted rows grant nothing, so the internal JWT carries the groups the login
