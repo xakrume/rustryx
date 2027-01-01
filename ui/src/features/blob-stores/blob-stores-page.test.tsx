@@ -47,13 +47,14 @@ describe('blob store list', () => {
     expect(within(figure).getByRole('button', { name: 'Show data table' })).toBeInTheDocument()
   })
 
-  it('must_not_block_with_text_when_a_store_is_over_its_soft_quota', async () => {
-    renderApp('/admin/blob-stores', { user: 'admin' })
-    const table = await screen.findByRole('region', { name: 'Blob stores' })
-    await within(table).findByText('Over soft quota')
-    // The quota is soft: the page never says writes are refused.
-    expect(screen.queryByText(/writes are (refused|blocked)/i)).not.toBeInTheDocument()
-    expect(screen.queryByText(/blocked/i)).not.toBeInTheDocument()
+  it('says on the page of a store that its quota stops writes and not reads', async () => {
+    renderApp('/admin/blob-stores/fast-ssd', { user: 'admin' })
+    expect(
+      await screen.findByText(
+        'When the quota is reached, new writes are refused. Stored content can still be read.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/never block/i)).not.toBeInTheDocument()
   })
 
   it('filters by kind from the address bar', async () => {

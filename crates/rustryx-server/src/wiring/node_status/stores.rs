@@ -16,7 +16,7 @@ pub struct StoreFacts {
     pub name: String,
     /// What the store answered to its check.
     pub health: StoreReport,
-    /// Hard quota, when one is set.
+    /// Store quota, when one is set.
     pub quota_bytes: Option<u64>,
     /// Blobs in the metadata catalog. `None` when the count could not be read.
     pub blob_count: Option<u64>,
@@ -125,7 +125,7 @@ fn names_in(stores: &[StoreFacts], state: StoreState) -> String {
         .join(", ")
 }
 
-/// Catalogued bytes against the hard quotas.
+/// Catalogued bytes against the store quotas.
 pub(super) fn quota(stores: Option<&[StoreFacts]>) -> Value {
     let Some(stores) = stores else {
         return check(
@@ -144,7 +144,7 @@ pub(super) fn quota(stores: Option<&[StoreFacts]>) -> Value {
             "Blob store quota",
             "ok",
             "info",
-            "No blob store has a hard quota.",
+            "No blob store has a quota.",
             None,
             STORES_PAGE,
         );
@@ -157,8 +157,8 @@ pub(super) fn quota(stores: Option<&[StoreFacts]>) -> Value {
             .count();
         let (status, message) = if limited == 0 {
             let message = match stores {
-                [store] => format!("{} has no hard quota.", store.name),
-                _ => "No blob store has a hard quota.".to_owned(),
+                [store] => format!("{} has no quota.", store.name),
+                _ => "No blob store has a quota.".to_owned(),
             };
             ("ok", message)
         } else if limited == 1 {
@@ -168,12 +168,12 @@ pub(super) fn quota(stores: Option<&[StoreFacts]>) -> Value {
                 .map_or("A store", |store| store.name.as_str());
             (
                 "unknown",
-                format!("{name} has a hard quota. Usage has not been measured."),
+                format!("{name} has a quota. Usage has not been measured."),
             )
         } else {
             (
                 "unknown",
-                format!("{limited} stores have a hard quota. Usage has not been measured."),
+                format!("{limited} stores have a quota. Usage has not been measured."),
             )
         };
         return check(
@@ -186,17 +186,20 @@ pub(super) fn quota(stores: Option<&[StoreFacts]>) -> Value {
             STORES_PAGE,
         );
     }
-    let over = stores.iter().any(|store| {
-        matches!((store.used_bytes, store.quota_bytes), (Some(used), Some(limit)) if used > limit)
+    // At the limit the store already refuses uploads that need additional space, so that is not healthy either.
+    let full = stores.iter().any(|store| {
+        matches!((store.used_bytes, store.quota_bytes), (Some(used), Some(limit)) if used >= limit)
     });
     let message = stores.iter().map(quota_line).collect::<Vec<_>>().join(" ");
     check(
         "blob_store_quota",
         "Blob store quota",
-        if over { "warning" } else { "ok" },
-        if over { "warning" } else { "info" },
+        if full { "warning" } else { "ok" },
+        if full { "warning" } else { "info" },
         message,
-        over.then_some("Catalogued bytes are above a store quota. Reads are still served."),
+        full.then_some(
+            "A store has reached its quota. Writes to it are refused, reads are still served.",
+        ),
         STORES_PAGE,
     )
 }
@@ -213,7 +216,7 @@ fn quota_line(store: &StoreFacts) -> String {
             )
         }
         None => format!(
-            "{name}: {blobs} blobs, {used} bytes used. No hard quota.",
+            "{name}: {blobs} blobs, {used} bytes used. No quota.",
             name = store.name
         ),
     }

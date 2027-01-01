@@ -129,6 +129,13 @@ How it holds:
   line per failure episode); one that never worked leaves the floor open. A guard that
   cannot see must not block a store whose reads and writes otherwise work. The
   `blob_store_free_bytes` series going stale is the signal.
+- **The usage API reports the same floor.** `available_bytes` of a local store is
+  `DiskUsage::writable_bytes(min_free_percent)`: the free space minus the reserve, which is
+  rounded up to a whole byte, as the guard does. It is zero at the floor and below it, and
+  the room left in `quota_bytes` when that is smaller. It is read from the disk at the time of
+  the request, so it can differ from the sample of the guard for one interval. A definition
+  that cannot be opened has zero available. `total_bytes` and the `blob_store_*_bytes` gauges
+  are raw disk numbers without the reserve.
 - **A full disk that arrives anyway** (`ENOSPC`, `EDQUOT` from any write, flush, fsync,
   rename or `create_dir_all`) is `InsufficientStorage` too, not an opaque backend failure.
 
@@ -353,7 +360,8 @@ if let Err(over) = check_quota_after_write(commit.size_bytes, used_before, def.q
 }
 ```
 
-The quota is a soft ceiling: two concurrent uploads can both pass the pre-check. Reaching
+`quota_bytes` is the soft quota of the store: it stops writes (507 `quota_exceeded`) and never
+reads. It is a soft ceiling: two concurrent uploads can both pass the pre-check. Reaching
 the quota exactly is allowed; without a declared size only an already full store is
 rejected before the write.
 

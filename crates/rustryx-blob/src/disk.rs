@@ -53,7 +53,23 @@ impl DiskUsage {
     /// never below: there is nothing to compare against.
     #[must_use]
     pub fn below_floor(&self, free_bytes: u64, percent: u8) -> bool {
-        u128::from(free_bytes) * 100 < u128::from(self.total_bytes) * u128::from(percent)
+        u128::from(free_bytes) < self.floor_bytes(percent)
+    }
+
+    /// Bytes a write may still take before the write floor of `percent` refuses it: the free
+    /// space without the reserve. Zero at the floor and below it. With a floor of zero, or an
+    /// unknown size, it is all of `free_bytes`.
+    #[must_use]
+    pub fn writable_bytes(&self, percent: u8) -> u64 {
+        let writable = u128::from(self.free_bytes).saturating_sub(self.floor_bytes(percent));
+        // Never more than `free_bytes`, so the conversion cannot fail.
+        u64::try_from(writable).unwrap_or(self.free_bytes)
+    }
+
+    /// The least free space that is not below `percent` of the file system. Rounded up: a
+    /// fraction of a byte over the percentage still has to stay free.
+    fn floor_bytes(self, percent: u8) -> u128 {
+        (u128::from(self.total_bytes) * u128::from(percent)).div_ceil(100)
     }
 }
 

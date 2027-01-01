@@ -55,7 +55,7 @@ export const blobStoresMessages = {
     over: 'Over soft quota',
     none: 'No quota',
     softNote:
-      'The quota is soft: passing it raises status checks and alerts, writes are never blocked.',
+      'When the quota is reached, new writes are refused. Stored content can still be read.',
   },
   health: {
     ok: 'Healthy',
@@ -100,7 +100,7 @@ export const blobStoresMessages = {
     partSizeHelper: 'Between 5 and 1024. Larger parts mean fewer requests for big uploads.',
     quota: 'Soft quota (GiB)',
     quotaHelper:
-      'Raises status checks and alerts when used space passes it. It never blocks writes. Leave empty for no quota.',
+      'Writes that do not fit are refused, reads keep working. Leave empty for no quota.',
   },
   credentials: {
     legend: 'S3 credentials',

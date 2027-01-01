@@ -17,6 +17,7 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use rustryx_api::{
     ApiError, ApiPath, ApiQuery, RateLimiter, RequestPrincipal, Requires, RouteModule, RouteSet,
 };
+use rustryx_blob::{DiskProbe, StatvfsProbe};
 use rustryx_core::identity::Principal;
 use rustryx_core::model::{RepoFormat, RepoType, Repository};
 use rustryx_core::names::RepoName;
@@ -104,6 +105,7 @@ impl RepositoriesModule {
                 references: References::default(),
                 scans: None,
                 blobs: None,
+                disk_probe: Arc::new(StatvfsProbe),
                 components: None,
                 store_health: None,
                 upstreams: None,
@@ -126,6 +128,15 @@ impl RepositoriesModule {
     #[must_use]
     pub fn with_blobs(mut self, blobs: Arc<dyn BlobRepo>) -> Self {
         self.state.blobs = Some(blobs);
+        self
+    }
+
+    /// Replaces `statvfs` as the source of the disk numbers, so that a test does not depend on
+    /// how full the disk of the machine is.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_disk_probe(mut self, probe: Arc<dyn DiskProbe>) -> Self {
+        self.state.disk_probe = probe;
         self
     }
 
@@ -233,6 +244,8 @@ struct RepoApi {
     references: References,
     scans: Option<Arc<dyn ScanRepo>>,
     blobs: Option<Arc<dyn BlobRepo>>,
+    /// Reads the capacity of the disk under a local blob store.
+    disk_probe: Arc<dyn DiskProbe>,
     components: Option<Arc<dyn ComponentRepo>>,
     store_health: Option<Arc<StoreHealth>>,
     upstreams: Option<Arc<dyn Upstreams>>,
@@ -408,6 +421,8 @@ mod sight_tests;
 mod store_filter_tests;
 #[cfg(test)]
 mod store_health_tests;
+#[cfg(test)]
+mod store_usage_tests;
 #[cfg(test)]
 mod view_tests;
 #[cfg(test)]

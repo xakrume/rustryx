@@ -92,7 +92,7 @@ fn a_development_node_with_one_store_warns_about_the_key_and_shows_the_rest() {
     );
     assert!(checks[1].get("key").is_none());
     assert_eq!(checks[2]["status"], "ok");
-    assert_eq!(checks[3]["message"], "default has no hard quota.");
+    assert_eq!(checks[3]["message"], "default has no quota.");
     assert_eq!(checks[4]["message"], "No tasks are scheduled.");
     assert_eq!(checks[5]["status"], "ok");
 }
@@ -222,6 +222,27 @@ fn catalogued_bytes_over_the_store_quota_warn_and_do_not_stop_reads() {
         "default: 2 blobs, 25 bytes used, 0 bytes free of 10."
     );
     assert!(quota["status"] != "error");
+}
+
+/// Writes stop at the limit, so the usage seldom gets above it.
+#[test]
+fn a_store_exactly_at_its_quota_warns_and_one_byte_below_does_not() {
+    for (used, expected) in [(9, "ok"), (10, "warning")] {
+        let stores = [StoreFacts {
+            quota_bytes: Some(10),
+            blob_count: Some(1),
+            used_bytes: Some(used),
+            ..store("default", StoreState::Ok)
+        }];
+        let body = document(facts(&stores, idle(), &open(), true));
+        let quota = body["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .find(|check| check["id"] == "blob_store_quota")
+            .expect("quota");
+        assert_eq!(quota["status"], expected, "{used} bytes used");
+    }
 }
 
 /// The health check, the overall status and the advisory for stores in these states.

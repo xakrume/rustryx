@@ -6713,13 +6713,13 @@ export interface components {
             id: string;
             name: string;
             kind: components["schemas"]["BlobStoreKind"];
-            /** @description Kind specific, non secret settings. Local: `path`. S3: `endpoint`, `bucket`, `region`, `key_prefix`, `path_style`, `part_size_mb`. */
+            /** @description Kind specific, non secret settings. Local: `path`, `min_free_percent` (0 to 90, default 10: writes that would leave less of the disk free are refused with 507, 0 switches this off). S3: `endpoint`, `bucket`, `region`, `key_prefix`, `path_style`, `part_size_mb`. */
             config: {
                 [key: string]: unknown;
             };
             /**
              * Format: int64
-             * @description Soft limit: raises status checks and alerts, never blocks writes (hard limits are project quotas, UI-M2).
+             * @description Soft quota of the store. A write that does not fit is refused with 507 `quota_exceeded`, reads are still served. Concurrent uploads may pass it by their combined size. Null: no quota.
              */
             quota_bytes: number | null;
             /** Format: date-time */
@@ -6742,10 +6742,13 @@ export interface components {
             blob_count: number;
             /**
              * Format: int64
-             * @description Free space where the backend can tell (local filesystem, S3 with quota)
+             * @description Bytes a write may still take: the free space of the disk above the `min_free_percent` reserve (local stores, 10 percent of the disk by default) or the room left in `quota_bytes`, whichever is smaller. Zero when the free space is at or below the reserve. Null when neither is known (S3 without a quota).
              */
             available_bytes: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Size of the disk of a local store, with the reserve included. Null for other stores.
+             */
             total_bytes: number | null;
             /** Format: date-time */
             as_of: string;

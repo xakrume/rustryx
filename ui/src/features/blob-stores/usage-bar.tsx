@@ -54,8 +54,8 @@ export interface UsageBarProps {
 /**
  * Used space against the soft quota, or against the disk when the store has no quota. The bar
  * is a `meter` with a text value; the numbers and the quota badge say the same in words, so the
- * fill color is a third cue. Passing the soft quota is amber and never blocking text: the
- * quota only raises alerts (contract: `quota_bytes` is soft).
+ * fill color is a third cue. Reaching the soft quota is amber and not an error: the store
+ * refuses writes and still serves reads (contract: `quota_bytes`).
  */
 export function UsageBar({ view, className }: UsageBarProps) {
   const display = usageDisplay(view)

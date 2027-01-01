@@ -2333,7 +2333,7 @@ pub struct ImmutabilityRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SoftQuotaKind { MaxUsed, MinFree }
-/// Alert only quota of a blob store (`BLOB-12`). The hard limit stays `BlobStoreDef.quota_bytes`.
+/// Alert only quota of a blob store (`BLOB-12`). The write limit stays `BlobStoreDef.quota_bytes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoftQuota { pub kind: SoftQuotaKind, pub bytes: u64 }
 

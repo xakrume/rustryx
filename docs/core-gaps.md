@@ -23,7 +23,7 @@ number.
 | - | Content events go to a no-op, and nothing reads the outbox | `crates/rustryx-server/src/wiring/formats.rs`, `crates/rustryx-db/src/outbox.rs` | #84 |
 | - | `can_see_repository` takes a name and a format only, so it knows neither the anonymous flag of the repository nor a role in its project | `crates/rustryx-core/src/ports/auth.rs` | #96 |
 | - | There is no `SECURITY.md` | repository root | #81 |
-| - | The blob store port refuses a soft quota | `crates/rustryx-db/src/repos/blob_store.rs` | #5 |
+| - | The blob store port refuses the separate alert-only threshold | `crates/rustryx-db/src/repos/blob_store.rs` | BLOB-12 |
 | - | Two series that the dashboard queries are not exported: `redis_requests_total` and `tokio_blocking_queue_depth`. The stale job alert expects the tasks `cleanup` and `audit_rotation`, which no code reports | `crates/rustryx-observability/src/names.rs`, `deploy/monitoring/rustryx-alerts.yaml`, [slo.md](slo.md) | #78 |
 
 ## Open, no issue
@@ -40,7 +40,7 @@ number.
 | - | Downloads are never redirected to a presigned URL, although the S3 store can sign one | `crates/rustryx-blob/src/s3/mod.rs` |
 | - | The LDAP client has no paged search, follows no referrals and takes one server URL, so there is no failover | `crates/rustryx-auth/src/ldap/config.rs` |
 | - | The structured group settings of a blob store have no column; a definition that carries them is refused | `crates/rustryx-db/src/repos/blob_store.rs` |
-| - | Free and total size of a blob store are read for local stores only; an S3 store reports neither | `crates/rustryx-server/src/wiring/repositories.rs` (`local_disk`) |
+| - | The size of the disk is read for local stores only; an S3 store reports the room in its quota as available, nothing without a quota, and never a total | `crates/rustryx-server/src/wiring/repositories/stores.rs` (`local_disk`) |
 | - | An upload refused by the write policy or a taken path is counted, not audited (deliberate, see the comment) | `crates/rustryx-format-core/src/hosted/upload.rs` |
 | - | No setting caps concurrent downloads; the in-flight limit covers requests | `crates/rustryx-config/src/schema/limits.rs` |
 | - | The LDAP filter builder has no fuzz target; only the Maven, pub and raw formats have fuzz crates | `crates/rustryx-auth/src/ldap` |

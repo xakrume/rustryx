@@ -34,7 +34,7 @@ use http::Method;
 use rustryx_core::error::{BlobError, PolicyViolation};
 use rustryx_core::ids::{ImmutabilityRuleId, RepositoryId};
 use rustryx_core::model::{RepoFormat, RepoType, Repository, WritePolicy};
-use rustryx_core::ports::AssetRepo;
+use rustryx_core::ports::{AssetRepo, BlobStoreRepo};
 use rustryx_format_core::{
     ChunkedSession, ExpectedChecksum, FormatContext, FormatError, HashAlgo, Limits, NormalizedPath,
     UploadSpec,
@@ -257,6 +257,32 @@ async fn must_not_stage_a_chunk_over_the_blob_limit() {
         8,
         "nothing of the refused chunk was staged"
     );
+}
+
+#[tokio::test]
+async fn must_not_stage_a_chunk_over_the_blob_store_quota() {
+    let f = fixture().await;
+    let found = BlobStoreRepo::get(&f.world.store, fixtures::BLOB_STORE_ID).await;
+    let mut definition = found.unwrap().unwrap();
+    definition.quota_bytes = Some(10);
+    BlobStoreRepo::update(&f.world.store, &definition, definition.version)
+        .await
+        .unwrap();
+    let cx = f.cx();
+    let session = cx.hosted().begin_chunked().await.unwrap();
+    cx.hosted()
+        .append_chunk(&session, 0, Fixture::body(b"12345678"), None)
+        .await
+        .unwrap();
+    for declared in [None, Some(5)] {
+        let error = cx
+            .hosted()
+            .append_chunk(&session, 8, Fixture::body(b"abcde"), declared)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, FormatError::QuotaExceeded), "{error:?}");
+    }
+    assert_eq!(cx.hosted().chunked_length(&session).await.unwrap(), 8);
 }
 
 #[tokio::test]
