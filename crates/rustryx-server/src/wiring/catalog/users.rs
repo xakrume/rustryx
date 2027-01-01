@@ -37,7 +37,8 @@ use super::{CatalogApi, source_name};
 use crate::wiring::if_match;
 use crate::wiring::mutation_audit::{AuditedCaller, Change};
 
-mod input;
+// The helpers that read a body field by field also read the bodies of roles and privileges.
+pub(super) mod input;
 mod list;
 mod password;
 mod view;

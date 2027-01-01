@@ -373,7 +373,7 @@ export interface paths {
          * List users
          * @description Keyset paginated. Filters combine with AND and apply before the page is cut. A page token belongs to the sort it was issued for: with another `sort` it is refused with 400 `invalid_page_token`. An unknown `sort` is 400 `unsupported_sort`.
          *
-         *     `q` is a prefix of the username, the e-mail address or the display name, compared without regard to case. `role` is the name of a role the account holds, whatever the origin of the row.
+         *     `q` is a prefix of the username, the e-mail address or the display name, compared without regard to case. `role` is the name of a role the account holds, whatever the origin of the row. An empty `q` is 400 `invalid_query`.
          */
         get: operations["listUsers"];
         put?: never;
@@ -495,13 +495,19 @@ export interface paths {
         };
         /**
          * List privileges
-         * @description The set is small and returned in one page (`next` is null). `limit` and `after` are accepted for uniformity.
+         * @description Keyset paginated, ordered by name (the order of its bytes, so capitals come first). Filters combine with AND and apply before the page is cut.
+         *
+         *     `q` is a prefix of the name, compared without regard to case. `repository` is compared with the repository a grant names, as it is stored: `*` selects the grants on every repository, not every grant. An empty `q` or `repository` is 400 `invalid_query`.
          */
         get: operations["listPrivileges"];
         put?: never;
         /**
          * Create a privilege
          * @description Create a privilege. Needs `nx-admin`. Audited as `privilege.create` (`rbac_change`).
+         *
+         *     400 `invalid_input` with a field error for a grant of type `admin` (`/grant/type`, `not_creatable`) and for a selector that does not exist (`/grant/selector_id`, `unknown`). The repository a grant names need not exist yet.
+         *
+         *     409 `already_exists` for a name another privilege has. Names are compared as they are written.
          */
         post: operations["createPrivilege"];
         delete?: never;
@@ -526,13 +532,15 @@ export interface paths {
          * Replace a privilege
          * @description Replace a privilege. Needs `nx-admin`. Audited as `privilege.update` (`rbac_change`).
          *
-         *     409 `builtin_read_only` for built-in privileges.
+         *     Every field is replaced: a `description` the body does not have becomes empty. A replacement that changes nothing writes nothing and answers with the same ETag. The body is checked as for a create.
+         *
+         *     409 `builtin_read_only` for built-in privileges, `already_exists` for a name another privilege has. The roles that hold the privilege grant the new state at once on the node that answers; the other nodes follow with the invalidation message, at the latest after 60 seconds (cache TTL).
          */
         put: operations["updatePrivilege"];
         post?: never;
         /**
          * Delete a privilege
-         * @description 409 `resource_in_use` lists the roles that include the privilege unless `force=true`, which removes it from them.
+         * @description 409 `resource_in_use` while a role includes the privilege, unless `force=true`. `details.dependents` names those roles (kind `role`), at most 100; `roles` of the privilege names all of them. `force=true` removes the privilege from every role and deletes it in one transaction.
          *
          *     409 `builtin_read_only` for built-in privileges.
          */
@@ -551,7 +559,9 @@ export interface paths {
         };
         /**
          * List roles
-         * @description The set is small and returned in one page.
+         * @description Keyset paginated, ordered by name (the order of its bytes, so capitals come first). Filters combine with AND and apply before the page is cut.
+         *
+         *     `q` is a prefix of the name, compared without regard to case. An empty `q` is 400 `invalid_query`.
          */
         get: operations["listRoles"];
         put?: never;
@@ -559,7 +569,9 @@ export interface paths {
          * Create a role
          * @description Create a role. Needs `nx-admin`. Audited as `role.create` (`rbac_change`).
          *
-         *     409 `already_exists`, `role_cycle`.
+         *     400 `invalid_input` with a field error: a privilege or a role that does not exist (`unknown`), the privilege that grants everything (`/privilege_ids`, `not_attachable`), `nx-admin` or `nx-anonymous` as a nested role (`/nested_role_ids`, `not_nestable`). An id named twice counts once.
+         *
+         *     409 `already_exists` for a name another role has (names are compared as they are written), `role_cycle`.
          */
         post: operations["createRole"];
         delete?: never;
@@ -584,13 +596,17 @@ export interface paths {
          * Replace a role
          * @description Replace a role. Needs `nx-admin`. Audited as `role.update` (`rbac_change`).
          *
-         *     409 `builtin_read_only`, `role_cycle`. Changes reach every node within 60 seconds at most (cache TTL) and usually at once (invalidation bus).
+         *     Every field is replaced: a list or a `description` the body does not have becomes empty. A replacement that changes nothing writes nothing and answers with the same ETag. The body is checked as for a create.
+         *
+         *     409 `builtin_read_only`, `already_exists`, `role_cycle`. The holders of the role have the new rights at once on the node that answers; the other nodes follow with the invalidation message, at the latest after 60 seconds (cache TTL).
          */
         put: operations["updateRole"];
         post?: never;
         /**
          * Delete a role
-         * @description 409 `resource_in_use` with the counts of users and mappings (as dependents of kind `user` and `idp_group_mapping`) unless `force=true`, which removes the assignments.
+         * @description 409 `resource_in_use` while something holds the role, unless `force=true`. `details.dependents` names what holds it, at most 100 entries in this order: the roles that nest it (kind `role`), the group mappings that grant it (kind `idp_group_mapping`, named by their group), the users that hold it through a manual row (kind `user`). Every entry has an `id`. `assigned_users` and `mapped_groups` of the role count all users and mappings.
+         *
+         *     `force=true` removes the role from all of them and deletes it in one transaction. The rows a group mapping wrote for a user do not block the delete: they go with the role.
          *
          *     409 `builtin_read_only` for built-in roles.
          */
@@ -13739,6 +13755,7 @@ export interface operations {
                     "application/json": components["schemas"]["PrivilegeView"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -13925,6 +13942,7 @@ export interface operations {
                     "application/json": components["schemas"]["RoleView"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -14041,6 +14059,7 @@ export interface operations {
                     "application/json": components["schemas"]["EffectivePrivileges"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

@@ -75,7 +75,7 @@ const byCreation = (a: UserRecord, b: UserRecord): number =>
 /** `q`, `source`, `enabled`, `role` and `sort` of the list, refused the way the node does. */
 function listed(url: URL): UserRecord[] {
   const text = (name: string): string | null => url.searchParams.get(name) || null
-  const [q, source, role] = [text('q'), text('source'), text('role')]
+  const [q, source, role] = [url.searchParams.get('q'), text('source'), text('role')]
   const enabled = url.searchParams.get('enabled')
   const sort = url.searchParams.get('sort') ?? 'username'
   if (!SORTS.includes(sort)) {
@@ -86,6 +86,8 @@ function listed(url: URL): UserRecord[] {
   if (enabled !== null && enabled !== 'true' && enabled !== 'false') {
     throw refused('enabled must be true or false')
   }
+  // The contract bounds `q` from below too; an empty `role` filters nothing, as on the node.
+  if (q === '') throw refused('q must have 1 to 128 characters')
   if ([q, role].some((value) => value !== null && [...value].length > 128)) {
     throw refused('A filter is too long')
   }

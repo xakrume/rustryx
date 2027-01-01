@@ -9,13 +9,7 @@ import { isApiError } from '@/api/errors'
 import { ConflictDialog } from '@/components/conflict-dialog'
 import { ErrorPanel } from '@/components/error-panel'
 import { FormField } from '@/components/form/form-field'
-import {
-  applyApiFieldErrors,
-  Form,
-  TextareaField,
-  TextField,
-  useZodForm,
-} from '@/components/form/form'
+import { Form, TextareaField, TextField, useZodForm } from '@/components/form/form'
 import { UnsavedChangesGuard } from '@/components/form/unsaved-changes-guard'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -114,6 +108,24 @@ function valuesOf(privilege: PrivilegeView | null): Values {
     selector_id: grant.type === 'repository-content-selector' ? grant.selector_id : '',
     actions: [...privilege.actions],
   }
+}
+
+/**
+ * The field of the form a pointer of the node names. The body nests the grant and numbers the
+ * actions, the form holds both flat, so `/grant/selector_id` and `/actions/1` need a translation
+ * or the refusal would be set on a field that does not exist and never be seen.
+ */
+function formFieldOf(pointer: string): keyof Values | null {
+  const flat: Record<string, keyof Values> = {
+    '/name': 'name',
+    '/description': 'description',
+    '/grant/repository': 'repository',
+    '/grant/format': 'format',
+    '/grant/selector_id': 'selector_id',
+    '/actions': 'actions',
+  }
+  if (pointer.startsWith('/actions/')) return 'actions'
+  return flat[pointer] ?? null
 }
 
 function inputOf(values: Values): PrivilegeInput {
@@ -279,7 +291,17 @@ function PrivilegeForm({
       form.setError('name', { type: 'server', message: error.message }, { shouldFocus: true })
       return
     }
-    if (!applyApiFieldErrors(form, error)) toast.apiError(error, t('privileges.editor.saveFailed'))
+    const refused = isApiError(error) ? error.fieldErrors : []
+    const placed = refused.filter((f, index) => {
+      const field = formFieldOf(f.field)
+      if (field === null) return false
+      form.setError(field, { type: 'server', message: f.message }, { shouldFocus: index === 0 })
+      return true
+    })
+    // A refusal no field can show, or none at all, is told in a toast, never dropped.
+    if (placed.length === 0 || placed.length < refused.length) {
+      toast.apiError(error, t('privileges.editor.saveFailed'))
+    }
   }
 
   async function onSubmit(values: Values): Promise<void> {

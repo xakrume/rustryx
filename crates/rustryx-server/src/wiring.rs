@@ -112,7 +112,9 @@ use rustryx_observability::{
 use rustryx_rbac::Rbac;
 use url::Url;
 
-use self::account_security::{AccountKeeper, CachedPrincipals, KeptAccounts, StoredAccounts};
+use self::account_security::{
+    AccountKeeper, CachedPrincipals, KeptAccounts, ResolvedRights, StoredAccounts,
+};
 use self::artifacts::ArtifactModule;
 use self::bootstrap::{AdminSeed, Bootstrap};
 use self::bus::SharedBus;
@@ -380,6 +382,7 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
         Arc::clone(&identity.passwords),
         Arc::clone(&repos.clock),
         CachedPrincipals::new(Arc::clone(&identity.service), shared_bus.clone()),
+        Arc::clone(&rbac) as Arc<dyn ResolvedRights>,
         config.limits.request_timeout(),
     ));
     let mut modules = vec![native_auth_module(config, &identity, &repos, shared_bus)];

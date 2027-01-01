@@ -18,6 +18,7 @@ use rustryx_core::Secret;
 use rustryx_core::identity::{ROLE_NX_ADMIN, UserSource};
 use rustryx_core::ids::UserId;
 use rustryx_core::ports::{AuditSink, InvalidationBus, UserCreation, UserRepo};
+use rustryx_rbac::{Rbac, RbacConfig};
 use rustryx_testkit::{FixedClock, MemInvalidationBus, MemStore, fixtures};
 use serde_json::{Value, json};
 use time::macros::datetime;
@@ -75,6 +76,12 @@ async fn node() -> Node {
         Arc::clone(&identity.passwords),
         Arc::new(clock.clone()),
         CachedPrincipals::new(Arc::clone(&identity.service), shared()),
+        // No test of this file changes a role, so nothing reads these rights.
+        Arc::new(Rbac::new(
+            Arc::new(store.clone()),
+            Arc::new(store.clone()),
+            &RbacConfig::default(),
+        )),
         Duration::from_secs(30),
     );
     let audit: Arc<dyn AuditSink> = Arc::new(store.audit_sink());

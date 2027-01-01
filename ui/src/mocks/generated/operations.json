@@ -6677,9 +6677,54 @@
    "path": "/api/v1/privileges"
   },
   {
+   "operationId": "createPrivilege",
+   "method": "post",
+   "path": "/api/v1/privileges"
+  },
+  {
+   "operationId": "getPrivilege",
+   "method": "get",
+   "path": "/api/v1/privileges/{privilege_id}"
+  },
+  {
+   "operationId": "updatePrivilege",
+   "method": "put",
+   "path": "/api/v1/privileges/{privilege_id}"
+  },
+  {
+   "operationId": "deletePrivilege",
+   "method": "delete",
+   "path": "/api/v1/privileges/{privilege_id}"
+  },
+  {
    "operationId": "listRoles",
    "method": "get",
    "path": "/api/v1/roles"
+  },
+  {
+   "operationId": "createRole",
+   "method": "post",
+   "path": "/api/v1/roles"
+  },
+  {
+   "operationId": "getRole",
+   "method": "get",
+   "path": "/api/v1/roles/{role_id}"
+  },
+  {
+   "operationId": "updateRole",
+   "method": "put",
+   "path": "/api/v1/roles/{role_id}"
+  },
+  {
+   "operationId": "deleteRole",
+   "method": "delete",
+   "path": "/api/v1/roles/{role_id}"
+  },
+  {
+   "operationId": "getRoleEffectivePrivileges",
+   "method": "get",
+   "path": "/api/v1/roles/{role_id}/effective-privileges"
   },
   {
    "operationId": "listContentSelectors",
@@ -7103,60 +7148,6 @@
   }
  ],
  "deferred": [
-  {
-   "operationId": "createPrivilege",
-   "method": "post",
-   "path": "/api/v1/privileges",
-   "issue": 60
-  },
-  {
-   "operationId": "getPrivilege",
-   "method": "get",
-   "path": "/api/v1/privileges/{privilege_id}",
-   "issue": 60
-  },
-  {
-   "operationId": "updatePrivilege",
-   "method": "put",
-   "path": "/api/v1/privileges/{privilege_id}",
-   "issue": 60
-  },
-  {
-   "operationId": "deletePrivilege",
-   "method": "delete",
-   "path": "/api/v1/privileges/{privilege_id}",
-   "issue": 60
-  },
-  {
-   "operationId": "createRole",
-   "method": "post",
-   "path": "/api/v1/roles",
-   "issue": 60
-  },
-  {
-   "operationId": "getRole",
-   "method": "get",
-   "path": "/api/v1/roles/{role_id}",
-   "issue": 60
-  },
-  {
-   "operationId": "updateRole",
-   "method": "put",
-   "path": "/api/v1/roles/{role_id}",
-   "issue": 60
-  },
-  {
-   "operationId": "deleteRole",
-   "method": "delete",
-   "path": "/api/v1/roles/{role_id}",
-   "issue": 60
-  },
-  {
-   "operationId": "getRoleEffectivePrivileges",
-   "method": "get",
-   "path": "/api/v1/roles/{role_id}/effective-privileges",
-   "issue": 60
-  },
   {
    "operationId": "createIdpGroupMapping",
    "method": "post",

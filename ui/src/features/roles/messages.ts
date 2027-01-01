@@ -54,6 +54,8 @@ export const rolesMessages = {
       nestedWhat: 'roles',
       nestedHelper: 'A nested role adds all of its privileges, and those of the roles inside it.',
       cycle: 'Would create a cycle: {path}',
+      notNestable: 'This built-in role cannot be nested.',
+      notAttachable: 'Grants everything and belongs to nx-admin alone.',
       cycleError:
         'These nested roles would form a cycle: a role cannot contain itself, directly or through other roles.',
       effective: 'Effective privileges',

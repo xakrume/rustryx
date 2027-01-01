@@ -47,6 +47,29 @@ impl CachedPrincipals {
             tracing::warn!(%error, "could not tell the other nodes to forget the sessions of a user");
         }
     }
+
+    /// Forgets every account on this node at once. The other nodes are told by the store, which
+    /// publishes the change of a role or a privilege with its write.
+    fn forget_all(&self) {
+        self.chain.invalidate_all();
+    }
+}
+
+/// The rights this node resolved from roles and privileges and keeps for a while.
+///
+/// The store publishes every change of a role or a privilege, and the listener of the node
+/// drops what it kept when the message arrives, which is after the answer to the write. Whoever
+/// writes one drops it here before answering, so the next request on this node is decided by
+/// what is stored.
+pub trait ResolvedRights: Send + Sync {
+    /// Drops every resolved right of this node.
+    fn drop_all(&self);
+}
+
+impl ResolvedRights for rustryx_rbac::Rbac {
+    fn drop_all(&self) {
+        self.invalidate(&InvalidationEvent::Rbac);
+    }
 }
 
 /// What the administration of accounts (`catalog/users`) asks of the authentication of the node:
@@ -71,6 +94,11 @@ pub trait AccountKeeper: Send + Sync {
 
     /// Forgets the principals of the account on every node. Called after the write.
     async fn forget(&self, user_id: UserId);
+
+    /// Forgets what this node resolved from roles and privileges: the rights of every caller
+    /// and the principals that name their roles. Called after the write of a role or of a
+    /// privilege and before its answer. The other nodes follow the message of the store.
+    fn forget_rights(&self);
 }
 
 /// The [`AccountKeeper`] of the node.
@@ -78,24 +106,28 @@ pub struct KeptAccounts {
     passwords: Arc<Passwords>,
     clock: Arc<dyn Clock>,
     cached: CachedPrincipals,
+    rights: Arc<dyn ResolvedRights>,
     /// How long a request may wait for the hashing service: the time a request may take.
     hash_within: Duration,
 }
 
 impl KeptAccounts {
     /// Over the hashing service. `clock` is the one the token service issues with: the cut and
-    /// the issue times are compared with each other.
+    /// the issue times are compared with each other. `rights` is the authorizer of the node; it
+    /// is an argument and no setter, so a node cannot be built that keeps rights nobody drops.
     #[must_use]
     pub fn new(
         passwords: Arc<Passwords>,
         clock: Arc<dyn Clock>,
         cached: CachedPrincipals,
+        rights: Arc<dyn ResolvedRights>,
         hash_within: Duration,
     ) -> Self {
         Self {
             passwords,
             clock,
             cached,
+            rights,
             hash_within,
         }
     }
@@ -118,6 +150,11 @@ impl AccountKeeper for KeptAccounts {
 
     async fn forget(&self, user_id: UserId) {
         self.cached.forget(user_id).await;
+    }
+
+    fn forget_rights(&self) {
+        self.rights.drop_all();
+        self.cached.forget_all();
     }
 }
 
@@ -214,16 +251,19 @@ impl AccountSecurity for StoredAccounts {
 #[cfg(test)]
 pub(super) mod doubles {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use rustryx_core::ports::SystemClock;
 
     use super::*;
 
     /// An [`AccountKeeper`] that applies the real rules to a password, answers with a hash that
-    /// says nothing about it, and notes which accounts it was told to forget.
+    /// says nothing about it, and notes which accounts it was told to forget and how often it
+    /// was told to forget the rights.
     pub struct NotedAccounts {
         clock: Arc<dyn Clock>,
         forgotten: Mutex<Vec<UserId>>,
+        rights_forgotten: AtomicUsize,
     }
 
     impl NotedAccounts {
@@ -231,8 +271,16 @@ pub(super) mod doubles {
         pub const HASH: &'static str = "$argon2id$v=19$m=8,t=1,p=1$bm90ZWRzYWx0$bm90ZWRoYXNo";
 
         pub fn new(clock: Arc<dyn Clock>) -> Self {
-            let forgotten = Mutex::new(Vec::new());
-            Self { clock, forgotten }
+            Self {
+                clock,
+                forgotten: Mutex::new(Vec::new()),
+                rights_forgotten: AtomicUsize::new(0),
+            }
+        }
+
+        /// How often the rights were forgotten.
+        pub fn rights_forgotten(&self) -> usize {
+            self.rights_forgotten.load(Ordering::SeqCst)
         }
 
         /// The accounts that were forgotten, in the order of the calls.
@@ -263,6 +311,10 @@ pub(super) mod doubles {
 
         async fn forget(&self, user_id: UserId) {
             self.forgotten.lock().expect("lock").push(user_id);
+        }
+
+        fn forget_rights(&self) {
+            self.rights_forgotten.fetch_add(1, Ordering::SeqCst);
         }
     }
 }

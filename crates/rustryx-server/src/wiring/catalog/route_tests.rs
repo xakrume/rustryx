@@ -30,6 +30,7 @@ use crate::wiring::store_health::doubles::{Behaviour, with_store};
 mod anonymous_access;
 mod content_selectors;
 mod idp_mappings;
+mod privileges;
 mod roles;
 mod routing_rules;
 mod tokens;
@@ -217,11 +218,17 @@ async fn the_module_mounts_exactly_these_routes_in_this_order() {
             Requires::Admin,
         ),
         ("/api/v1/users/{user_id}/actions/sign-out", Requires::Admin),
+        ("/api/v1/roles", Requires::Admin),
+        ("/api/v1/roles/{role_id}", Requires::Admin),
+        (
+            "/api/v1/roles/{role_id}/effective-privileges",
+            Requires::Admin,
+        ),
+        ("/api/v1/privileges", Requires::Admin),
+        ("/api/v1/privileges/{privilege_id}", Requires::Admin),
         ("/api/v1/system/info", Requires::Public),
         ("/api/v1/formats", Requires::Public),
         ("/api/v1/system/status", Requires::Admin),
-        ("/api/v1/roles", Requires::Admin),
-        ("/api/v1/privileges", Requires::Admin),
         ("/api/v1/routing-rules", Requires::Admin),
         ("/api/v1/anonymous-access", Requires::Admin),
         ("/api/v1/auth/providers/details", Requires::Admin),
@@ -287,11 +294,20 @@ async fn every_path_answers_exactly_these_methods() {
             "PUT /api/v1/users/{user_id}/roles",
             "POST /api/v1/users/{user_id}/actions/reset-password",
             "POST /api/v1/users/{user_id}/actions/sign-out",
+            "GET /api/v1/roles",
+            "POST /api/v1/roles",
+            "GET /api/v1/roles/{role_id}",
+            "PUT /api/v1/roles/{role_id}",
+            "DELETE /api/v1/roles/{role_id}",
+            "GET /api/v1/roles/{role_id}/effective-privileges",
+            "GET /api/v1/privileges",
+            "POST /api/v1/privileges",
+            "GET /api/v1/privileges/{privilege_id}",
+            "PUT /api/v1/privileges/{privilege_id}",
+            "DELETE /api/v1/privileges/{privilege_id}",
             "GET /api/v1/system/info",
             "GET /api/v1/formats",
             "GET /api/v1/system/status",
-            "GET /api/v1/roles",
-            "GET /api/v1/privileges",
             "GET /api/v1/routing-rules",
             "GET /api/v1/anonymous-access",
             "GET /api/v1/auth/providers/details",

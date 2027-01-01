@@ -2,14 +2,12 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import { commit, identity, resetIdentity } from './mock-store'
 import '@/features/roles/test-timeouts'
 
 beforeEach(() => {
   resetIdentity()
-  serveDeferred('createRole', 'getRole', 'updateRole', 'deleteRole', 'getRoleEffectivePrivileges')
 })
 
 const main = () => within(screen.getByRole('main'))
@@ -104,7 +102,9 @@ describe('roles page', () => {
     ).toBeInTheDocument()
     await user.type(within(dialog).getByLabelText(/^Name/), 'npm-readers')
     await user.click(within(dialog).getByRole('button', { name: 'Create role' }))
-    expect(await within(dialog).findByText('A role with this name exists')).toBeInTheDocument()
+    expect(
+      await within(dialog).findByText('A role with this name already exists'),
+    ).toBeInTheDocument()
   })
 
   it('edits a role and saves it with the ETag it read', async () => {
@@ -174,6 +174,23 @@ describe('roles page', () => {
     await waitFor(() =>
       expect(within(dialog).getByLabelText('Description')).toHaveValue('changed elsewhere'),
     )
+  })
+
+  it('must_not_offer_what_the_node_refuses_in_a_custom_role', async () => {
+    const user = userEvent.setup()
+    renderApp('/admin/roles', { user: 'admin' })
+    await user.click(await (await inMain()).findByRole('button', { name: 'Create role' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Create role' })
+    const box = (name: RegExp) => within(dialog).findByRole('checkbox', { name })
+    expect(await box(/^nx-all( |$)/)).toBeDisabled()
+    expect(await box(/^nx-admin( |$)/)).toBeDisabled()
+    expect(await box(/^nx-anonymous( |$)/)).toBeDisabled()
+    expect(await box(/^nx-developer( |$)/)).toBeEnabled()
+    expect(await box(/^npm-read$/)).toBeEnabled()
+    expect(
+      within(dialog).getByText('Grants everything and belongs to nx-admin alone.'),
+    ).toBeInTheDocument()
+    expect(within(dialog).getAllByText('This built-in role cannot be nested.')).toHaveLength(2)
   })
 
   it('must_not_offer_a_nested_role_that_would_form_a_cycle', async () => {
@@ -261,7 +278,8 @@ describe('roles page', () => {
     })
     await user.click(within(dialog).getByRole('button', { name: 'Delete role' }))
     expect(await within(dialog).findByText('resource_in_use')).toBeInTheDocument()
-    expect(within(dialog).getByText(/1 user/)).toBeInTheDocument()
+    // The node names who holds the role, and the dialog shows the name it was told.
+    expect(within(dialog).getByText('bob')).toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: 'Delete role' }))
     expect(await screen.findByText('Role release-managers deleted')).toBeInTheDocument()
   })

@@ -5,11 +5,13 @@ use std::collections::{HashMap, HashSet};
 use async_trait::async_trait;
 use rustryx_core::error::StoreError;
 use rustryx_core::identity::{
-    ContentSelector, IdpGroupMapping, IdpProvider, Privilege, PrivilegeGrant, Role,
+    ContentSelector, IdpGroupMapping, IdpProvider, Privilege, PrivilegeGrant, Role, RoleRef,
 };
 use rustryx_core::ids::{ContentSelectorId, IdpGroupMappingId, PrivilegeId, RoleId};
 use rustryx_core::ports::{
-    IdpMappingRepo, InvalidationEvent, PrivilegeRepo, RoleRepo, SelectorRepo,
+    IdpMappingRepo, InvalidationEvent, Page, PageRequest, PrivilegeCreation, PrivilegeFilter,
+    PrivilegeRemoval, PrivilegeRepo, PrivilegeState, PrivilegeWrite, RoleCreation, RoleFilter,
+    RoleRemoval, RoleRepo, RoleState, RoleUsage, RoleWrite, SelectorRepo,
 };
 
 use time::OffsetDateTime;
@@ -104,23 +106,39 @@ impl RoleRepo for MemStore {
     }
 
     async fn delete(&self, id: RoleId) -> Result<(), StoreError> {
-        let mut state = self.tables()?;
-        let role = state.roles.get(&id).ok_or_else(|| not_found("role", id))?;
-        if role.builtin {
-            return Err(conflict("built-in roles cannot be deleted"));
-        }
-        state.roles.remove(&id);
-        // Dependents of the role go with it, as foreign keys with ON DELETE CASCADE do.
-        for assigned in state.user_roles.values_mut() {
-            assigned.retain(|(role_id, _)| *role_id != id);
-        }
-        for other in state.roles.values_mut() {
-            other.nested_role_ids.retain(|nested| *nested != id);
-        }
-        state.mappings.retain(|_, mapping| mapping.role_id != id);
-        drop(state);
-        self.notify(InvalidationEvent::Rbac);
-        Ok(())
+        self.remove_role_plainly(id)
+    }
+
+    async fn list_filtered(
+        &self,
+        filter: &RoleFilter,
+        page: &PageRequest,
+    ) -> Result<Page<Role>, StoreError> {
+        self.list_roles(filter, page)
+    }
+
+    async fn usage_of_many(
+        &self,
+        ids: &[RoleId],
+    ) -> Result<HashMap<RoleId, RoleUsage>, StoreError> {
+        self.usage_of_roles(ids)
+    }
+
+    async fn create_checked(&self, role: &Role) -> Result<RoleCreation, StoreError> {
+        self.create_role_checked(role)
+    }
+
+    async fn replace_seen(&self, role: &Role, seen: &RoleState) -> Result<RoleWrite, StoreError> {
+        self.replace_role_seen(role, seen)
+    }
+
+    async fn delete_seen(
+        &self,
+        id: RoleId,
+        seen: Option<&RoleState>,
+        force: bool,
+    ) -> Result<RoleRemoval, StoreError> {
+        self.remove_role(id, seen, force)
     }
 
     async fn effective_privileges(&self, roles: &[RoleId]) -> Result<Vec<Privilege>, StoreError> {
@@ -221,6 +239,42 @@ impl PrivilegeRepo for MemStore {
         drop(state);
         self.notify(InvalidationEvent::Rbac);
         Ok(())
+    }
+
+    async fn list_filtered(
+        &self,
+        filter: &PrivilegeFilter,
+        page: &PageRequest,
+    ) -> Result<Page<Privilege>, StoreError> {
+        self.list_privileges(filter, page)
+    }
+
+    async fn roles_of_many(
+        &self,
+        ids: &[PrivilegeId],
+    ) -> Result<HashMap<PrivilegeId, Vec<RoleRef>>, StoreError> {
+        self.roles_of_privileges(ids)
+    }
+
+    async fn create_checked(&self, privilege: &Privilege) -> Result<PrivilegeCreation, StoreError> {
+        self.create_privilege_checked(privilege)
+    }
+
+    async fn replace_seen(
+        &self,
+        privilege: &Privilege,
+        seen: &PrivilegeState,
+    ) -> Result<PrivilegeWrite, StoreError> {
+        self.replace_privilege_seen(privilege, seen)
+    }
+
+    async fn delete_seen(
+        &self,
+        id: PrivilegeId,
+        seen: Option<&PrivilegeState>,
+        force: bool,
+    ) -> Result<PrivilegeRemoval, StoreError> {
+        self.remove_privilege(id, seen, force)
     }
 }
 

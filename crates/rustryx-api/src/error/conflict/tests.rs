@@ -1,4 +1,4 @@
-//! The five 409 codes of the mutating operations.
+//! The six 409 codes of the mutating operations.
 
 use axum::body::to_bytes;
 use axum::response::IntoResponse;
@@ -27,6 +27,11 @@ async fn conflicts_without_details_render_code_and_message_only() {
             ApiError::builtin_read_only(),
             "builtin_read_only",
             "Built-in objects cannot be edited or deleted",
+        ),
+        (
+            ApiError::role_cycle(),
+            "role_cycle",
+            "The nesting of roles would form a cycle",
         ),
         (
             ApiError::external_identity(),

@@ -14,20 +14,20 @@ export interface Fault {
   message: string
 }
 
-type Fields = Record<string, unknown>
-type Problem = readonly [code: string, message: string] | null
+export type Fields = Record<string, unknown>
+export type Problem = readonly [code: string, message: string] | null
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const isUuid = (text: string): boolean => UUID.test(text)
 
 /** A control character, as the node's `char::is_control` sees it. */
-const CONTROL = /\p{Cc}/u
+export const CONTROL = /\p{Cc}/u
 
-const chars = (text: string): number => [...text].length
+export const chars = (text: string): number => [...text].length
 const bytes = (text: string): number => new TextEncoder().encode(text).length
 
 /** The fields of a body. One the contract does not have is a problem, never ignored. */
-function fieldsOf(body: unknown, known: readonly string[], faults: Fault[]): Fields {
+export function fieldsOf(body: unknown, known: readonly string[], faults: Fault[]): Fields {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     throw new MockProblem(400, 'invalid_input', 'The body must be a JSON object')
   }
@@ -39,13 +39,13 @@ function fieldsOf(body: unknown, known: readonly string[], faults: Fault[]): Fie
   return body as Fields
 }
 
-const wrongType = (field: string, expected: string): Fault => ({
+export const wrongType = (field: string, expected: string): Fault => ({
   field,
   code: 'invalid_type',
   message: `Expected ${expected}`,
 })
 
-function finish(faults: readonly Fault[]): void {
+export function finish(faults: readonly Fault[]): void {
   if (faults.length > 0) throw invalidInput(faults)
 }
 
@@ -93,7 +93,7 @@ function emailProblem(address: string): Problem {
 }
 
 /** A text field under its rule: the text, or undefined with a problem noted. */
-function checked(
+export function checked(
   value: unknown,
   field: string,
   problemOf: (text: string) => Problem,

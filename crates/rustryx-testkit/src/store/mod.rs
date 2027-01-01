@@ -25,6 +25,7 @@ mod rbac;
 mod registries;
 mod repository_edit;
 mod robots;
+mod role_admin;
 mod scans;
 mod security;
 mod seed;

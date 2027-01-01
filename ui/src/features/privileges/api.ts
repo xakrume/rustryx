@@ -39,9 +39,10 @@ export function privilegePage(
             query: {
               limit,
               after: after ?? undefined,
-              q: filters.q,
+              // An empty filter is no filter: the node answers 400 to an empty one.
+              q: filters.q || undefined,
               kind: filters.kind as Kind | undefined,
-              repository: filters.repository,
+              repository: filters.repository || undefined,
               builtin: filters.builtin === undefined ? undefined : filters.builtin === 'true',
             },
           },

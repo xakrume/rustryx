@@ -2,13 +2,11 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { commit, identity, resetIdentity } from '@/features/roles/mock-store'
-import { serveDeferred } from '@/test/deferred'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
 import '@/features/roles/test-timeouts'
 
 beforeEach(() => {
   resetIdentity()
-  serveDeferred('createPrivilege', 'getPrivilege', 'updatePrivilege', 'deletePrivilege')
 })
 
 const inMain = async () => within(await screen.findByRole('main'))
@@ -135,6 +133,28 @@ describe('privileges page', () => {
     expect(PRIVILEGE('docker-prod-read')?.grant.type).toBe('repository-content-selector')
   })
 
+  it('must_show_a_refusal_of_the_grant_next_to_its_field', async () => {
+    const user = userEvent.setup()
+    renderApp('/admin/privileges?new=1', { user: 'admin' })
+    const dialog = await screen.findByRole('dialog', { name: 'Create privilege' })
+    await user.click(
+      within(dialog).getByRole('radio', { name: 'Part of a repository (content selector)' }),
+    )
+    await user.type(within(dialog).getByLabelText(/^Name/), 'docker-prod-read')
+    await within(dialog).findByRole('option', { name: 'docker-prod' })
+    await user.selectOptions(within(dialog).getByLabelText(/^Repository/), 'docker-releases')
+    await user.selectOptions(within(dialog).getByLabelText(/^Content selector/), 'docker-prod')
+    // Another administrator deletes the selector after the form listed it.
+    commit({ selectors: identity().selectors.filter((s) => s.name !== 'docker-prod') })
+    await user.click(within(dialog).getByRole('button', { name: 'Create privilege' }))
+    // The node points at `/grant/selector_id`; the form holds the grant flat.
+    expect(
+      await within(dialog).findByText('The content selector does not exist'),
+    ).toBeInTheDocument()
+    expect(within(dialog).getByLabelText(/^Content selector/)).toBeInvalid()
+    expect(PRIVILEGE('docker-prod-read')).toBeUndefined()
+  })
+
   it('maps a taken name from the server to the field', async () => {
     const user = userEvent.setup()
     renderApp('/admin/privileges?new=1', { user: 'admin' })
@@ -142,7 +162,9 @@ describe('privileges page', () => {
     await user.type(within(dialog).getByLabelText(/^Name/), 'npm-read')
     await user.selectOptions(within(dialog).getByLabelText(/^Repository/), '*')
     await user.click(within(dialog).getByRole('button', { name: 'Create privilege' }))
-    expect(await within(dialog).findByText('A privilege with this name exists')).toBeInTheDocument()
+    expect(
+      await within(dialog).findByText('A privilege with this name already exists'),
+    ).toBeInTheDocument()
   })
 
   it('must_show_the_conflict_dialog_when_the_privilege_changed_after_it_was_opened', async () => {

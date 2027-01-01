@@ -383,11 +383,15 @@ async fn mapping_rows_of_the_other_provider_do_not_apply() {
 }
 
 #[tokio::test]
-async fn mapping_to_a_deleted_role_is_skipped() {
+async fn mapping_to_a_role_that_is_not_stored_is_skipped() {
     let env = env();
-    let gone = add_role(&env.store, "gone").await;
+    // The schema lets no mapping outlive its role (the foreign key restricts). The double
+    // stores a mapping to a role that never existed, which is the state the mapper guards.
+    let gone = RoleRef {
+        id: RoleId::generate(),
+        name: "gone".to_owned(),
+    };
     map_group(&env.store, IdpProvider::Oidc, "/g/x", &gone, 0).await;
-    RoleRepo::delete(&env.store, gone.id).await.unwrap();
     assert_eq!(
         outcome(&env, IdpProvider::Oidc, &["/g/x"]).await,
         MappingOutcome::Denied

@@ -7,7 +7,7 @@
 //!
 //! This file holds the module, its route table and the reads of the node itself (system info and
 //! status, formats, provider details, component search). Each area that gets its own changes is a
-//! file below: `users` (with its changes), `roles` (with the privileges), `content_selectors`,
+//! file below: `users` (with its changes), `roles`, `privileges`, `content_selectors`,
 //! `routing_rules`, `anonymous_access`, `idp_mappings` and `tokens`. What several of them use
 //! stays here.
 
@@ -41,6 +41,7 @@ use super::visibility::{Sight, sights};
 mod anonymous_access;
 mod content_selectors;
 mod idp_mappings;
+mod privileges;
 mod roles;
 mod routing_rules;
 mod tokens;
@@ -155,7 +156,9 @@ impl RouteModule for CatalogModule {
     fn mount_api(&self, routes: RouteSet) -> RouteSet {
         let state = self.state.clone();
         let routes = content_selectors::mount(routes, &state);
-        let routes = users::mount(routes, &state)
+        let routes = users::mount(routes, &state);
+        let routes = roles::mount(routes, &state);
+        let routes = privileges::mount(routes, &state)
             .route(
                 "/api/v1/system/info",
                 Requires::Public,
@@ -170,16 +173,6 @@ impl RouteModule for CatalogModule {
                 "/api/v1/system/status",
                 Requires::Admin,
                 get(system_status).with_state(state.clone()),
-            )
-            .route(
-                "/api/v1/roles",
-                Requires::Admin,
-                get(roles::roles).with_state(state.clone()),
-            )
-            .route(
-                "/api/v1/privileges",
-                Requires::Admin,
-                get(roles::privileges).with_state(state.clone()),
             )
             .route(
                 "/api/v1/routing-rules",

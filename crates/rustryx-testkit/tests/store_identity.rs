@@ -599,7 +599,7 @@ async fn effective_privileges_expand_nested_roles_once_and_sorted() {
 }
 
 #[tokio::test]
-async fn deleting_a_role_removes_it_from_users_nesting_and_mappings() {
+async fn deleting_a_role_removes_it_from_users_and_nesting_once_no_mapping_names_it() {
     let store = MemStore::new();
     let roles: &dyn RoleRepo = &store;
     let users: &dyn UserRepo = &store;
@@ -613,15 +613,21 @@ async fn deleting_a_role_removes_it_from_users_nesting_and_mappings() {
         .replace_roles_for_origin(alice.id, RoleOrigin::Manual, &[doomed.id, holder.id])
         .await
         .unwrap();
-    mappings
-        .upsert(&mapping("/g", doomed.id, 1, IdpProvider::Oidc))
-        .await
-        .unwrap();
+    let granting = mapping("/g", doomed.id, 1, IdpProvider::Oidc);
+    mappings.upsert(&granting).await.unwrap();
     mappings
         .upsert(&mapping("/h", holder.id, 2, IdpProvider::Oidc))
         .await
         .unwrap();
 
+    // The foreign key of a mapping restricts: the role stays until the mapping is gone.
+    let refused = roles.delete(doomed.id).await;
+    assert!(
+        matches!(refused, Err(StoreError::Conflict(_))),
+        "{refused:?}"
+    );
+    assert!(roles.get(doomed.id).await.unwrap().is_some());
+    mappings.delete(granting.id).await.unwrap();
     roles.delete(doomed.id).await.unwrap();
 
     let holder_after = roles.get(holder.id).await.unwrap().unwrap();

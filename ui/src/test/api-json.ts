@@ -11,6 +11,7 @@ export interface ApiJson {
   anonymous_effective: boolean
   anonymous_role: ApiJson
   assets: ApiJson[]
+  assigned_users: number
   at: string
   auth: ApiJson | null
   blob: ApiJson
@@ -21,6 +22,7 @@ export interface ApiJson {
   component: ApiJson
   component_count: number
   denied: boolean
+  description: string
   dependents: ApiJson[]
   details: ApiJson
   display_name: string | null
@@ -49,6 +51,7 @@ export interface ApiJson {
   max_expression_bytes: number
   message: string
   name: string
+  nested_role_ids: string[]
   never_used: boolean
   next: string | null
   offset: number
@@ -59,6 +62,8 @@ export interface ApiJson {
   permissions: ApiJson
   policy: string
   priority: number
+  privilege_ids: string[]
+  privileges: ApiJson[]
   proxy: ApiJson
   public_repository_count: number
   publish_target: ApiJson | null

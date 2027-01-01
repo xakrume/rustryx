@@ -32,7 +32,8 @@ export function rolePage(filters: RoleFilters, limit: number): InfinitePageConfi
             query: {
               limit,
               after: after ?? undefined,
-              q: filters.q,
+              // An empty filter is no filter: the node answers 400 to an empty `q`.
+              q: filters.q || undefined,
               builtin: filters.builtin === undefined ? undefined : filters.builtin === 'true',
             },
           },
