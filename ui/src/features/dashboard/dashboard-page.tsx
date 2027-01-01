@@ -91,7 +91,7 @@ function Overview({
       <div className="flex flex-wrap gap-10">
         <div className={MAIN_COLUMN}>
           <FormatBlock byFormat={summary.repositories.by_format} storage={storage} />
-          {storage && storage.items.length > 0 ? (
+          {storage && storage.items.length > 0 && sizesAt > 0 ? (
             <time
               className="mt-3 block text-xs text-muted-foreground tabular-nums"
               dateTime={new Date(sizesAt).toISOString()}
@@ -172,6 +172,7 @@ export function DashboardPage() {
   // Asked for next to the summary, not after it. Its failure is not an error of this page: the
   // format block then works from the counts of the summary.
   const storage = useQuery(repositoryStorageQuery)
+  const refreshing = isFetching || storage.isFetching
   const showSkeleton = useDelayedFlag(isPending, 150)
   const permissions = usePermissions()
   return (
@@ -181,20 +182,22 @@ export function DashboardPage() {
         description={
           data ? (
             <span className="flex flex-wrap items-center gap-x-2 text-xs tabular-nums">
-              <time dateTime={new Date(dataUpdatedAt).toISOString()}>
-                {t('home.summaryReceived', { time: formatDateTime(new Date(dataUpdatedAt)) })}
-              </time>
+              {dataUpdatedAt > 0 ? (
+                <time dateTime={new Date(dataUpdatedAt).toISOString()}>
+                  {t('home.summaryReceived', { time: formatDateTime(new Date(dataUpdatedAt)) })}
+                </time>
+              ) : null}
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={isFetching || storage.isFetching}
+                loading={refreshing}
                 onClick={() => {
                   void refetch()
                   void storage.refetch()
                 }}
               >
-                <RefreshCw aria-hidden="true" />
+                {refreshing ? null : <RefreshCw aria-hidden="true" />}
                 {t('home.refresh')}
               </Button>
             </span>
