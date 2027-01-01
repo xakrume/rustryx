@@ -409,6 +409,8 @@ mod store_filter_tests;
 #[cfg(test)]
 mod store_health_tests;
 #[cfg(test)]
+mod store_usage_tests;
+#[cfg(test)]
 mod view_tests;
 #[cfg(test)]
 pub(super) mod tests {

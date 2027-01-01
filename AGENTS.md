@@ -9,6 +9,7 @@ Agents write to GitLab as `root`, so the first line of every issue comment and o
 - `Авторство: Claude (Claude Code).`
 - `Авторство: Grok (grok@x.ai).`
 - `Авторство: GPT-6.2 Sol (Grok Build).`
+- `Авторство: GPT-6.3 Astra (Grok Build).`
 
 A new agent adds its line to this list in its first merge request. Commits keep the author from git config. Do not change git config.
 

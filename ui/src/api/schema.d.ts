@@ -6719,7 +6719,7 @@ export interface components {
             };
             /**
              * Format: int64
-             * @description Soft limit: raises status checks and alerts, never blocks writes (hard limits are project quotas, UI-M2).
+             * @description Soft quota of the store. A write that does not fit is refused with 507 `quota_exceeded`, reads are still served. Concurrent uploads may pass it by their combined size. Null: no quota.
              */
             quota_bytes: number | null;
             /** Format: date-time */
@@ -6742,7 +6742,7 @@ export interface components {
             blob_count: number;
             /**
              * Format: int64
-             * @description Free space where the backend can tell (local filesystem, S3 with quota)
+             * @description Bytes a write may still take: the free space of the disk (local stores) or the room left in `quota_bytes`, whichever is smaller. Null when neither is known (S3 without a quota).
              */
             available_bytes: number | null;
             /** Format: int64 */

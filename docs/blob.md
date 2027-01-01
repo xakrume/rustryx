@@ -353,7 +353,8 @@ if let Err(over) = check_quota_after_write(commit.size_bytes, used_before, def.q
 }
 ```
 
-The quota is a soft ceiling: two concurrent uploads can both pass the pre-check. Reaching
+`quota_bytes` is the soft quota of the store: it stops writes (507 `quota_exceeded`) and never
+reads. It is a soft ceiling: two concurrent uploads can both pass the pre-check. Reaching
 the quota exactly is allowed; without a declared size only an already full store is
 rejected before the write.
 

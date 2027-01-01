@@ -457,15 +457,30 @@ async fn store_usage(
 ) -> Option<StoreUsage> {
     let blobs = api.blobs.as_ref()?;
     let used_bytes = blobs.used_bytes_by_store(store.id).await.ok()?;
-    let blob_count = blobs.count_by_store(store.id).await.unwrap_or(0);
+    // A failed count is no usage at all: zero would read as an empty store.
+    let blob_count = blobs.count_by_store(store.id).await.ok()?;
     let disk = local_disk(store).await;
     Some(StoreUsage {
         used_bytes,
         blob_count,
-        available_bytes: disk.map(|disk| disk.free_bytes),
+        available_bytes: available_bytes(
+            disk.map(|disk| disk.free_bytes),
+            store.quota_bytes,
+            used_bytes,
+        ),
         total_bytes: disk.map(|disk| disk.total_bytes),
         as_of: now,
     })
+}
+
+/// What a write may still take: the free space of the disk or the room left in the quota,
+/// whichever is smaller. `None` when neither is known.
+fn available_bytes(disk_free: Option<u64>, quota: Option<u64>, used: u64) -> Option<u64> {
+    let quota_room = quota.map(|quota| quota.saturating_sub(used));
+    match (disk_free, quota_room) {
+        (Some(disk), Some(room)) => Some(disk.min(room)),
+        (disk, room) => disk.or(room),
+    }
 }
 
 async fn local_disk(store: &BlobStoreDef) -> Option<rustryx_blob::DiskUsage> {
@@ -503,5 +518,25 @@ fn kind_name(kind: BlobStoreKind) -> &'static str {
         BlobStoreKind::Azure => "azure",
         BlobStoreKind::Group => "group",
         _ => "other",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::available_bytes;
+
+    #[test]
+    fn available_is_the_smaller_of_the_disk_and_the_quota_room() {
+        assert_eq!(available_bytes(Some(50), Some(100), 20), Some(50));
+        assert_eq!(available_bytes(Some(500), Some(100), 20), Some(80));
+        assert_eq!(available_bytes(Some(500), None, 20), Some(500));
+        assert_eq!(available_bytes(None, Some(100), 20), Some(80));
+        assert_eq!(available_bytes(None, None, 20), None);
+    }
+
+    #[test]
+    fn a_store_over_its_quota_has_nothing_available() {
+        assert_eq!(available_bytes(Some(500), Some(100), 100), Some(0));
+        assert_eq!(available_bytes(Some(500), Some(100), 101), Some(0));
     }
 }

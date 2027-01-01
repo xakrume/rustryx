@@ -32,7 +32,7 @@ use futures::StreamExt;
 use http::{HeaderValue, Method, StatusCode, header};
 use rustryx_core::Secret;
 use rustryx_core::model::{BlobRecord, NewAsset, ProxyConfig, Repository, UpstreamAuth};
-use rustryx_core::ports::{AssetRepo, BlobKey};
+use rustryx_core::ports::{AssetRepo, BlobKey, BlobStoreRepo};
 use rustryx_format_core::testing::Reply;
 use rustryx_format_core::{
     ArtifactRequest, ContentEvent, ExpectedChecksum, FormatError, HashAlgo, Limits, NormalizedPath,
@@ -773,6 +773,34 @@ async fn repository_quota_degrades_the_proxy_to_pass_through() {
     assert_eq!(&body_bytes(response).await[..], CONTENT);
     world.settle().await;
     assert_eq!(world.blobs.len(), 0);
+}
+
+#[tokio::test]
+async fn a_full_blob_store_keeps_serving_the_cache_and_passes_misses_through() {
+    let (world, repo) = proxy_world().await;
+    let alice = principal("alice");
+    world.upstream.route("/old.bin", vec![Reply::ok(CONTENT)]);
+    world.upstream.route("/new.bin", vec![Reply::ok(CONTENT)]);
+    let first = world.get(&repo, "old.bin", &alice).await;
+    assert_eq!(&body_bytes(first).await[..], CONTENT);
+    world.settle().await;
+    assert_eq!(world.blobs.len(), 1);
+
+    let found = BlobStoreRepo::get(&world.store, fixtures::BLOB_STORE_ID).await;
+    let mut definition = found.unwrap().unwrap();
+    definition.quota_bytes = Some(CONTENT.len() as u64);
+    BlobStoreRepo::update(&world.store, &definition, definition.version)
+        .await
+        .unwrap();
+
+    for path in ["old.bin", "new.bin"] {
+        let response = world.get(&repo, path, &alice).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(&body_bytes(response).await[..], CONTENT, "{path}");
+    }
+    world.settle().await;
+    assert_eq!(world.blobs.len(), 1, "the miss is not cached");
+    assert_eq!(world.blobs.staging_count(), 0);
 }
 
 #[tokio::test]

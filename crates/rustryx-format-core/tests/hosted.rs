@@ -546,6 +546,43 @@ async fn blob_store_quota_is_enforced() {
             .status(),
         StatusCode::INSUFFICIENT_STORAGE
     );
+    // A declared length that does not fit is refused without reading the body.
+    let mut head = world.head(Method::PUT, "s/b.bin", &alice);
+    head.headers
+        .insert(header::CONTENT_LENGTH, HeaderValue::from_static("7"));
+    let (polled, body) = tracked_body(b"0123456");
+    assert_eq!(
+        world.send_with(&repo, head, body).await.status(),
+        StatusCode::INSUFFICIENT_STORAGE
+    );
+    assert!(!polled.load(Ordering::SeqCst));
+    assert_eq!(world.blobs.len(), 1, "nothing of the refused writes stays");
+    assert_eq!(world.blobs.staging_count(), 0);
+}
+
+/// The quota stops writes only: what is stored is served, also when the limit was lowered below
+/// what the store holds.
+#[tokio::test]
+async fn a_blob_store_over_its_quota_refuses_writes_and_serves_reads() {
+    let (world, repo) = world_with_hosted().await;
+    let alice = principal("alice");
+    let stored = world.put(&repo, "s/a.bin", &alice, CONTENT).await;
+    assert_eq!(stored.status(), StatusCode::CREATED);
+
+    for quota in [CONTENT.len() as u64, 1] {
+        let found = BlobStoreRepo::get(&world.store, fixtures::BLOB_STORE_ID).await;
+        let mut definition = found.unwrap().unwrap();
+        definition.quota_bytes = Some(quota);
+        BlobStoreRepo::update(&world.store, &definition, definition.version)
+            .await
+            .unwrap();
+
+        let refused = world.put(&repo, "s/b.bin", &alice, b"0").await;
+        assert_eq!(refused.status(), StatusCode::INSUFFICIENT_STORAGE);
+        let read = world.get(&repo, "s/a.bin", &alice).await;
+        assert_eq!(read.status(), StatusCode::OK, "quota {quota}");
+        assert_eq!(&body_bytes(read).await[..], CONTENT);
+    }
 }
 
 #[tokio::test]

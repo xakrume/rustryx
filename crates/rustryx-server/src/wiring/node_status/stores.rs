@@ -186,17 +186,20 @@ pub(super) fn quota(stores: Option<&[StoreFacts]>) -> Value {
             STORES_PAGE,
         );
     }
-    let over = stores.iter().any(|store| {
-        matches!((store.used_bytes, store.quota_bytes), (Some(used), Some(limit)) if used > limit)
+    // At the limit the store already refuses every write, so that is not healthy either.
+    let full = stores.iter().any(|store| {
+        matches!((store.used_bytes, store.quota_bytes), (Some(used), Some(limit)) if used >= limit)
     });
     let message = stores.iter().map(quota_line).collect::<Vec<_>>().join(" ");
     check(
         "blob_store_quota",
         "Blob store quota",
-        if over { "warning" } else { "ok" },
-        if over { "warning" } else { "info" },
+        if full { "warning" } else { "ok" },
+        if full { "warning" } else { "info" },
         message,
-        over.then_some("Catalogued bytes are above a store quota. Reads are still served."),
+        full.then_some(
+            "A store has reached its quota. Writes to it are refused, reads are still served.",
+        ),
         STORES_PAGE,
     )
 }
