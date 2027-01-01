@@ -49,9 +49,10 @@ BEGIN
         ELSIF jsonb_typeof(flag -> 'set_at') IS DISTINCT FROM 'string' THEN
             RETURN true;
         ELSIF (flag ->> 'set_at') !~
-              '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' THEN
-            -- PostgreSQL accepts date-only text that `ReadOnlyState` rejects. A value the
-            -- API treats as unreadable must freeze writes here too.
+              '^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$' THEN
+            -- PostgreSQL accepts date-only text, hour 24 and second 60, which
+            -- `ReadOnlyState` rejects. A value the API treats as unreadable must
+            -- freeze writes here too.
             RETURN true;
         ELSE
             BEGIN
