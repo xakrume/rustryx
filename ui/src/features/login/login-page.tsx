@@ -9,7 +9,6 @@ import { FormField } from '@/components/form/form-field'
 import { Form, TextField, useZodForm } from '@/components/form/form'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { useCountdown } from '@/hooks/use-countdown'
 import { BrandMark } from '@/features/shell/brand-mark'
@@ -85,27 +84,34 @@ export function LoginPage({ search }: { search: LoginSearch }) {
     <main
       id="main-content"
       tabIndex={-1}
-      className="relative flex min-h-dvh flex-col items-center justify-center gap-4 bg-background p-4 outline-none"
+      className="relative grid min-h-dvh bg-background outline-none lg:grid-cols-[minmax(0,1fr)_minmax(32rem,48%)]"
     >
+      <div className="relative hidden border-r border-border lg:block">
+        <img src="/registry.svg" alt="" className="absolute inset-0 size-full" />
+      </div>
       <div className="absolute top-3 right-3">
         <ThemeMenu />
       </div>
-      <Card className="w-full max-w-sm">
-        <CardHeader className="gap-1.5 px-6 pt-8 pb-4 md:px-8 md:pt-10">
-          <p className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground">
-            <BrandMark className="size-3" />
+      <div className="mx-auto flex w-full min-w-0 max-w-[29rem] flex-col justify-center px-6 py-14 sm:px-8">
+        <header className="mb-6">
+          <p className="mb-8 flex items-center gap-2.5 text-2xl font-semibold tracking-tight lg:hidden">
+            <BrandMark className="size-7" />
             {t('common.appName')}
           </p>
           <h1
             data-page-title=""
             tabIndex={-1}
-            className="font-display text-[2.5rem] leading-[0.9] font-extrabold tracking-[0.005em] outline-none"
+            className="text-3xl font-semibold tracking-tight outline-none"
           >
             {t('auth.login.title')}
           </h1>
-          <p className="text-sm text-muted-foreground">{t('auth.login.subtitle')}</p>
-        </CardHeader>
-        <CardContent className="space-y-4 px-6 pb-8 md:px-8 md:pb-10">
+          <p className="mt-2 text-sm text-muted-foreground">{t('auth.login.subtitle')}</p>
+          <p className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 border-y border-border py-3 text-xs">
+            {__API_MOCK__ ? <strong className="text-signal-text">{t('login.demo')}</strong> : null}
+            <span className="font-mono break-all">{window.location.host}</span>
+          </p>
+        </header>
+        <div className="space-y-4">
           {search.reason === 'expired' ? (
             <Alert variant="info">{t('shell.session.expired')}</Alert>
           ) : null}
@@ -226,15 +232,17 @@ export function LoginPage({ search }: { search: LoginSearch }) {
             </div>
           ) : null}
 
-          <p className="text-xs text-muted-foreground">{t('auth.login.breakGlass')}</p>
+          {oidc?.enabled ? (
+            <p className="text-xs text-muted-foreground">{t('auth.login.breakGlass')}</p>
+          ) : null}
           {returnTo !== '/' ? (
             <p className="text-xs text-muted-foreground">
               {t('auth.login.returnTo', { path: returnTo })}
             </p>
           ) : null}
-        </CardContent>
-      </Card>
-      <LoginFooter />
+        </div>
+        <LoginFooter />
+      </div>
     </main>
   )
 }
@@ -247,7 +255,7 @@ export function LoginPage({ search }: { search: LoginSearch }) {
 function LoginFooter() {
   const info = useQuery(systemInfoQuery)
   return (
-    <footer className="w-full max-w-sm space-y-2 text-center text-xs text-muted-foreground">
+    <footer className="mt-6 space-y-2 border-t border-border pt-4 text-xs text-muted-foreground">
       {info.data?.banner ? <Alert>{info.data.banner}</Alert> : null}
       <p>
         {info.data ? t('login.version', { version: info.data.version }) : t('common.appName')}

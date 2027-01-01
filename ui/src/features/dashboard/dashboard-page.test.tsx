@@ -3,12 +3,40 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { expectNoA11yViolations, renderApp } from '@/test/utils'
+import { server } from '@/test/server'
 import { ABANDONED_RUN, answer, FAILED_RUN, FOR_A_DEVELOPER, UNAVAILABLE } from './summary-fixture'
 
 // The first renders of a file are slow when many test files run at once.
 configure({ asyncUtilTimeout: 10_000 })
 
 describe('dashboard', () => {
+  it('falls back to counts instead of showing cached sizes after an inventory failure', async () => {
+    renderApp('/', { user: 'admin' })
+    const received = await screen.findByText(/Repository list received/)
+    const refresh = screen.getByRole('button', { name: 'Refresh overview' })
+    await waitFor(() => expect(refresh).toBeEnabled())
+    server.use(http.get('/api/v1/repositories', () => HttpResponse.error()))
+    await userEvent.setup().click(refresh)
+    expect(await screen.findByText(/Storage sizes are unavailable/)).toBeInTheDocument()
+    expect(received).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /^Maven/ })).toBeInTheDocument()
+  })
+
+  it('keeps the last summary visible on refresh failure and clears the warning on recovery', async () => {
+    const user = userEvent.setup()
+    renderApp('/', { user: 'admin' })
+    const refresh = await screen.findByRole('button', { name: 'Refresh overview' })
+    await waitFor(() => expect(refresh).toBeEnabled())
+    server.use(http.get('/api/v1/dashboard/summary', () => HttpResponse.error(), { once: true }))
+    await user.click(refresh)
+    const warning = await screen.findByText(/Refresh failed/)
+    expect(screen.getByText(/Summary received/)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Content by format' })).toBeInTheDocument()
+    await waitFor(() => expect(refresh).toBeEnabled())
+    await user.click(refresh)
+    await waitFor(() => expect(warning).not.toBeInTheDocument())
+  })
+
   it('shows an anonymous visitor the public repositories only, and says so', async () => {
     renderApp('/')
     expect(await screen.findByText(/You see public repositories only/)).toBeInTheDocument()

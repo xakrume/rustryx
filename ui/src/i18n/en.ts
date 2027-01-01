@@ -181,7 +181,8 @@ export const en = {
       ssoDefaultProvider: 'Keycloak',
       ssoUnavailable: 'Single sign-on is unavailable right now. Use your local account instead.',
       ssoDisabledReason: 'Single sign-on is not reachable, so this button is disabled.',
-      breakGlass: 'The local administrator account always works, even when single sign-on is down.',
+      breakGlass:
+        'If single sign-on is unavailable, use a local account or contact your administrator.',
       returnTo: 'You will return to {path} after signing in.',
       providersFailed:
         'The sign-in options could not be loaded. The local form is still available.',

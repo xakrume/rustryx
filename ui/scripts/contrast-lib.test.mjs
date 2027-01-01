@@ -49,10 +49,7 @@ describe('design tokens', () => {
   it('must_not_accept_a_token_that_skips_the_proof', () => {
     const extra = tokensCss
       .replace('@theme {', '@theme {\n  --color-mystery: #123456;')
-      .replace(
-        '--color-background: #12171d;',
-        '--color-background: #12171d;\n  --color-mystery: #654321;',
-      )
+      .replace(":root[data-theme='dark'] {", '$&\n  --color-mystery: #654321;')
     expect(parseThemes(extra).dark.has('mystery')).toBe(true)
     const { errors } = evaluate(extra)
     expect(errors.some((e) => e.startsWith('--color-mystery is not in any checked'))).toBe(true)
