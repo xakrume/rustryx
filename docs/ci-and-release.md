@@ -316,12 +316,15 @@ pipeline lists `crates/*/fuzz/fuzz_targets/*.rs` through `ci/list-fuzz-targets.p
 so a new crate target is fuzzed the next night without editing `.gitlab-ci.yml`.
 Each target runs `FUZZ_SECONDS` (600) on a pinned nightly toolchain, the corpus
 is cached between nights, and a crash stores the reproducing input under
-`fuzz-crashes/` for 90 days and fails the pipeline. The same scheduled pipeline
-runs `cargo-audit`, which fetches the advisory database at job start.
+`fuzz-crashes/` for 90 days and fails the pipeline. The cache uses `when: always`,
+so a red night still keeps the corpus. The same scheduled pipeline runs
+`cargo-audit`, which fetches the advisory database at job start. `fuzz` sets
+`needs: []`, so a red `cargo-audit` does not skip the fuzz run.
 
 The schedule itself is a GitLab pipeline schedule on `main` (`17 2 * * *` UTC).
 Until that schedule exists, the same jobs run from a web pipeline with
-`NIGHTLY=1`. Merge request pipelines do not run them.
+`NIGHTLY=1` on the default branch. Merge request pipelines run `cargo-audit`
+and do not run `fuzz`.
 
 ## Pinned actions
 

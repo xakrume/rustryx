@@ -89,8 +89,8 @@ default:
     - when: on_success
 
 .nightly: &nightly
-  - if: $CI_PIPELINE_SOURCE == "schedule"
-  - if: $CI_PIPELINE_SOURCE == "web" && $NIGHTLY == "1"
+  - if: $CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  - if: $CI_PIPELINE_SOURCE == "web" && $NIGHTLY == "1" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 .publishing: &publishing
   - if: $CI_PIPELINE_SOURCE == "schedule"
@@ -374,8 +374,8 @@ fixtures:
 cargo-audit:
   extends: .code-security
   rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule"
-    - if: $CI_PIPELINE_SOURCE == "web" && $NIGHTLY == "1"
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "web" && $NIGHTLY == "1" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
@@ -854,14 +854,18 @@ verify:
 # Schedule (or a web pipeline with NIGHTLY=1) runs cargo-audit above and every
 # cargo-fuzz target found under crates/*/fuzz/fuzz_targets. A crash stores the
 # reproducing input and fails the pipeline. allow_failure is absent on purpose.
+# nightly follows code-security, so without needs: [] a red cargo-audit skips
+# this job. The corpus cache uses when: always so a red night still keeps it.
 fuzz:
   stage: nightly
   image: $RUST_IMAGE
   timeout: 4h
   resource_group: runner-disk
+  needs: []
   rules: *nightly
   cache:
     key: fuzz-corpus
+    when: always
     paths:
       - crates/*/fuzz/corpus
   script:
