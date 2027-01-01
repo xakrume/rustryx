@@ -26,6 +26,7 @@
 
 mod basic_cache;
 mod cache;
+mod drops;
 mod roles;
 
 #[cfg(test)]
@@ -38,6 +39,8 @@ mod tests_basic;
 mod tests_basic_cache;
 #[cfg(test)]
 mod tests_bearer;
+#[cfg(test)]
+mod tests_races;
 #[cfg(test)]
 mod tests_roles;
 #[cfg(test)]
@@ -67,6 +70,7 @@ pub use self::basic_cache::MAX_BASIC_CACHE_TTL;
 use self::basic_cache::{BasicCache, Snapshot};
 pub use self::cache::{DEFAULT_CACHE_CAPACITY, MAX_CACHE_TTL};
 use self::cache::{PrincipalCache, token_key};
+use self::drops::Moment;
 use self::roles::ConfirmedGroups;
 use crate::groups::{JitProvisioner, RoleMapper};
 use crate::login_guard::{LoginGuard, fold_account};
@@ -224,9 +228,11 @@ impl AuthService {
     /// Forgets every cached principal and the cached mapping tables (RBAC data changed,
     /// or the invalidation stream was re-established after a gap).
     pub fn invalidate_all(&self) {
+        // The mapping tables first: a principal that starts to resolve after the principals
+        // were dropped is remembered, so it must not find the old tables.
+        self.mapper.invalidate();
         self.principals.invalidate_all();
         self.basic.invalidate_all();
-        self.mapper.invalidate();
     }
 
     /// Returns a future that applies cross-node invalidation events until `shutdown`
@@ -324,6 +330,9 @@ impl AuthService {
         if cacheable && let Some(hit) = self.principals.get(&key, now).await {
             return Ok(hit);
         }
+        // Before the first read of the account: a change after this moment makes the result
+        // outdated, and then it must not be remembered.
+        let started = self.principals.start();
         let Some(claimed) = self.claim(credentials, context).await? else {
             return Err(AuthFailure::new(
                 None,
@@ -332,14 +341,20 @@ impl AuthService {
         };
         let principal = self.finish_as(claimed).await?;
         if cacheable {
-            self.remember(key, &principal, now).await;
+            self.remember(key, &principal, now, started).await;
         }
         Ok(principal)
     }
 
     /// Caches a principal for as long as its credential and its group confirmation
     /// stay valid. A principal whose credential carries no expiry is not cached.
-    async fn remember(&self, key: [u8; 32], principal: &Principal, now: OffsetDateTime) {
+    async fn remember(
+        &self,
+        key: [u8; 32],
+        principal: &Principal,
+        now: OffsetDateTime,
+        started: Moment,
+    ) {
         let Some(mut valid_until) = principal.expires_at else {
             return;
         };
@@ -347,7 +362,9 @@ impl AuthService {
             let age = time::Duration::try_from(self.groups_max_age).unwrap_or(time::Duration::ZERO);
             valid_until = valid_until.min(confirmed.saturating_add(age));
         }
-        self.principals.put(key, principal, valid_until, now).await;
+        self.principals
+            .put(key, principal, valid_until, now, started)
+            .await;
     }
 
     async fn basic(

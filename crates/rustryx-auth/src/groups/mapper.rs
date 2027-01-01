@@ -32,6 +32,10 @@ pub const MAX_EXTERNAL_GROUPS: usize = 1024;
 /// Default time a loaded mapping table is reused before it is read again.
 pub const DEFAULT_SNAPSHOT_TTL: Duration = Duration::from_secs(30);
 
+/// Tables held at once: one per provider, and room for those of loads that an invalidation
+/// overtook.
+const SNAPSHOT_CAPACITY: u64 = 16;
+
 /// Per provider settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProviderPolicy {
@@ -100,7 +104,10 @@ pub struct RoleMapper {
     mappings: Arc<dyn IdpMappingRepo>,
     roles: Arc<dyn RoleRepo>,
     config: RoleMapperConfig,
-    snapshots: Cache<IdpProvider, Arc<Snapshot>>,
+    /// Bumped by every [`RoleMapper::invalidate`] and part of the cache key. A load that was
+    /// already running then stores its outdated table under the old version, where nobody looks.
+    version: AtomicU64,
+    snapshots: Cache<(u64, IdpProvider), Arc<Snapshot>>,
     unknown_groups: AtomicU64,
 }
 
@@ -124,13 +131,14 @@ impl RoleMapper {
         config: RoleMapperConfig,
     ) -> Self {
         let snapshots = Cache::builder()
-            .max_capacity(4)
+            .max_capacity(SNAPSHOT_CAPACITY)
             .time_to_live(config.snapshot_ttl)
             .build();
         Self {
             mappings,
             roles,
             config,
+            version: AtomicU64::new(0),
             snapshots,
             unknown_groups: AtomicU64::new(0),
         }
@@ -150,6 +158,8 @@ impl RoleMapper {
 
     /// Drops the cached mapping tables. Call on `InvalidationEvent::Rbac` and `Reset`.
     pub fn invalidate(&self) {
+        // The version first, so that whoever asks from now on reads the store again.
+        self.version.fetch_add(1, Ordering::AcqRel);
         self.snapshots.invalidate_all();
     }
 
@@ -161,8 +171,9 @@ impl RoleMapper {
     }
 
     async fn snapshot(&self, provider: IdpProvider) -> Result<Arc<Snapshot>, AuthError> {
+        let key = (self.version.load(Ordering::Acquire), provider);
         self.snapshots
-            .try_get_with(provider, self.load(provider))
+            .try_get_with(key, self.load(provider))
             .await
             .map_err(|shared| match &*shared {
                 StoreError::Unavailable(_) => {
