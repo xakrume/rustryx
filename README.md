@@ -34,7 +34,7 @@ that table. Known gaps are in [docs/core-gaps.md](docs/core-gaps.md).
 | npm | hosted works; proxy and group have unit tests only; `npm login` works with a local or LDAP password |
 | PyPI | implemented, but no test uploads, downloads or proxies a file |
 | Docker and OCI | pull, single-request push and chunked push work on local and S3 stores; proxy and group are untested |
-| RPM, APT, APK | served by `rustryx-format-raw` as plain file trees, with an administrator action that syncs a proxy; no index generation, signing or metadata merge, and no end to end test |
+| RPM, APT, APK | served by `rustryx-format-raw` as plain file trees, with an administrator action that syncs a proxy; no index generation, signing or metadata merge. The Yum client test downloads a package through both a proxy and a group. |
 
 Not there yet, among others: cleanup policies are stored but not executed,
 scheduled tasks have no handlers, garbage collection is started by hand, and
