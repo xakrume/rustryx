@@ -24,12 +24,12 @@
 
 <a href="docs/screenshots.md">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/screens/repositories-dark.png">
-    <img src="docs/images/screens/repositories-light.png" alt="Rustryx repositories and storage map" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/screens/home-dark.png">
+    <img src="docs/images/screens/home-light.png" alt="Rustryx home dashboard" width="100%">
   </picture>
 </a>
 
-<p align="center"><sub>Repositories with sample data · <a href="docs/screenshots.md">See all 23 screens in light and dark mode</a></sub></p>
+<p align="center"><sub>Home dashboard with sample data · <a href="docs/screenshots.md">See all 23 screens in light and dark mode</a></sub></p>
 
 ## Try the interface
 
