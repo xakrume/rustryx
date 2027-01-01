@@ -398,6 +398,21 @@ export function buildSnippets(input: SnippetInput): ClientSnippet[] {
       ]
     case 'apt':
       return [
+        ...(input.anonymous
+          ? []
+          : [
+              snippet({
+                id: 'apt-auth',
+                client: 'apt',
+                title: 'Store the credentials',
+                purpose: 'login',
+                language: 'text',
+                file: '/etc/apt/auth.conf.d/rustryx.conf',
+                content: `machine ${input.url.replace(/^https:\/\//, '')} login <USERNAME> password <TOKEN>`,
+                placeholders: [USERNAME, TOKEN],
+                requires: 'browse',
+              }),
+            ]),
         snippet({
           id: 'apt-source',
           client: 'apt',

@@ -25,6 +25,8 @@ use rustryx_format_raw::rpm_index::{self, IndexError};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+#[cfg(test)]
+mod apt_tests;
 mod block;
 mod exclusion;
 
@@ -378,10 +380,16 @@ async fn run_sync(
         serde_json::json!({ "status": "started" }),
     )
     .await;
-    let mut packages = match repository.format {
-        RepoFormat::Rpm => rpm_packages(api, &repository, &principal, name).await?,
+    let (mut packages, unreadable) = match repository.format {
+        RepoFormat::Rpm => (
+            rpm_packages(api, &repository, &principal, name).await?,
+            Vec::new(),
+        ),
         RepoFormat::Apt => apt_packages(api, &repository, &principal, name).await?,
-        RepoFormat::Apk => apk_packages(api, &repository, &principal, name).await?,
+        RepoFormat::Apk => (
+            apk_packages(api, &repository, &principal, name).await?,
+            Vec::new(),
+        ),
         _ => return Err("this repository cannot be synchronized".to_owned()),
     };
     if stopping(api, name) {
@@ -435,7 +443,11 @@ async fn run_sync(
         }
         futures::future::join_all(work).await;
     }
-    Ok(())
+    if unreadable.is_empty() {
+        Ok(())
+    } else {
+        Err(unreadable.join("; "))
+    }
 }
 
 fn note_skipped(api: &SyncApi, name: &str) {
@@ -591,31 +603,36 @@ async fn rpm_packages(
     Ok(packages)
 }
 
+/// The packages of every distribution, and one message for each distribution without an index
+/// this code can read. Such a distribution fails the run only after the packages of the others
+/// are fetched.
 async fn apt_packages(
     api: &SyncApi,
     repository: &Arc<rustryx_core::model::Repository>,
     principal: &Principal,
     name: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Vec<String>), String> {
     let scope = mirror_scope(repository, &["amd64".to_owned()]);
     let mut packages = Vec::new();
+    let mut unreadable = Vec::new();
     for distribution in &scope.distributions {
         if stopping(api, name) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
-        let release_path = format!("dists/{distribution}/Release");
-        if path_excluded(&repository.format_config, &release_path) {
-            return Err(format!("{release_path} is excluded"));
-        }
-        let release_bytes =
-            read_path(api, repository, principal, name, &release_path, INDEX_LIMIT).await?;
-        let release =
-            String::from_utf8(release_bytes).map_err(|_| format!("{release_path} is not UTF-8"))?;
+        let release = apt_release(api, repository, principal, name, distribution).await?;
         let indexes = apt_index::package_indexes(&release, &scope.components, &scope.architectures)
             .map_err(apt_error)?;
+        if indexes.is_empty() {
+            // Nothing to read is not an empty mirror: a run that ended here as a success would
+            // read as "everything is cached".
+            unreadable.push(format!(
+                "dists/{distribution} lists no Packages or Packages.gz for the selected components and architectures"
+            ));
+            continue;
+        }
         for index in indexes {
             if stopping(api, name) {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), Vec::new()));
             }
             let path = format!("dists/{distribution}/{index}");
             if path_excluded(&repository.format_config, &path) {
@@ -627,7 +644,54 @@ async fn apt_packages(
             packages.extend(apt_index::package_paths(&text).map_err(apt_error)?);
         }
     }
-    Ok(packages)
+    // A package of architecture `all` is listed once per architecture.
+    packages.sort();
+    packages.dedup();
+    Ok((packages, unreadable))
+}
+
+/// The release document of a distribution: `InRelease`, which `apt` asks for first, or the pair
+/// `Release` and `Release.gpg` of an upstream without it. What is read here is cached, so a
+/// client finds the signature next to the index.
+///
+/// Only `Release` has to be there. An upstream on object storage answers 403 for a file it does
+/// not have, which reaches this code as a 502, so a missing file cannot be told from a failure.
+async fn apt_release(
+    api: &SyncApi,
+    repository: &Arc<rustryx_core::model::Repository>,
+    principal: &Principal,
+    name: &str,
+    distribution: &str,
+) -> Result<String, String> {
+    let config = &repository.format_config;
+    let signed = format!("dists/{distribution}/InRelease");
+    if !path_excluded(config, &signed) {
+        match read_path(api, repository, principal, name, &signed, INDEX_LIMIT).await {
+            // Some upstreams answer 200 with an error page for a file they do not have.
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) if apt_index::has_hash_section(&text) => return Ok(text),
+                _ => tracing::info!(
+                    path = %signed,
+                    "InRelease is not a release document, reading Release instead"
+                ),
+            },
+            Err(error) => tracing::info!(%error, "no InRelease, reading Release instead"),
+        }
+    }
+    let plain = format!("dists/{distribution}/Release");
+    if path_excluded(config, &plain) {
+        return Err(format!("{plain} is excluded"));
+    }
+    let bytes = read_path(api, repository, principal, name, &plain, INDEX_LIMIT).await?;
+    let signature = format!("{plain}.gpg");
+    if !path_excluded(config, &signature)
+        && let Err(error) =
+            read_path(api, repository, principal, name, &signature, INDEX_LIMIT).await
+    {
+        // An unsigned repository has no signature, which is not a failure of the run.
+        tracing::warn!(%error, "the signature of the Release file was not cached");
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{plain} is not UTF-8"))
 }
 
 async fn apk_packages(
@@ -819,6 +883,9 @@ fn apt_error(error: apt_index::IndexError) -> String {
         apt_index::IndexError::Syntax => "the APT index is not valid".to_owned(),
         apt_index::IndexError::Path => {
             "the APT index contains a path outside the repository".to_owned()
+        }
+        apt_index::IndexError::TooLarge => {
+            "the APT index is larger than the index limit".to_owned()
         }
     }
 }
