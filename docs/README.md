@@ -22,6 +22,7 @@ and [known gaps](core-gaps.md) before relying on a feature in a pipeline.
 ## Develop Rustryx
 
 - [Contribution guide](../CONTRIBUTING.md) · [Repository request pipeline](format-core.md) · [UI architecture](ui-architecture.md)
+- [Visual identity and operator trust](../DESIGN.md) · [Interface requirements](ui-design-brief.md)
 - [Test fixtures](testkit.md) · [Test server](testserver.md) · [CI and releases](ci-and-release.md) · [Supply chain](supply-chain.md)
 
 The [Wiki sources](wiki/) live alongside the reference guides. Update the

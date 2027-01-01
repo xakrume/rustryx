@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { KeyRound, Plus, Upload } from 'lucide-react'
+import { KeyRound, Plus, RefreshCw, Upload } from 'lucide-react'
 import { ErrorPanel } from '@/components/error-panel'
 import { PageHeader } from '@/components/page-header'
 import { Alert } from '@/components/ui/alert'
@@ -10,6 +10,7 @@ import { usePermissions } from '@/features/auth/use-permissions'
 import { repositoryStorageQuery, type RepositoryStorage } from '@/features/repositories/api'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { t } from '@/i18n'
+import { formatDateTime } from '@/lib/format'
 import { dashboardQuery, type DashboardSummary } from './api'
 import { ActivityBlock, FailedRunsBlock } from './event-blocks'
 import { FormatBlock } from './format-block'
@@ -76,7 +77,11 @@ function ActivityPart({ summary }: PartProps) {
   return <ActivityBlock events={events} showAll={permissions.can.view_audit} />
 }
 
-function Overview({ summary, storage }: PartProps & { storage: RepositoryStorage | undefined }) {
+function Overview({
+  summary,
+  storage,
+  sizesAt,
+}: PartProps & { storage: RepositoryStorage | undefined; sizesAt: number }) {
   return (
     <div className="flex flex-col gap-10">
       <div className="flex flex-col gap-4">
@@ -86,6 +91,14 @@ function Overview({ summary, storage }: PartProps & { storage: RepositoryStorage
       <div className="flex flex-wrap gap-10">
         <div className={MAIN_COLUMN}>
           <FormatBlock byFormat={summary.repositories.by_format} storage={storage} />
+          {storage && storage.items.length > 0 ? (
+            <time
+              className="mt-3 block text-xs text-muted-foreground tabular-nums"
+              dateTime={new Date(sizesAt).toISOString()}
+            >
+              {t('home.sizesReceived', { time: formatDateTime(new Date(sizesAt)) })}
+            </time>
+          ) : null}
         </div>
         {/* Without a side part the column is gone, and the formats take the whole width. */}
         <div className={`${SIDE_COLUMN} flex flex-col gap-10 empty:hidden`}>
@@ -155,16 +168,38 @@ function QuickActions() {
 }
 
 export function DashboardPage() {
-  const { data, isPending, error, refetch } = useQuery(dashboardQuery)
+  const { data, dataUpdatedAt, isFetching, isPending, error, refetch } = useQuery(dashboardQuery)
   // Asked for next to the summary, not after it. Its failure is not an error of this page: the
   // format block then works from the counts of the summary.
-  const { data: storage } = useQuery(repositoryStorageQuery)
+  const storage = useQuery(repositoryStorageQuery)
   const showSkeleton = useDelayedFlag(isPending, 150)
   const permissions = usePermissions()
   return (
     <>
       <PageHeader
         title={t('pages.home')}
+        description={
+          data ? (
+            <span className="flex flex-wrap items-center gap-x-2 text-xs tabular-nums">
+              <time dateTime={new Date(dataUpdatedAt).toISOString()}>
+                {t('home.summaryReceived', { time: formatDateTime(new Date(dataUpdatedAt)) })}
+              </time>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={isFetching || storage.isFetching}
+                onClick={() => {
+                  void refetch()
+                  void storage.refetch()
+                }}
+              >
+                <RefreshCw aria-hidden="true" />
+                {t('home.refresh')}
+              </Button>
+            </span>
+          ) : undefined
+        }
         actions={permissions.authenticated ? <QuickActions /> : undefined}
       />
       {error && !data ? (
@@ -174,7 +209,23 @@ export function DashboardPage() {
           title={t('dashboard.loadFailed')}
         />
       ) : data ? (
-        <Overview summary={data} storage={storage} />
+        <>
+          {error ? (
+            <Alert className="mb-4" variant="warning">
+              {t('home.refreshFailed')}
+            </Alert>
+          ) : null}
+          {storage.isError ? (
+            <Alert className="mb-4" variant="warning">
+              {t('home.storageFailed')}
+            </Alert>
+          ) : null}
+          <Overview
+            summary={data}
+            storage={storage.isError ? undefined : storage.data}
+            sizesAt={storage.dataUpdatedAt}
+          />
+        </>
       ) : (
         <OverviewSkeleton visible={showSkeleton} />
       )}

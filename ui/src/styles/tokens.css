@@ -8,7 +8,7 @@
  * whatever needs attention, and nothing else. Lists carry a small square of color and plain
  * words instead of filled badges. Corners are 4px on small marks and navigation items, 6px on
  * controls and panels, 12px on dialogs. Shadows belong to floating layers only. The page title
- * and the brand name use the condensed display face; everything else is the text face. The
+ * and brand name use the same sans family as controls, with tighter spacing. The
  * values are the contract; docs/ui-design-brief.md still wins on accessibility rules.
  *
  * Invariants (held by scripts/check-contrast.mjs, which runs in `npm run lint`):
@@ -111,11 +111,6 @@
   /* The text face first (self-hosted, three weights), then the system faces while it loads. */
   --font-sans:
     'IBM Plex Sans', system-ui, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
-  /* The display face: the page title and the brand name, nothing else. One weight (800). The
-     fallbacks are narrow faces, so the title does not jump wide while the file loads. */
-  --font-display:
-    'Sofia Sans Extra Condensed', 'Avenir Next Condensed', 'Arial Narrow', 'Helvetica Neue', Arial,
-    sans-serif;
   /* Code font only for technical values (coordinates, digests, paths, commands, logs). */
   --font-mono:
     ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'Fira Code Variable', Consolas,
@@ -205,19 +200,19 @@
 /* ---- Dark theme: the same plan at night, a blue black page and pale ink ----
    scripts/contrast-lib.mjs finds this block by its selector. */
 :root[data-theme='dark'] {
-  --color-background: #12171d;
+  --color-background: #10151e;
   --color-foreground: #eceff2;
-  --color-card: #12171d;
+  --color-card: #10151e;
   --color-card-foreground: #eceff2;
-  --color-popover: #1a2129;
+  --color-popover: #1a2230;
   --color-popover-foreground: #eceff2;
   --color-primary: #eceff2;
-  --color-on-primary: #12171d;
+  --color-on-primary: #10151e;
   --color-secondary: #252e38;
   --color-on-secondary: #eceff2;
   --color-accent: #eceff2;
-  --color-on-accent: #12171d;
-  --color-muted: #1a2129;
+  --color-on-accent: #10151e;
+  --color-muted: #1a2230;
   --color-muted-foreground: #98a3af;
   --color-border: #28323d;
   --color-input: #6b7683;
@@ -226,7 +221,7 @@
   --color-signal: #ff6a2e;
   --color-signal-text: #ff8a5a;
   --color-destructive: #f2616b;
-  --color-on-destructive: #12171d;
+  --color-on-destructive: #10151e;
   --color-destructive-subtle: #2b161a;
   --color-destructive-text: #ff8f96;
   --color-success: #4cba7f;

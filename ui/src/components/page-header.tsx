@@ -15,8 +15,7 @@ export interface PageHeaderProps {
  * change the shell moves focus here and announces the title, so keyboard and screen reader
  * users land at the top of the new page instead of on a dead link (WCAG 2.4.3).
  *
- * The title is the one place the display face is used on a page: large, condensed and tight,
- * with the description under it in muted text.
+ * Keep long operational titles readable alongside the page actions.
  */
 export function PageHeader({ title, description, actions, className }: PageHeaderProps) {
   usePageTitle(title)
@@ -26,7 +25,7 @@ export function PageHeader({ title, description, actions, className }: PageHeade
         <h1
           data-page-title=""
           tabIndex={-1}
-          className="font-display text-[2.5rem] leading-[0.9] font-extrabold tracking-[0.005em] break-words text-foreground outline-none lg:text-[3.25rem]"
+          className="text-2xl font-semibold tracking-tight break-words text-foreground outline-none lg:text-3xl"
         >
           {title}
         </h1>

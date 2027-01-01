@@ -30,6 +30,11 @@ export function TopBar({ onOpenMenu }: { onOpenMenu: () => void }) {
       <div className="min-w-0 flex-1">
         <Breadcrumbs />
       </div>
+      {__API_MOCK__ ? (
+        <span className="shrink-0 px-2 text-xs font-semibold text-signal-text">
+          {t('home.demo')}
+        </span>
+      ) : null}
       <Button
         variant="outline"
         className="mr-2 w-72 justify-start gap-2 font-normal! text-muted-foreground! hover:border-muted-foreground max-lg:hidden"

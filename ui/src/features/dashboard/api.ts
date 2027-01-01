@@ -20,4 +20,7 @@ export const dashboardQuery = queryOptions({
   queryKey: dashboardKeys.summary(),
   queryFn: ({ signal }) => unwrap(api.GET('/api/v1/dashboard/summary', { signal })),
   staleTime: STALE_TIME.default,
+  // Poll only the summary while the page is visible, not the full repository inventory.
+  refetchInterval: 60_000,
+  refetchIntervalInBackground: false,
 })

@@ -19,8 +19,8 @@ import { useSidebarState } from './use-sidebar-state'
  * (<main>), so the page behind a dialog has nothing of its own to scroll.
  *
  * The sidebar and the drawer sit on the page color and are told from the page by a rule on
- * their edge. The brand above the navigation (a signal square and the name in the display
- * face) is decoration in the sidebar, where the document title names the product, and the
+ * their edge. The brand above the navigation is decoration in the sidebar,
+ * where the document title names the product, and the
  * title of the drawer.
  *
  * <main id="main-content" tabIndex={-1}> is the skip link target and the fallback of the focus
@@ -48,13 +48,13 @@ export function AppShell() {
             <div
               aria-hidden="true"
               className={cn(
-                'flex h-(--topbar-h) shrink-0 items-center gap-2',
+                'flex h-(--topbar-h) shrink-0 items-center gap-2.5 border-b border-border',
                 collapsed ? 'justify-center' : 'px-5',
               )}
             >
-              <BrandMark className="size-3.5" />
+              <BrandMark className="size-7" />
               {collapsed ? null : (
-                <span className="font-display text-3xl leading-none font-extrabold tracking-[0.01em] whitespace-nowrap">
+                <span className="text-2xl leading-none font-semibold tracking-tight whitespace-nowrap">
                   {t('common.appName')}
                 </span>
               )}
@@ -83,8 +83,8 @@ export function AppShell() {
           <SheetContent side="left" className="bg-background!" hideCloseButton={false}>
             {/* The ! marks win over the dialog title's own size, weight and tracking: cn() does
                 not merge classes. */}
-            <SheetTitle className="flex items-center gap-2 px-5 pt-5 pb-3 font-display text-3xl! leading-none! font-extrabold! tracking-[0.01em]!">
-              <BrandMark className="size-3.5" />
+            <SheetTitle className="flex items-center gap-2.5 px-5 pt-5 pb-3 text-2xl! leading-none! font-semibold! tracking-tight!">
+              <BrandMark className="size-7" />
               {t('common.appName')}
             </SheetTitle>
             <SheetDescription className="sr-only">{t('a11y.mainNavigation')}</SheetDescription>
