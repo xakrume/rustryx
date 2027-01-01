@@ -9,9 +9,19 @@
 
 <p align="center">
   <a href="#status"><img alt="Pre-release" src="https://img.shields.io/badge/status-pre--release-e8501a?style=flat-square"></a>
+  <a href="https://github.com/xakrume/rustryx/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/xakrume/rustryx?style=flat-square&amp;color=f59e0b"></a>
+  <a href="https://github.com/xakrume/rustryx/forks"><img alt="GitHub forks" src="https://img.shields.io/github/forks/xakrume/rustryx?style=flat-square&amp;color=0284c7"></a>
+  <a href="https://github.com/xakrume/rustryx/commits/main/"><img alt="Last commit" src="https://img.shields.io/github/last-commit/xakrume/rustryx/main?style=flat-square&amp;color=64748b"></a>
   <a href="https://github.com/xakrume/rustryx/actions/workflows/ci.yml"><img alt="GitHub CI" src="https://img.shields.io/github/actions/workflow/status/xakrume/rustryx/ci.yml?branch=main&amp;style=flat-square&amp;label=CI"></a>
-  <a href="Cargo.toml"><img alt="Rust" src="https://img.shields.io/badge/Rust-263244?style=flat-square&amp;logo=rust"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-237864?style=flat-square"></a>
+  <br>
+  <a href="rust-toolchain.toml"><img alt="Rust 1.99" src="https://img.shields.io/badge/Rust-1.99-e8501a?style=flat-square&amp;logo=rust"></a>
+  <a href="ui/package.json"><img alt="React 19" src="https://img.shields.io/badge/React-19-61dafb?style=flat-square&amp;logo=react"></a>
+  <a href="ui/package.json"><img alt="TypeScript 5.9" src="https://img.shields.io/badge/TypeScript-5.9-3178c6?style=flat-square&amp;logo=typescript&amp;logoColor=white"></a>
+  <a href="ui/package.json"><img alt="Vite 7" src="https://img.shields.io/badge/Vite-7-7953d2?style=flat-square&amp;logo=vite&amp;logoColor=white"></a>
+  <a href="docs/db.md"><img alt="PostgreSQL 16" src="https://img.shields.io/badge/PostgreSQL-16-4169e1?style=flat-square&amp;logo=postgresql&amp;logoColor=white"></a>
+  <a href="deploy/compose/services.yaml"><img alt="Redis 7" src="https://img.shields.io/badge/Redis-7-dc382d?style=flat-square&amp;logo=redis&amp;logoColor=white"></a>
+  <a href="#run-the-services"><img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-2496ed?style=flat-square&amp;logo=docker&amp;logoColor=white"></a>
 </p>
 
 <p align="center">
