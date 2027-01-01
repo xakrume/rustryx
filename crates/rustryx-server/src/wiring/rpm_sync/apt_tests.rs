@@ -30,8 +30,13 @@ struct Mirror {
 
 impl Mirror {
     async fn new() -> Self {
+        Self::of(&["stable"]).await
+    }
+
+    async fn of(distributions: &[&str]) -> Self {
         let store = MemStore::with_builtin_roles().with_default_blob_store();
-        let proxy = repository("debian", RepoFormat::Apt, RepoType::Proxy);
+        let mut proxy = repository("debian", RepoFormat::Apt, RepoType::Proxy);
+        proxy.format_config = serde_json::json!({ "distributions": distributions });
         RepositoryRepo::create(&store, &proxy)
             .await
             .expect("create");
@@ -153,4 +158,46 @@ async fn must_not_report_success_when_the_release_has_no_index_it_can_read() {
     assert_eq!(view["status"], "failed", "{view}");
     let error = view["error"].as_str().expect("error");
     assert!(error.contains("no Packages"), "{error}");
+}
+
+#[tokio::test]
+async fn a_distribution_without_a_readable_index_fails_the_run_after_the_others_are_fetched() {
+    for distributions in [["stable", "old"], ["old", "stable"]] {
+        let mirror = Mirror::of(&distributions).await;
+        mirror.serve(IN_RELEASE, INDEX);
+        mirror.serve(
+            "dists/old/InRelease",
+            "SHA256:\n aaaa 10 main/binary-amd64/Packages.xz\n",
+        );
+        mirror.serve_packages();
+
+        let view = mirror.sync().await;
+        assert_eq!(view["status"], "failed", "{distributions:?}: {view}");
+        let error = view["error"].as_str().expect("error");
+        assert!(error.contains("dists/old "), "{error}");
+        assert!(!error.contains("dists/stable "), "{error}");
+        assert_eq!(view["packages_total"], 1, "{distributions:?}: {view}");
+        assert_eq!(view["packages_fetched"], 1, "{distributions:?}: {view}");
+        mirror.wait_cached(DEB).await;
+    }
+}
+
+#[tokio::test]
+async fn an_inrelease_that_is_not_a_release_document_is_read_through_release() {
+    let bodies: [&[u8]; 3] = [
+        b"<!DOCTYPE html>\n<html><body>Not found</body></html>\n",
+        b"Suite: stable\nCodename: trixie\n",
+        b"\xff\xfe",
+    ];
+    for body in bodies {
+        let mirror = Mirror::new().await;
+        mirror.serve(IN_RELEASE, body);
+        mirror.serve(RELEASE, INDEX);
+        mirror.serve_packages();
+
+        let view = mirror.sync().await;
+        assert_eq!(view["status"], "succeeded", "{view}");
+        assert_eq!(view["packages_fetched"], 1, "{view}");
+        mirror.wait_cached(RELEASE).await;
+    }
 }

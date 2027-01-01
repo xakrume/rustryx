@@ -5,7 +5,7 @@
 
 use std::io::Read;
 
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 
 /// Why an index could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +21,13 @@ pub enum IndexError {
 /// The largest `Packages` document [`inflate`] returns. A few megabytes of gzip can inflate to
 /// gigabytes, so the size of the compressed file bounds nothing.
 pub const MAX_INFLATED: u64 = 512 * 1024 * 1024;
+
+/// Whether a document has a section of file hashes, which every `Release` file has. An error page
+/// served with status 200 has none.
+#[must_use]
+pub fn has_hash_section(release: &str) -> bool {
+    release.lines().any(opens_hash_section)
+}
 
 /// `Packages` paths from a `Release` file, relative to `dists/<suite>/`.
 ///
@@ -95,7 +102,7 @@ fn inflate_within(bytes: &[u8], limit: u64) -> Result<Vec<u8>, IndexError> {
     if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
         let mut out = Vec::new();
         // One byte over the limit tells a document that is too large from one that just fits.
-        let read = GzDecoder::new(bytes)
+        let read = MultiGzDecoder::new(bytes)
             .take(limit.saturating_add(1))
             .read_to_end(&mut out)
             .map_err(|_| IndexError::Syntax)?;
@@ -157,6 +164,10 @@ fn architecture_allowed(path: &str, architectures: &[String]) -> bool {
         .any(|arch| path.contains(&format!("/binary-{arch}/")))
 }
 
+fn opens_hash_section(line: &str) -> bool {
+    !line.starts_with(' ') && matches!(line.trim(), "SHA256:" | "SHA512:" | "MD5Sum:")
+}
+
 fn release_paths(release: &str) -> Result<Vec<String>, IndexError> {
     let mut paths = Vec::new();
     let mut in_files = false;
@@ -165,7 +176,7 @@ fn release_paths(release: &str) -> Result<Vec<String>, IndexError> {
             continue;
         }
         if !line.starts_with(' ') {
-            in_files = matches!(line.trim(), "SHA256:" | "SHA512:" | "MD5Sum:");
+            in_files = opens_hash_section(line);
             continue;
         }
         if !in_files {
@@ -257,6 +268,21 @@ iQIzBAEBCAAdFiEE
     }
 
     #[test]
+    fn only_a_document_with_file_hashes_has_a_hash_section() {
+        assert!(has_hash_section(RELEASE));
+        assert!(has_hash_section(
+            "MD5Sum:\r\n aaaa 1 main/binary-amd64/Packages.xz\r\n"
+        ));
+        for other in [
+            "",
+            "<html>\n SHA256:\n</html>\n",
+            "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSuite: stable\n",
+        ] {
+            assert!(!has_hash_section(other), "{other}");
+        }
+    }
+
+    #[test]
     fn must_not_inflate_past_the_limit() {
         use std::io::Write;
         let gzip = |data: &[u8]| {
@@ -266,6 +292,9 @@ iQIzBAEBCAAdFiEE
             encoder.finish().unwrap()
         };
         let packed = gzip(&[b'a'; 1000]);
+        let members = [gzip(b"one"), gzip(b"two")].concat();
+        assert_eq!(inflate_within(&members, 6).unwrap(), b"onetwo");
+        assert_eq!(inflate_within(&members, 5), Err(IndexError::TooLarge));
         assert_eq!(inflate_within(&packed, 1000).unwrap().len(), 1000);
         assert_eq!(inflate_within(&packed, 999), Err(IndexError::TooLarge));
         assert_eq!(

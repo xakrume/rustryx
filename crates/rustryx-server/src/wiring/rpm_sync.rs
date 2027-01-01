@@ -380,10 +380,16 @@ async fn run_sync(
         serde_json::json!({ "status": "started" }),
     )
     .await;
-    let mut packages = match repository.format {
-        RepoFormat::Rpm => rpm_packages(api, &repository, &principal, name).await?,
+    let (mut packages, unreadable) = match repository.format {
+        RepoFormat::Rpm => (
+            rpm_packages(api, &repository, &principal, name).await?,
+            Vec::new(),
+        ),
         RepoFormat::Apt => apt_packages(api, &repository, &principal, name).await?,
-        RepoFormat::Apk => apk_packages(api, &repository, &principal, name).await?,
+        RepoFormat::Apk => (
+            apk_packages(api, &repository, &principal, name).await?,
+            Vec::new(),
+        ),
         _ => return Err("this repository cannot be synchronized".to_owned()),
     };
     if stopping(api, name) {
@@ -437,7 +443,11 @@ async fn run_sync(
         }
         futures::future::join_all(work).await;
     }
-    Ok(())
+    if unreadable.is_empty() {
+        Ok(())
+    } else {
+        Err(unreadable.join("; "))
+    }
 }
 
 fn note_skipped(api: &SyncApi, name: &str) {
@@ -593,17 +603,21 @@ async fn rpm_packages(
     Ok(packages)
 }
 
+/// The packages of every distribution, and one message for each distribution without an index
+/// this code can read. Such a distribution fails the run only after the packages of the others
+/// are fetched.
 async fn apt_packages(
     api: &SyncApi,
     repository: &Arc<rustryx_core::model::Repository>,
     principal: &Principal,
     name: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Vec<String>), String> {
     let scope = mirror_scope(repository, &["amd64".to_owned()]);
     let mut packages = Vec::new();
+    let mut unreadable = Vec::new();
     for distribution in &scope.distributions {
         if stopping(api, name) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         let release = apt_release(api, repository, principal, name, distribution).await?;
         let indexes = apt_index::package_indexes(&release, &scope.components, &scope.architectures)
@@ -611,13 +625,14 @@ async fn apt_packages(
         if indexes.is_empty() {
             // Nothing to read is not an empty mirror: a run that ended here as a success would
             // read as "everything is cached".
-            return Err(format!(
+            unreadable.push(format!(
                 "dists/{distribution} lists no Packages or Packages.gz for the selected components and architectures"
             ));
+            continue;
         }
         for index in indexes {
             if stopping(api, name) {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), Vec::new()));
             }
             let path = format!("dists/{distribution}/{index}");
             if path_excluded(&repository.format_config, &path) {
@@ -632,7 +647,7 @@ async fn apt_packages(
     // A package of architecture `all` is listed once per architecture.
     packages.sort();
     packages.dedup();
-    Ok(packages)
+    Ok((packages, unreadable))
 }
 
 /// The release document of a distribution: `InRelease`, which `apt` asks for first, or the pair
@@ -652,9 +667,14 @@ async fn apt_release(
     let signed = format!("dists/{distribution}/InRelease");
     if !path_excluded(config, &signed) {
         match read_path(api, repository, principal, name, &signed, INDEX_LIMIT).await {
-            Ok(bytes) => {
-                return String::from_utf8(bytes).map_err(|_| format!("{signed} is not UTF-8"));
-            }
+            // Some upstreams answer 200 with an error page for a file they do not have.
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) if apt_index::has_hash_section(&text) => return Ok(text),
+                _ => tracing::info!(
+                    path = %signed,
+                    "InRelease is not a release document, reading Release instead"
+                ),
+            },
             Err(error) => tracing::info!(%error, "no InRelease, reading Release instead"),
         }
     }
