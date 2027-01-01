@@ -38,7 +38,7 @@ pub(super) async fn refuse_blocked(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
@@ -112,7 +112,7 @@ mod tests {
     }
 
     /// The sync routes over an engine whose upstream is scripted.
-    fn node(store: &MemStore) -> (Router, Arc<FakeUpstream>) {
+    pub(in crate::wiring::rpm_sync) fn node(store: &MemStore) -> (Router, Arc<FakeUpstream>) {
         let upstream = FakeUpstream::new();
         (node_over(store, upstream.clone()), upstream)
     }
@@ -142,10 +142,15 @@ mod tests {
 
     /// Starts a run and waits until it is over.
     async fn run(app: &Router) -> Value {
-        let started = send(app, "POST", SYNC, None, None).await;
+        run_at(app, SYNC).await
+    }
+
+    /// [`run`] for the repository whose sync route is `sync`.
+    pub(in crate::wiring::rpm_sync) async fn run_at(app: &Router, sync: &str) -> Value {
+        let started = send(app, "POST", sync, None, None).await;
         assert_eq!(started.status, StatusCode::ACCEPTED, "{}", started.body);
         for _ in 0..1000 {
-            let view = send(app, "GET", SYNC, None, None).await.body;
+            let view = send(app, "GET", sync, None, None).await.body;
             if view["status"] != "running" {
                 return view;
             }

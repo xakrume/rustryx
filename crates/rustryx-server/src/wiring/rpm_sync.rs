@@ -25,6 +25,8 @@ use rustryx_format_raw::rpm_index::{self, IndexError};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+#[cfg(test)]
+mod apt_tests;
 mod block;
 mod exclusion;
 
@@ -603,16 +605,16 @@ async fn apt_packages(
         if stopping(api, name) {
             return Ok(Vec::new());
         }
-        let release_path = format!("dists/{distribution}/Release");
-        if path_excluded(&repository.format_config, &release_path) {
-            return Err(format!("{release_path} is excluded"));
-        }
-        let release_bytes =
-            read_path(api, repository, principal, name, &release_path, INDEX_LIMIT).await?;
-        let release =
-            String::from_utf8(release_bytes).map_err(|_| format!("{release_path} is not UTF-8"))?;
+        let release = apt_release(api, repository, principal, name, distribution).await?;
         let indexes = apt_index::package_indexes(&release, &scope.components, &scope.architectures)
             .map_err(apt_error)?;
+        if indexes.is_empty() {
+            // Nothing to read is not an empty mirror: a run that ended here as a success would
+            // read as "everything is cached".
+            return Err(format!(
+                "dists/{distribution} lists no Packages or Packages.gz for the selected components and architectures"
+            ));
+        }
         for index in indexes {
             if stopping(api, name) {
                 return Ok(Vec::new());
@@ -627,7 +629,49 @@ async fn apt_packages(
             packages.extend(apt_index::package_paths(&text).map_err(apt_error)?);
         }
     }
+    // A package of architecture `all` is listed once per architecture.
+    packages.sort();
+    packages.dedup();
     Ok(packages)
+}
+
+/// The release document of a distribution: `InRelease`, which `apt` asks for first, or the pair
+/// `Release` and `Release.gpg` of an upstream without it. What is read here is cached, so a
+/// client finds the signature next to the index.
+///
+/// Only `Release` has to be there. An upstream on object storage answers 403 for a file it does
+/// not have, which reaches this code as a 502, so a missing file cannot be told from a failure.
+async fn apt_release(
+    api: &SyncApi,
+    repository: &Arc<rustryx_core::model::Repository>,
+    principal: &Principal,
+    name: &str,
+    distribution: &str,
+) -> Result<String, String> {
+    let config = &repository.format_config;
+    let signed = format!("dists/{distribution}/InRelease");
+    if !path_excluded(config, &signed) {
+        match read_path(api, repository, principal, name, &signed, INDEX_LIMIT).await {
+            Ok(bytes) => {
+                return String::from_utf8(bytes).map_err(|_| format!("{signed} is not UTF-8"));
+            }
+            Err(error) => tracing::info!(%error, "no InRelease, reading Release instead"),
+        }
+    }
+    let plain = format!("dists/{distribution}/Release");
+    if path_excluded(config, &plain) {
+        return Err(format!("{plain} is excluded"));
+    }
+    let bytes = read_path(api, repository, principal, name, &plain, INDEX_LIMIT).await?;
+    let signature = format!("{plain}.gpg");
+    if !path_excluded(config, &signature)
+        && let Err(error) =
+            read_path(api, repository, principal, name, &signature, INDEX_LIMIT).await
+    {
+        // An unsigned repository has no signature, which is not a failure of the run.
+        tracing::warn!(%error, "the signature of the Release file was not cached");
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{plain} is not UTF-8"))
 }
 
 async fn apk_packages(
@@ -819,6 +863,9 @@ fn apt_error(error: apt_index::IndexError) -> String {
         apt_index::IndexError::Syntax => "the APT index is not valid".to_owned(),
         apt_index::IndexError::Path => {
             "the APT index contains a path outside the repository".to_owned()
+        }
+        apt_index::IndexError::TooLarge => {
+            "the APT index is larger than the index limit".to_owned()
         }
     }
 }

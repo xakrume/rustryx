@@ -14,7 +14,13 @@ pub enum IndexError {
     Syntax,
     /// A path leaves the repository root.
     Path,
+    /// The inflated document is larger than [`MAX_INFLATED`].
+    TooLarge,
 }
+
+/// The largest `Packages` document [`inflate`] returns. A few megabytes of gzip can inflate to
+/// gigabytes, so the size of the compressed file bounds nothing.
+pub const MAX_INFLATED: u64 = 512 * 1024 * 1024;
 
 /// `Packages` paths from a `Release` file, relative to `dists/<suite>/`.
 ///
@@ -55,7 +61,8 @@ pub fn package_indexes(
     Ok(paths)
 }
 
-/// `Filename` values from a plain (not gzip) `Packages` document.
+/// `Filename` values from a plain (not gzip) `Packages` document. A leading `./`, which
+/// `dpkg-scanpackages .` writes, is dropped.
 ///
 /// # Errors
 /// [`IndexError::Path`] when a filename leaves the repository root.
@@ -66,6 +73,8 @@ pub fn package_paths(packages: &str) -> Result<Vec<String>, IndexError> {
             let Some(value) = line.strip_prefix("Filename:") else {
                 continue;
             };
+            let value = value.trim();
+            let value = value.strip_prefix("./").unwrap_or(value);
             let path = safe_path(value).ok_or(IndexError::Path)?;
             paths.push(path);
         }
@@ -76,14 +85,23 @@ pub fn package_paths(packages: &str) -> Result<Vec<String>, IndexError> {
 /// Inflates a gzip body. A body that is not gzip is returned unchanged.
 ///
 /// # Errors
-/// The gzip member cannot be read.
+/// [`IndexError::Syntax`] when the gzip member cannot be read, [`IndexError::TooLarge`] when it
+/// inflates to more than [`MAX_INFLATED`].
 pub fn inflate(bytes: &[u8]) -> Result<Vec<u8>, IndexError> {
+    inflate_within(bytes, MAX_INFLATED)
+}
+
+fn inflate_within(bytes: &[u8], limit: u64) -> Result<Vec<u8>, IndexError> {
     if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
-        let mut decoder = GzDecoder::new(bytes);
         let mut out = Vec::new();
-        decoder
+        // One byte over the limit tells a document that is too large from one that just fits.
+        let read = GzDecoder::new(bytes)
+            .take(limit.saturating_add(1))
             .read_to_end(&mut out)
             .map_err(|_| IndexError::Syntax)?;
+        if u64::try_from(read).unwrap_or(u64::MAX) > limit {
+            return Err(IndexError::TooLarge);
+        }
         Ok(out)
     } else {
         Ok(bytes.to_vec())
@@ -215,6 +233,56 @@ SHA256:
         let indexes =
             package_indexes(release, &["main".to_owned()], &["amd64".to_owned()]).unwrap();
         assert_eq!(indexes, vec!["main/binary-amd64/Packages.gz".to_owned()]);
+    }
+
+    #[test]
+    fn a_clearsigned_release_lists_the_same_indexes() {
+        let signed = "\
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Suite: stable
+SHA256:
+ aaaa 10 main/binary-amd64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCAAdFiEE
+=abcd
+-----END PGP SIGNATURE-----
+";
+        assert_eq!(
+            package_indexes(signed, &[], &[]).unwrap(),
+            vec!["main/binary-amd64/Packages.gz".to_owned()]
+        );
+    }
+
+    #[test]
+    fn must_not_inflate_past_the_limit() {
+        use std::io::Write;
+        let gzip = |data: &[u8]| {
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(data).unwrap();
+            encoder.finish().unwrap()
+        };
+        let packed = gzip(&[b'a'; 1000]);
+        assert_eq!(inflate_within(&packed, 1000).unwrap().len(), 1000);
+        assert_eq!(inflate_within(&packed, 999), Err(IndexError::TooLarge));
+        assert_eq!(
+            inflate(&packed[..packed.len() / 2]),
+            Err(IndexError::Syntax)
+        );
+        assert_eq!(inflate(b"Package: a").unwrap(), b"Package: a");
+    }
+
+    #[test]
+    fn a_leading_dot_segment_is_dropped_and_no_other() {
+        let paths = package_paths("Package: a\nFilename: ./pool/a_1_all.deb\n").unwrap();
+        assert_eq!(paths, vec!["pool/a_1_all.deb".to_owned()]);
+        for bad in ["./../a.deb", "././a.deb", "pool/./a.deb"] {
+            let packages = format!("Filename: {bad}\n");
+            assert_eq!(package_paths(&packages), Err(IndexError::Path), "{bad}");
+        }
     }
 
     #[test]

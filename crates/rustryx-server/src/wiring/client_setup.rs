@@ -650,30 +650,40 @@ fn rpm(url: &str, anonymous: bool) -> Vec<Snippet> {
     )]
 }
 
+/// The source line never says `trusted=yes`: a proxy passes the signature of the upstream on, and
+/// that option would stop `apt` from checking it.
 fn apt(url: &str, anonymous: bool) -> Vec<Snippet> {
-    let line = if anonymous {
-        format!("deb {url} <SUITE> main")
-    } else {
-        format!("deb [trusted=yes] {url} <SUITE> main")
-    };
-    let mut placeholders = vec![Placeholder {
-        name: "SUITE",
-        description: "Distribution suite, for example trixie or noble.",
-    }];
+    let mut out = Vec::new();
     if !anonymous {
-        placeholders.extend([USERNAME, TOKEN]);
+        // Without a scheme `apt` uses an entry for https only, so plain http has to be named.
+        let machine = url.strip_prefix("https://").unwrap_or(url);
+        out.push(snippet(
+            "apt-auth",
+            "apt",
+            "Store the credentials",
+            "login",
+            "text",
+            Some("/etc/apt/auth.conf.d/rustryx.conf"),
+            format!("machine {machine} login <USERNAME> password <TOKEN>"),
+            vec![USERNAME, TOKEN],
+            "browse",
+        ));
     }
-    vec![snippet(
+    out.push(snippet(
         "apt-source",
         "apt",
         "Add the repository to apt",
         "resolve",
         "text",
         Some("/etc/apt/sources.list.d/rustryx.list"),
-        line,
-        placeholders,
+        format!("deb {url} <SUITE> main"),
+        vec![Placeholder {
+            name: "SUITE",
+            description: "Distribution suite, for example trixie or noble.",
+        }],
         "browse",
-    )]
+    ));
+    out
 }
 
 fn apk(url: &str) -> Vec<Snippet> {
@@ -770,6 +780,31 @@ mod tests {
         let reader = npm(GROUP, "npm-all", Some(HOSTED), false, false);
         let one = format!("npm login --registry {GROUP}");
         assert_eq!(login_of(&reader), Some(one.as_str()));
+    }
+
+    #[test]
+    fn apt_gets_its_credentials_in_a_file_of_their_own() {
+        let https = apt("https://repo.example.test/repository/debian/", false);
+        assert_eq!(
+            https[0].content,
+            "machine repo.example.test/repository/debian/ login <USERNAME> password <TOKEN>"
+        );
+        let http = apt("http://localhost:8081/repository/debian/", false);
+        assert!(
+            http[0]
+                .content
+                .starts_with("machine http://localhost:8081/repository/debian/ ")
+        );
+        let open = apt("https://repo.example.test/repository/debian/", true);
+        assert_eq!(open.len(), 1);
+    }
+
+    #[test]
+    fn must_not_switch_the_signature_check_of_apt_off() {
+        for anonymous in [true, false] {
+            let snippets = apt("https://repo.example.test/repository/debian/", anonymous);
+            assert!(snippets.iter().all(|one| !one.content.contains("trusted")));
+        }
     }
 
     #[test]
