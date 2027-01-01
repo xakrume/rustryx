@@ -62,8 +62,10 @@ impl DistTags {
     }
 
     /// Reads a `dist-tags` JSON value leniently, for documents written by somebody else (an
-    /// upstream registry, a member of a group): entries that are not valid are skipped, because
-    /// one odd tag on a public package must not make the whole package unreadable.
+    /// upstream registry, a member of a group): an entry without a name or without a valid version
+    /// is skipped, because one odd tag on a public package must not make the whole package
+    /// unreadable. A name that [`validate_tag`] refuses, such as `feat/new-api`, is kept: clients
+    /// of that registry install by it.
     #[must_use]
     pub fn from_value_lenient(value: &Value) -> Self {
         let mut tags = BTreeMap::new();

@@ -137,8 +137,9 @@ the package path; the abbreviated one under `<package>/-/abbreviated.json`. Each
 `Accept` of the variant it will render. The upstream path is the escaped package name
 (`@scope%2fname`).
 
-Before the bytes are served they are parsed leniently (invalid versions and tags are skipped)
-and every `dist.tarball` is rewritten to this repository. A document larger than
+Before the bytes are served they are parsed leniently: an invalid version and a tag without a
+valid version are skipped, a tag name that a publish here would refuse is kept. Every
+`dist.tarball` is rewritten to this repository. A document larger than
 `max_packument_bytes` (32 MiB) is an upstream failure (`502`), not a cached body. The rendered
 `ETag` depends on the upstream validator, the variant and the repository URL.
 
