@@ -2,7 +2,7 @@
 
 The `raw` repository format: arbitrary files under `/repository/<name>/...`. There is no public protocol for plain file repositories. The behaviour is what `crates/rustryx-format-raw` implements and what its tests lock down. One `RawHandler` implements `FormatHandler` from `rustryx-format-core` (`docs/format-core.md`). The hosted, proxy and group pipelines, ranges, conditional requests, checksum headers, the SSRF guard and the generic error envelope come from that crate. This crate decides what a path means, how a directory is listed, when a checksum side file is computed, and how content a browser would execute is delivered.
 
-`RawHandler::formats` is only `RepoFormat::Raw`. The composition root registers one instance.
+`RawHandler::formats` is `Raw`, `Rpm`, `Apt` and `Apk`: the last three are served as file trees by the same pipeline. The composition root registers one instance. Section 15 describes Yum repositories.
 
 ## 1. Protocol surface
 
@@ -215,3 +215,25 @@ cargo test -p rustryx-format-raw --all-targets --locked
 * `tests/hosted.rs`, `tests/listing.rs` and `tests/proxy_group.rs` run `RawHandler` through the real format engine and the in-memory ports (`tests/support/mod.rs`).
 * `tests/http.rs` uses the HTTP harness (`tests/common/mod.rs`).
 * `tests/real_client.rs` skips, and prints `SKIP`, unless `RUSTRYX_IT=1` and `curl` runs. Do not set `RUSTRYX_IT` for the default run. The five tests then pass without starting `curl`.
+* `tests/yum.rs` runs Yum repositories through the engine, `tests/yum_client.rs` runs `curl` and `dnf` against them. Both use the repository that `tests/yum_fixture/mod.rs` builds.
+
+## 15. Yum repositories
+
+A repository of format `rpm` is a file tree with the rules above. Nothing in it is generated or rewritten: `repodata/repomd.xml`, the metadata files it names and the packages are served byte for byte, so the digests a client checks still hold.
+
+* **Proxy.** Each file is fetched once and then served from the cache. A cached `.rpm` file whose name has the form `<name>-<version>-<release>.<arch>.rpm` is recorded as a component with that name, the version `<version>-<release>` and the architecture as its group. Metadata files have no component. When the upstream fails, an expired copy is served as `STALE`.
+* **Group.** Each path is served by the first member that returns it. The group does not merge indexes. A package missing from the selected index can still be downloaded by its exact path. If members reuse metadata filenames and one request falls through, `repomd.xml` and an index can come from different members and fail the client's digest check. Digest-based filenames avoid that collision.
+
+Known limits:
+
+* `repomd.xml` is read as an artifact, so a proxy keeps it for `content_max_age_secs` (one hour by default) and not for `metadata_max_age_secs` (five minutes). A new upstream release can be seen that much later. In that window a client that needs a metadata file that is not cached yet gets `404` when the upstream has already removed it.
+* A hosted repository does not generate `repodata/`. A client can use one only when the metadata is uploaded with the packages.
+
+Real clients, with the image pulled once by hand:
+
+```
+docker pull almalinux:9
+RUSTRYX_IT=1 cargo test -p rustryx-format-raw --locked --test yum_client -- --nocapture
+```
+
+The `dnf` test is not part of CI. `RUSTRYX_DNF_IMAGE` names another image that has `dnf`. Without the image the `dnf` test prints `SKIP` and passes. `dnf` resolves and downloads the package and checks its digest. It does not install it, because the package of the fixture is not a real RPM file.
