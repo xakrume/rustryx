@@ -22,9 +22,12 @@ stages:
   - publish
   - sign
   - verify
+  - nightly
 
 workflow:
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web" && $NIGHTLY == "1"
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
@@ -66,13 +69,34 @@ variables:
   PUBLISH: "false"
   # Set to an arm64 runner tag to build arm64 images. Empty skips build-arm64.
   RUNNER_ARM64: ""
+  # Nightly fuzz: same pins as .github/workflows/nightly.yml.
+  FUZZ_TOOLCHAIN: nightly-2026-10-01
+  FUZZ_SECONDS: "600"
 
 default:
   # gitlab.xakru.me: jobs that pull an image run on gw-docker (`docker`).
   # A job with its own tags replaces this list.
   tags: [docker]
 
+# A scheduled pipeline is the nightly fuzz and audit run. Merge, tag and
+# default-branch jobs stay off it: a night run must not rebuild or publish.
+.not-nightly:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "web" && $NIGHTLY == "1"
+      when: never
+    - when: on_success
+
+.nightly: &nightly
+  - if: $CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  - if: $CI_PIPELINE_SOURCE == "web" && $NIGHTLY == "1" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
 .publishing: &publishing
+  - if: $CI_PIPELINE_SOURCE == "schedule"
+    when: never
+  - if: $CI_PIPELINE_SOURCE == "web" && $NIGHTLY == "1"
+    when: never
   - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
 
@@ -88,6 +112,7 @@ default:
 
 # ---------------------------------------------------------------- lint
 lint:
+  extends: .not-nightly
   stage: lint
   image: $RUST_IMAGE
   interruptible: true
@@ -117,6 +142,7 @@ lint:
     - ci/check-toolchain-pin.sh
 
 architecture:
+  extends: .not-nightly
   stage: lint
   image: $RUST_IMAGE
   interruptible: true
@@ -190,6 +216,7 @@ architecture:
 
 # Same gates as `make ui-check` and `make ui-build`. Playwright e2e stays local.
 ui:
+  extends: .not-nightly
   stage: lint
   image: $NODE_IMAGE
   interruptible: true
@@ -222,6 +249,7 @@ ui:
 # rustryx_testkit::relay). A runner that offers no socket would need a privileged
 # docker-in-docker service instead; gw-docker is not privileged.
 test:
+  extends: .not-nightly
   stage: test
   image: $RUST_IMAGE
   interruptible: true
@@ -271,6 +299,7 @@ test:
         path: cobertura.xml
 
 coverage-gate:
+  extends: .not-nightly
   stage: test
   image: $TOOLS_IMAGE
   needs: [test]
@@ -286,6 +315,7 @@ coverage-gate:
 # Real format clients against a node built in this job. A missing client fails
 # the job. The runner disk is shared with `test` and the image builds.
 client-scenarios:
+  extends: .not-nightly
   stage: test
   image: $RUST_IMAGE
   interruptible: true
@@ -314,6 +344,7 @@ client-scenarios:
 # a shell executor with docker compose, python3 and curl. Docker-in-docker does not
 # fit (its ports are on the `docker` host). The tag is a CI/CD variable.
 fixtures:
+  extends: .not-nightly
   stage: test
   image: $DOCKER_CLI_IMAGE
   interruptible: true
@@ -342,6 +373,12 @@ fixtures:
 
 cargo-audit:
   extends: .code-security
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "web" && $NIGHTLY == "1" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
   script:
     - cargo install --locked --version 0.22.2 cargo-audit
     - |
@@ -354,7 +391,7 @@ cargo-audit:
     paths: [audit.json]
 
 cargo-deny:
-  extends: .code-security
+  extends: [.code-security, .not-nightly]
   script:
     - cargo install --locked --version 0.20.2 cargo-deny
     - cargo deny check
@@ -362,7 +399,7 @@ cargo-deny:
     - ci/tests/deny-negative.sh
 
 secret-detection:
-  extends: .code-security
+  extends: [.code-security, .not-nightly]
   # Run early so a failure in unrelated tests cannot skip this report.
   needs: []
   cache: [] # Source scanners do not need or write the Rust build cache.
@@ -397,6 +434,7 @@ secret-detection:
 # fails the pipeline when gitleaks finds something; this job still runs,
 # exits 0, and is what Secure > Security dashboard stores.
 secret-report:
+  extends: .not-nightly
   stage: code-security
   image: $TOOLS_IMAGE
   needs:
@@ -414,7 +452,7 @@ secret-report:
       secret_detection: gl-secret-detection-report.json
 
 dependency-scan:
-  extends: .code-security
+  extends: [.code-security, .not-nightly]
   # Run early so a failure in unrelated tests cannot skip this report.
   needs: []
   cache: [] # Source scanners do not need or write the Rust build cache.
@@ -439,6 +477,7 @@ dependency-scan:
 # Same split as secret-report: the gate can fail on CRITICAL and still upload
 # trivy-fs.json, and this job is the one GitLab ingests.
 dependency-report:
+  extends: .not-nightly
   stage: code-security
   image: $TOOLS_IMAGE
   needs:
@@ -456,7 +495,7 @@ dependency-report:
       dependency_scanning: gl-dependency-scanning-report.json
 
 sbom:
-  extends: .code-security
+  extends: [.code-security, .not-nightly]
   script:
     - cargo install --locked --version 0.5.9 cargo-cyclonedx
     - cargo cyclonedx --format json --spec-version 1.5 --describe binaries --target all
@@ -550,6 +589,10 @@ build-amd64:
       - VARIANT: [glibc, musl]
         ARCH: amd64
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "web" && $NIGHTLY == "1"
+      when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       variables: { PUBLISH: "false" }
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
@@ -566,6 +609,10 @@ build-arm64:
         ARCH: arm64
   rules:
     - if: $RUNNER_ARM64 == ""
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "web" && $NIGHTLY == "1"
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       variables: { PUBLISH: "false" }
@@ -802,3 +849,34 @@ verify:
         $HOME/.local/bin/cosign verify --key ci/cosign.pub "$ref"
         $HOME/.local/bin/cosign verify-attestation --key ci/cosign.pub --type cyclonedx "$ref" >/dev/null
       fi
+
+# ---------------------------------------------------------------- nightly
+# Schedule (or a web pipeline with NIGHTLY=1) runs cargo-audit above and every
+# cargo-fuzz target found under crates/*/fuzz/fuzz_targets. A crash stores the
+# reproducing input and fails the pipeline. allow_failure is absent on purpose.
+# nightly follows code-security, so without needs: [] a red cargo-audit skips
+# this job. The corpus cache uses when: always so a red night still keeps it.
+fuzz:
+  stage: nightly
+  image: $RUST_IMAGE
+  timeout: 4h
+  resource_group: runner-disk
+  needs: []
+  rules: *nightly
+  cache:
+    key: fuzz-corpus
+    when: always
+    paths:
+      - crates/*/fuzz/corpus
+  script:
+    - rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends clang >/dev/null
+    - cargo +"$FUZZ_TOOLCHAIN" install --locked --version 0.13.2 cargo-fuzz
+    - export PATH="$CARGO_HOME/bin:$PATH"
+    - ci/run-fuzz-nightly.sh
+  artifacts:
+    when: on_failure
+    expire_in: 90 days
+    paths:
+      - fuzz-crashes/
+      - crates/*/fuzz/artifacts/
