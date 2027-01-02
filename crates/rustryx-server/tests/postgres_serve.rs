@@ -672,3 +672,164 @@ async fn the_status_page_records_the_days_catalog_size_and_reports_the_30_day_pe
     assert_eq!(outcome.background.aborted, 0);
     postgres.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_only_mode_refuses_raw_writes_and_keeps_reads() {
+    let postgres = Postgres::start().await;
+    let blob_dir = tempfile::tempdir().unwrap();
+    let config = config(&postgres.url(), &blob_dir.path().join("blobs"));
+    config.validate().expect("the test configuration is valid");
+    wiring::migrator()
+        .migrate(&config)
+        .await
+        .expect("migrations apply");
+    let metrics = MetricsHandle::new().unwrap();
+    let (node, stop, server) = start_server(&config, &metrics).await;
+    let probe = sqlx::PgPool::connect(&postgres.url()).await.unwrap();
+    until("the bootstrap administrator row", || async {
+        let found: Option<i64> =
+            sqlx::query_scalar("SELECT count(*) FROM users WHERE username = 'admin'")
+                .fetch_one(&probe)
+                .await
+                .ok();
+        (found == Some(1)).then_some(())
+    })
+    .await;
+
+    let basic = format!(
+        "Basic {}",
+        base64_encode(format!("admin:{ADMIN_PASSWORD}").as_bytes())
+    );
+    raw_repository(&postgres.url(), "raw1").await;
+    let upload = node
+        .client
+        .put(format!("{}/repository/raw1/a.txt", node.base))
+        .header("authorization", &basic)
+        .body("hello")
+        .send()
+        .await
+        .expect("upload");
+    assert!(upload.status().is_success(), "upload: {}", upload.status());
+
+    let current = node
+        .get(
+            "/api/v1/system/read-only",
+            &[("authorization", basic.clone())],
+        )
+        .await;
+    assert_eq!(current.status, StatusCode::OK, "{}", current.body);
+    let etag = current
+        .headers
+        .get("etag")
+        .and_then(|value| value.to_str().ok())
+        .expect("etag")
+        .to_owned();
+    let frozen = node
+        .send(
+            Method::PUT,
+            "/api/v1/system/read-only",
+            &[("authorization", basic.clone()), ("if-match", etag)],
+            Some(json!({"enabled": true, "reason": "backup"})),
+        )
+        .await;
+    assert_eq!(frozen.status, StatusCode::OK, "{}", frozen.body);
+    assert_eq!(frozen.json()["enabled"], true);
+
+    let refused_put = node
+        .client
+        .put(format!("{}/repository/raw1/b.txt", node.base))
+        .header("authorization", &basic)
+        .body("nope")
+        .send()
+        .await
+        .expect("frozen upload");
+    assert_eq!(refused_put.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        refused_put.headers().get("retry-after").is_some(),
+        "a frozen write names Retry-After"
+    );
+    let refused_body = refused_put.text().await.expect("body");
+    assert!(refused_body.contains("read_only_mode"), "{refused_body}");
+
+    let refused_overwrite = node
+        .client
+        .put(format!("{}/repository/raw1/a.txt", node.base))
+        .header("authorization", &basic)
+        .body("changed")
+        .send()
+        .await
+        .expect("frozen overwrite");
+    assert_eq!(refused_overwrite.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let refused_delete = node
+        .client
+        .delete(format!("{}/repository/raw1/a.txt", node.base))
+        .header("authorization", &basic)
+        .send()
+        .await
+        .expect("frozen delete");
+    assert_eq!(refused_delete.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let kept = node
+        .get(
+            "/repository/raw1/a.txt",
+            &[("authorization", basic.clone())],
+        )
+        .await;
+    assert_eq!((kept.status, kept.body.as_str()), (StatusCode::OK, "hello"));
+
+    let events = node
+        .get(
+            "/api/v1/audit-events?action=system.read_only",
+            &[("authorization", basic.clone())],
+        )
+        .await;
+    assert_eq!(events.status, StatusCode::OK, "{}", events.body);
+    let listed = events.json();
+    let items = listed["items"].as_array().expect("audit items");
+    assert!(
+        items
+            .iter()
+            .any(|item| item["action"] == "system.read_only"),
+        "{listed}"
+    );
+
+    let thaw_tag = frozen
+        .headers
+        .get("etag")
+        .and_then(|value| value.to_str().ok())
+        .expect("etag after freeze")
+        .to_owned();
+    let open = node
+        .send(
+            Method::PUT,
+            "/api/v1/system/read-only",
+            &[("authorization", basic.clone()), ("if-match", thaw_tag)],
+            Some(json!({"enabled": false, "reason": "backup finished"})),
+        )
+        .await;
+    assert_eq!(open.status, StatusCode::OK, "{}", open.body);
+
+    let again = node
+        .client
+        .put(format!("{}/repository/raw1/b.txt", node.base))
+        .header("authorization", &basic)
+        .body("later")
+        .send()
+        .await
+        .expect("upload after thaw");
+    assert!(
+        again.status().is_success(),
+        "upload after thaw: {}",
+        again.status()
+    );
+
+    stop.cancel();
+    let outcome = tokio::time::timeout(Duration::from_secs(30), server)
+        .await
+        .expect("the server stops in time")
+        .expect("no panic")
+        .expect("a clean outcome");
+    assert_eq!(outcome.background.aborted, 0);
+    postgres.stop().await;
+}

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustryx_core::error::StoreError;
-use rustryx_core::ports::{Clock, TaskDefinitionRepo, TaskRunRepo};
+use rustryx_core::ports::{Clock, SystemConfigRepo, TaskDefinitionRepo, TaskRunRepo};
 use rustryx_core::tasks::{NewTaskRun, Schedule, TaskOutcome, TaskRunStatus, TaskTrigger};
 use rustryx_observability::{JobMetrics, JobResult, MetricsHandle};
 use rustryx_tasks::{Registry, RunContext, next_after};
@@ -57,6 +57,8 @@ pub struct TaskScheduler {
     pub gc_interval_secs: u64,
     /// Claim owner written on runs this process holds.
     pub node_id: String,
+    /// `system.read_only`: mutating kinds finish as skipped while this is frozen.
+    pub config: Arc<dyn SystemConfigRepo>,
 }
 
 impl TaskScheduler {
@@ -111,6 +113,9 @@ impl TaskScheduler {
                 .iter()
                 .map(|definition| definition.kind.as_str())
                 .collect();
+            let frozen = rustryx_api::read_only_state(self.config.as_ref())
+                .await?
+                .enabled;
             execute_runs(
                 Arc::clone(&self.runs),
                 &self.node_id,
@@ -118,6 +123,7 @@ impl TaskScheduler {
                 &self.handlers,
                 &self.metrics,
                 cancel,
+                frozen,
             )
             .await
         }
@@ -205,6 +211,7 @@ pub(crate) async fn execute_runs(
     registry: &Registry,
     metrics: &MetricsHandle,
     cancel: &CancellationToken,
+    frozen: bool,
 ) -> Result<u32, StoreError> {
     if kinds.is_empty() {
         return Ok(0);
@@ -216,7 +223,7 @@ pub(crate) async fn execute_runs(
         };
         let job = metrics.job(&run.kind);
         job.started();
-        let outcome = run_one(Arc::clone(&runs), node_id, registry, &run, cancel).await;
+        let outcome = run_one(Arc::clone(&runs), node_id, registry, &run, cancel, frozen).await;
         let result = match outcome.status {
             TaskRunStatus::Succeeded => JobResult::Ok,
             TaskRunStatus::Skipped => JobResult::Skipped,
@@ -237,6 +244,7 @@ async fn run_one(
     registry: &Registry,
     run: &rustryx_core::tasks::TaskRun,
     cancel: &CancellationToken,
+    frozen: bool,
 ) -> TaskOutcome {
     let Some(handler) = registry.get(&run.kind) else {
         tracing::error!(kind = %run.kind, run = %run.id.as_uuid(), "task kind has no handler");
@@ -246,6 +254,13 @@ async fn run_one(
             error: Some("no handler".into()),
         };
     };
+    if frozen && handler.mutates_content() {
+        return TaskOutcome {
+            status: TaskRunStatus::Skipped,
+            summary: serde_json::json!({ "reason": "read_only" }),
+            error: None,
+        };
+    }
     let work = CancellationToken::new();
     let heartbeat = spawn_heartbeat(Arc::clone(&runs), run.id, node_id.to_owned(), work.clone());
     let cx = RunContext {
@@ -417,16 +432,25 @@ mod tests {
                 &["blob_gc"],
                 &registry,
                 &metrics(),
-                &cancel
+                &cancel,
+                false,
             )
             .await
             .unwrap(),
             1
         );
         assert_eq!(
-            execute_runs(runs, "node-b", &["blob_gc"], &registry, &metrics(), &cancel)
-                .await
-                .unwrap(),
+            execute_runs(
+                runs,
+                "node-b",
+                &["blob_gc"],
+                &registry,
+                &metrics(),
+                &cancel,
+                false,
+            )
+            .await
+            .unwrap(),
             0
         );
         let page = TaskRunRepo::list(
@@ -493,9 +517,17 @@ mod tests {
         let cancel = CancellationToken::new();
         let runs: Arc<dyn TaskRunRepo> = store.clone();
         assert_eq!(
-            execute_runs(runs, "node-a", &["blob_gc"], &registry, &metrics(), &cancel)
-                .await
-                .unwrap(),
+            execute_runs(
+                runs,
+                "node-a",
+                &["blob_gc"],
+                &registry,
+                &metrics(),
+                &cancel,
+                false,
+            )
+            .await
+            .unwrap(),
             1
         );
         let page = TaskRunRepo::list(
@@ -532,9 +564,17 @@ mod tests {
         registry.register(Arc::new(FailHandler));
         let cancel = CancellationToken::new();
         let runs: Arc<dyn TaskRunRepo> = store.clone();
-        execute_runs(runs, "node-a", &["blob_gc"], &registry, &metrics(), &cancel)
-            .await
-            .unwrap();
+        execute_runs(
+            runs,
+            "node-a",
+            &["blob_gc"],
+            &registry,
+            &metrics(),
+            &cancel,
+            false,
+        )
+        .await
+        .unwrap();
         let page = TaskRunRepo::list(
             store.as_ref(),
             Some(definition.id),
@@ -610,6 +650,7 @@ mod tests {
             &registry,
             &metrics(),
             &cancel,
+            false,
         )
         .await
         .unwrap();
@@ -641,5 +682,67 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(stored.next_run_at, next_after(&definition.schedule, now));
+    }
+
+    struct MutatingHandler;
+
+    #[async_trait]
+    impl TaskHandler for MutatingHandler {
+        fn kind(&self) -> &'static str {
+            "blob_gc"
+        }
+
+        fn mutates_content(&self) -> bool {
+            true
+        }
+
+        async fn run(&self, _cx: &RunContext) -> Result<HandlerSuccess, HandlerError> {
+            panic!("a mutating handler must not run while the registry is frozen");
+        }
+    }
+
+    #[tokio::test]
+    async fn must_not_run_a_mutating_kind_while_read_only_mode_is_on() {
+        let store = Arc::new(MemStore::new());
+        let clock = FixedClock::default();
+        let now = clock.now();
+        let mut definition = TaskDefinition::new(
+            TaskDefinitionId::generate(),
+            "blob_gc",
+            "gc",
+            Schedule::Every { secs: 3600 },
+            now,
+        );
+        definition.next_run_at = Some(now);
+        store.create(&definition).await.unwrap();
+        fire_due(store.as_ref(), store.as_ref(), now).await.unwrap();
+
+        let mut registry = Registry::new();
+        registry.register(Arc::new(MutatingHandler));
+        let cancel = CancellationToken::new();
+        let runs: Arc<dyn TaskRunRepo> = store.clone();
+        execute_runs(
+            runs,
+            "node-a",
+            &["blob_gc"],
+            &registry,
+            &metrics(),
+            &cancel,
+            true,
+        )
+        .await
+        .unwrap();
+        let page = TaskRunRepo::list(
+            store.as_ref(),
+            Some(definition.id),
+            &PageRequest {
+                limit: 10,
+                after: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.items[0].status, TaskRunStatus::Skipped);
+        assert_eq!(page.items[0].summary["reason"], "read_only");
     }
 }

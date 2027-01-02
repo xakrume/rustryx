@@ -533,6 +533,9 @@ impl From<StoreError> for ApiError {
                 "not_found",
                 "The resource was not found",
             ),
+            StoreError::Conflict(text) if text == "read only mode" => {
+                ApiError::unavailable("read_only_mode")
+            }
             StoreError::Conflict(_) => Self::new(
                 StatusCode::CONFLICT,
                 "conflict",

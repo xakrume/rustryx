@@ -65,6 +65,7 @@ mod rbac_admin_lock_tests;
 mod rbac_admin_privilege_tests;
 mod rbac_admin_role_tests;
 mod rbac_tests;
+mod read_only_tests;
 mod repository_edit_tests;
 mod repository_tests;
 mod repository_version_tests;

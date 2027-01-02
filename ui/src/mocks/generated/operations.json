@@ -7037,6 +7037,16 @@
    "path": "/api/v1/system/status"
   },
   {
+   "operationId": "getSystemReadOnly",
+   "method": "get",
+   "path": "/api/v1/system/read-only"
+  },
+  {
+   "operationId": "updateSystemReadOnly",
+   "method": "put",
+   "path": "/api/v1/system/read-only"
+  },
+  {
    "operationId": "getSystemInfo",
    "method": "get",
    "path": "/api/v1/system/info"

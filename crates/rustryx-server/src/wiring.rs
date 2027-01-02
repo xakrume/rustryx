@@ -21,6 +21,7 @@
 //! | `maintenance` | audit partitions, revoked token and login counter purges |
 //! | `scheduler` | due task definitions: one run, the next time, then the handler result |
 //! | `handlers` | built-in `blob_gc`, `cleanup` and `audit_rotation` handlers |
+//! | `read_only` | `GET` and `PUT /api/v1/system/read-only` |
 //!
 //! Constraints from the requirements that hold for everything here: the node starts without
 //! PostgreSQL, Keycloak, LDAP or S3 being reachable (the pool connects lazily, discovery runs in
@@ -60,6 +61,7 @@ mod ops;
 mod project_view;
 mod projects;
 mod public_url;
+mod read_only;
 mod registry_login;
 mod repositories;
 mod robots;
@@ -345,6 +347,7 @@ pub async fn assemble(config: &AppConfig, metrics: &MetricsHandle) -> anyhow::Re
             handlers: task_handlers,
             gc_interval_secs: config.gc.interval_secs,
             node_id: format!("{}:{}", node_status::node_name(), std::process::id()),
+            config: Arc::clone(&repos.config),
         }
         .task(),
         runtime_sampler(metrics),
@@ -617,6 +620,11 @@ fn management_modules(
             gc,
             definitions: Arc::clone(&repos.task_definitions),
             task_runs: Arc::clone(&repos.task_runs),
+            audit: Arc::clone(&repos.audit),
+        })),
+        Arc::new(read_only::ReadOnlyModule::new(read_only::ReadOnlyDeps {
+            config: Arc::clone(&repos.config),
+            clock: Arc::clone(&repos.clock),
             audit: Arc::clone(&repos.audit),
         })),
     ])
@@ -978,6 +986,7 @@ mod tests {
                 "projects",
                 "robots",
                 "ops",
+                "read-only",
                 "assets",
                 "upload-schema",
                 "component-upload",

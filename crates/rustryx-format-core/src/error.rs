@@ -29,6 +29,11 @@ pub(crate) const EXISTING_PATH_MESSAGE: &str = "the path already exists and cann
 /// How long a client is told to wait while the system is in read only mode.
 const READ_ONLY_RETRY_AFTER: Duration = Duration::from_secs(30);
 
+/// Phase 1 store methods flatten `PolicyViolation::ReadOnly` to this conflict text.
+fn store_is_read_only(error: &StoreError) -> bool {
+    matches!(error, StoreError::Conflict(text) if text == "read only mode")
+}
+
 /// Why an upstream (proxy) call did not produce a usable answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UpstreamFailureKind {
@@ -240,6 +245,7 @@ impl FormatError {
             },
             Self::IndexTooLarge { .. } => StatusCode::BAD_GATEWAY,
             Self::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Store(e) if store_is_read_only(e) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Store(e) => match e {
                 StoreError::NotFound(_) => StatusCode::NOT_FOUND,
                 StoreError::Conflict(_) => StatusCode::CONFLICT,
@@ -294,6 +300,7 @@ impl FormatError {
             },
             Self::IndexTooLarge { .. } => "index_too_large",
             Self::Unavailable { .. } => "unavailable",
+            Self::Store(e) if store_is_read_only(e) => "read_only_mode",
             Self::Store(e) => match e {
                 StoreError::NotFound(_) => "not_found",
                 StoreError::Conflict(_) => "conflict",
@@ -343,6 +350,9 @@ impl FormatError {
             },
             Self::IndexTooLarge { .. } => "group index is too large to merge".into(),
             Self::Unavailable { reason, .. } => (*reason).to_owned(),
+            Self::Store(e) if store_is_read_only(e) => {
+                policy_message(&PolicyViolation::ReadOnly).into()
+            }
             Self::Store(e) => match e {
                 StoreError::NotFound(_) => "not found".into(),
                 StoreError::Conflict(_) => "conflict".into(),
@@ -379,6 +389,7 @@ impl FormatError {
             }
             // Read only mode ends when an operator says so; a client should not hammer meanwhile.
             Self::Policy(PolicyViolation::ReadOnly) => Some(READ_ONLY_RETRY_AFTER),
+            Self::Store(e) if store_is_read_only(e) => Some(READ_ONLY_RETRY_AFTER),
             _ => None,
         }
     }
@@ -848,6 +859,16 @@ mod tests {
                 .map(HeaderValue::as_bytes),
             Some(b"30".as_slice()),
             "read only mode ends when an operator says so: do not invite a retry storm"
+        );
+        let flattened = FormatError::Store(StoreError::Conflict("read only mode".into()));
+        assert_eq!(flattened.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(flattened.code(), "read_only_mode");
+        assert_eq!(
+            flattened
+                .headers()
+                .get(header::RETRY_AFTER)
+                .map(HeaderValue::as_bytes),
+            Some(b"30".as_slice())
         );
         // A violation that arrives as `Policy` directly keeps the class of core.
         assert_eq!(

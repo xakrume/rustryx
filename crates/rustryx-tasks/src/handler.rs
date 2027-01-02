@@ -78,6 +78,12 @@ pub trait TaskHandler: Send + Sync {
     /// Kind key, also the metrics label. Lowercase letters, digits and `_`.
     fn kind(&self) -> &'static str;
 
+    /// True when a successful run can change stored content. The runner skips such a kind
+    /// while read only mode is on.
+    fn mutates_content(&self) -> bool {
+        false
+    }
+
     /// Runs until done, skipped or failed.
     ///
     /// # Errors

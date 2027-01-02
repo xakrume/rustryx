@@ -1827,6 +1827,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/read-only": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read only mode
+         * @description The write freeze stored in `system.read_only`. A missing row means writes are open. A value that does not parse is reported as frozen. Needs `nx-admin`.
+         */
+        get: operations["getSystemReadOnly"];
+        /**
+         * Switch read only mode
+         * @description Turns the write freeze on or off. A freeze needs a reason. Needs `If-Match` (412 when the object changed, 428 without the header). The change is written to the audit log.
+         */
+        put: operations["updateSystemReadOnly"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/info": {
         parameters: {
             query?: never;
@@ -8823,6 +8847,21 @@ export interface components {
             since: string | null;
             /** @description UI path with more detail, for example `/admin/blob-stores/default`. */
             link: string | null;
+        };
+        /** @description The write freeze. `revision` is the `system_config` revision and the `ETag` of this object. */
+        SystemReadOnly: {
+            enabled: boolean;
+            reason: string;
+            /** Format: uuid */
+            set_by: string | null;
+            /** Format: date-time */
+            set_at: string | null;
+            /** Format: int64 */
+            revision: number;
+        };
+        SystemReadOnlyUpdate: {
+            enabled: boolean;
+            reason: string;
         };
         /**
          * @description System status for administrators.
@@ -17037,6 +17076,71 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getSystemReadOnly: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current freeze. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETagHeader"];
+                    "X-Request-Id": components["headers"]["RequestIdHeader"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemReadOnly"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateSystemReadOnly: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description ETag of the version being changed (from the last GET or write). Required. */
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SystemReadOnlyUpdate"];
+            };
+        };
+        responses: {
+            /** @description Freeze stored. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETagHeader"];
+                    "X-Request-Id": components["headers"]["RequestIdHeader"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemReadOnly"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
+            428: components["responses"]["PreconditionRequired"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];

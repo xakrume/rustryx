@@ -471,6 +471,7 @@ pub(super) fn starter(
         clock: Arc::clone(&repos.clock),
         min_age_secs: config.gc.min_age_secs,
         enabled: config.gc.enabled,
+        config: Arc::clone(&repos.config),
     })
 }
 
